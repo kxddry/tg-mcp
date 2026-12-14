@@ -1,0 +1,47 @@
+"""Read-only SQL/FTS5 mirror query tool implementation: tg_sql."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.tools.context import AppContext
+
+
+async def tg_sql_impl(
+    ctx: AppContext,
+    *,
+    timer: CallTimer,
+    sql: str,
+    params: list[Any] | dict[str, Any] | None = None,
+    max_rows: int = 200,
+) -> str:
+    if not sql or not sql.strip():
+        raise TgMcpError("INVALID_ARGUMENT", "SQL query must not be empty.")
+    if ctx.policy.enabled:
+        raise TgMcpError(
+            "SQL_DISABLED_WITH_CHAT_ALLOWLIST",
+            "tg_sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is set; use tg_chats and tg_messages.",
+        )
+
+    from tg_mcp.sql_guard import execute_readonly_sql
+
+    effective_max = max(1, min(int(max_rows), ctx.config.mirror.sql_max_rows))
+    result = await asyncio.to_thread(
+        execute_readonly_sql,
+        ctx.config.mirror.db_path,
+        sql,
+        params,
+        max_rows=effective_max,
+        max_bytes=ctx.config.mirror.sql_max_bytes,
+        step_limit=ctx.config.mirror.sql_step_limit,
+        allowed_chat_policy=ctx.policy,
+    )
+    rows = result.get("rows", [])
+    return ok_response(
+        {"columns": result.get("columns", []), "rows": rows},
+        timer=timer,
+        returned=result.get("returned", len(rows)),
+        truncated=bool(result.get("truncated", False)),
+    )

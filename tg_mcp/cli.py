@@ -1,0 +1,196 @@
+"""CLI entrypoint for tg-mcp (Streamable HTTP and stdio transports)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+import time
+from dataclasses import replace
+from typing import Any
+
+import uvicorn
+
+from tg_mcp import __version__
+from tg_mcp.config import AppConfig, load_config
+from tg_mcp.transport import create_http_app
+
+logger = logging.getLogger(__name__)
+
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+_SUBCOMMANDS = frozenset({"serve", "init", "auth", "doctor", "config"})
+_SUBCOMMAND_HELP = """subcommands:
+  serve    Run the MCP server (default when invoked without a subcommand)
+  init     Interactive Telegram login wizard and .env setup
+  auth     Alias for init (add or re-authenticate an account)
+  doctor   Run environment, config, session, DB, and connectivity checks
+  config   Print copy-pasteable MCP client configuration snippets
+
+Run 'tg-mcp <subcommand> --help' for subcommand options."""
+
+
+class _UtcFormatter(logging.Formatter):
+    converter = staticmethod(time.gmtime)
+
+
+def configure_logging(level_name: str = "INFO") -> int:
+    """Configure concise structured logging strictly to stderr (keeps stdio clean)."""
+    normalized = level_name.strip().upper()
+    if normalized not in _LOG_LEVELS:
+        raise ValueError(f"Invalid log level '{level_name}'. Expected one of: {', '.join(_LOG_LEVELS)}")
+    level = getattr(logging, normalized)
+
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        _UtcFormatter(
+            fmt="%(asctime)s level=%(levelname)s logger=%(name)s msg=%(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%SZ",
+        )
+    )
+    logging.basicConfig(level=level, handlers=[handler], force=True)
+
+    # Keep verbose third-party transport loggers quiet unless DEBUG is requested.
+    if level >= logging.INFO:
+        logging.getLogger("telethon").setLevel(logging.WARNING)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    return level
+
+
+def build_parser(*, prog: str = "tg-mcp") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="Telegram MCP server with SQLite FTS5 mirror and Streamable HTTP / stdio transports.",
+        epilog=_SUBCOMMAND_HELP if prog == "tg-mcp" else None,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"tg-mcp {__version__}",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("http", "stdio"),
+        default=None,
+        help="Transport mode (overrides MCP_TRANSPORT env var).",
+    )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="HTTP bind host (overrides MCP_HOST env var).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="HTTP bind port (overrides MCP_PORT env var).",
+    )
+    parser.add_argument(
+        "--env-file",
+        default=None,
+        help="Path to .env configuration file.",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        help="Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). Default: INFO.",
+    )
+    return parser
+
+
+def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
+    """Return a copy of AppConfig with any explicit CLI flag overrides applied."""
+    http_updates: dict[str, Any] = {}
+    if args.transport is not None:
+        http_updates["transport"] = args.transport
+    if args.host is not None:
+        http_updates["host"] = args.host
+    if args.port is not None:
+        http_updates["port"] = args.port
+    if not http_updates:
+        return cfg
+    return replace(cfg, http=replace(cfg.http, **http_updates))
+
+
+def _run_serve(args: argparse.Namespace) -> None:
+    configure_logging(args.log_level)
+
+    cfg = load_config(env_file=args.env_file)
+    cfg = apply_cli_overrides(cfg, args)
+
+    transport = cfg.http.transport.lower()
+    if transport not in ("http", "stdio"):
+        raise SystemExit(f"Unsupported transport '{transport}'. Expected 'http' or 'stdio'.")
+
+    from tg_mcp.server import build_server
+
+    server, _ctx = build_server(cfg)
+
+    try:
+        if transport == "stdio":
+            logger.info("Starting tg-mcp %s over stdio", __version__)
+            asyncio.run(server.run_stdio_async())
+            return
+
+        app = create_http_app(server, cfg.http)
+        if cfg.http.host.strip().lower() not in {"127.0.0.1", "localhost", "::1"} and not cfg.http.http_token:
+            logger.warning(
+                "Binding tg-mcp HTTP server to non-loopback host '%s' without "
+                "TELEGRAM_MCP_HTTP_TOKEN; all /mcp requests will be unauthenticated. "
+                "Set TELEGRAM_MCP_HTTP_TOKEN before exposing on a non-loopback interface.",
+                cfg.http.host,
+            )
+        logger.info(
+            "Starting tg-mcp %s over Streamable HTTP on %s:%d",
+            __version__,
+            cfg.http.host,
+            cfg.http.port,
+        )
+        uvicorn.run(
+            app,
+            host=cfg.http.host,
+            port=cfg.http.port,
+            log_level=args.log_level.lower(),
+            access_log=False,
+            timeout_graceful_shutdown=5,
+            timeout_keep_alive=15,
+        )
+    except KeyboardInterrupt:
+        logger.info("tg-mcp interrupted; shutting down")
+
+
+def main(argv: list[str] | None = None) -> None:
+    tokens = list(sys.argv[1:]) if argv is None else list(argv)
+
+    if tokens and tokens[0] in _SUBCOMMANDS:
+        subcmd = tokens[0]
+        rest = tokens[1:]
+        if subcmd == "serve":
+            parser = build_parser(prog="tg-mcp serve")
+            args = parser.parse_args(rest)
+            _run_serve(args)
+            return
+
+        from tg_mcp.cli_wizard import run_config_cli, run_doctor_cli, run_init_cli
+
+        if subcmd in {"init", "auth"}:
+            rc = run_init_cli(rest, prog=f"tg-mcp {subcmd}")
+        elif subcmd == "doctor":
+            rc = run_doctor_cli(rest, prog="tg-mcp doctor")
+        else:
+            rc = run_config_cli(rest, prog="tg-mcp config")
+
+        if rc != 0:
+            raise SystemExit(rc)
+        return
+
+    parser = build_parser()
+    args = parser.parse_args(tokens)
+    _run_serve(args)
+
+
+if __name__ == "__main__":
+    main()

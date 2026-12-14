@@ -1,0 +1,142 @@
+"""MCP server factory wiring runtime dependencies, lifespan, and tool registration."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from mcp.server import CacheHint, MCPServer
+from mcp.server.subscriptions import InMemorySubscriptionBus
+
+from tg_mcp import __version__
+from tg_mcp.audit import AuditLogger
+from tg_mcp.clients import ClientPool
+from tg_mcp.config import AppConfig
+from tg_mcp.event_bus import EventBus
+from tg_mcp.floodgate import FloodGate
+from tg_mcp.mirror import MirrorStore
+from tg_mcp.security import ChatAccessPolicy, PathSandbox
+from tg_mcp.syncer import MirrorSyncer
+from tg_mcp.tools.context import AppContext
+from tg_mcp.tools.registry import (
+    build_server_instructions,
+    register_resources,
+    register_tools,
+)
+from tg_mcp.webhooks import WatchStore, WebhookConfig, WebhookDispatcher
+
+logger = logging.getLogger(__name__)
+
+
+def build_server(
+    config: AppConfig,
+    *,
+    client_factory: Any = None,
+    start_syncer: bool = True,
+) -> tuple[MCPServer[AppContext], AppContext]:
+    """Instantiate all runtime components, create MCPServer, and register allowed tools."""
+    floodgate = FloodGate()
+    bus = EventBus()
+    subscriptions = InMemorySubscriptionBus()
+    policy = ChatAccessPolicy(config.security.allowed_chat_rules)
+    sandbox = PathSandbox(
+        config.security.allowed_roots,
+        download_subdir=config.security.download_subdir,
+    )
+    audit = AuditLogger(config.security.audit_log_path)
+    mirror = MirrorStore(
+        config.mirror.db_path,
+        retention_days=config.mirror.retention_days,
+    )
+    watch_store: WatchStore | None = None
+    webhooks: WebhookDispatcher | None = None
+    if config.webhooks is not None:
+        wh_cfg = WebhookConfig(
+            db_path=config.webhooks.db_path,
+            allowed_hosts=config.webhooks.allowed_hosts,
+            allow_http_loopback=config.webhooks.allow_http_loopback,
+            request_timeout_sec=config.webhooks.request_timeout_sec,
+            max_watches=config.webhooks.max_watches,
+        )
+        watch_store = WatchStore(wh_cfg.db_path)
+        webhooks = WebhookDispatcher(
+            store=watch_store,
+            config=wh_cfg,
+            policy=policy,
+            audit=audit,
+        )
+    pool = ClientPool(config, floodgate=floodgate, client_factory=client_factory)
+    syncer = MirrorSyncer(
+        pool=pool,
+        mirror=mirror,
+        bus=bus,
+        floodgate=floodgate,
+        policy=policy,
+        config=config.mirror,
+        subscriptions=subscriptions,
+        webhooks=webhooks,
+    )
+    ctx = AppContext(
+        config=config,
+        pool=pool,
+        mirror=mirror,
+        syncer=syncer,
+        bus=bus,
+        floodgate=floodgate,
+        policy=policy,
+        sandbox=sandbox,
+        audit=audit,
+        subscriptions=subscriptions,
+        webhooks=webhooks,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_server: MCPServer[AppContext]) -> AsyncGenerator[AppContext]:
+        try:
+            if webhooks is not None:
+                await webhooks.start()
+            await pool.start()
+            if start_syncer:
+                await syncer.start()
+            yield ctx
+        finally:
+            try:
+                await syncer.stop()
+            except Exception:
+                logger.exception("Error stopping mirror syncer")
+            if webhooks is not None:
+                try:
+                    await webhooks.stop()
+                except Exception:
+                    logger.exception("Error stopping webhook dispatcher")
+            try:
+                await pool.stop()
+            except Exception:
+                logger.exception("Error stopping Telegram client pool")
+            if watch_store is not None:
+                try:
+                    watch_store.close()
+                except Exception:
+                    logger.exception("Error closing webhook watch store")
+            try:
+                mirror.close()
+            except Exception:
+                logger.exception("Error closing SQLite mirror store")
+
+    server: MCPServer[AppContext] = MCPServer(
+        name="telegram",
+        version=__version__,
+        instructions=build_server_instructions(config),
+        lifespan=lifespan,
+        cache_hints={
+            "tools/list": CacheHint(ttl_ms=300_000, scope="private"),
+            "resources/list": CacheHint(ttl_ms=300_000, scope="private"),
+            "server/discover": CacheHint(ttl_ms=300_000, scope="private"),
+        },
+        subscriptions=subscriptions,
+    )
+    register_tools(server, ctx)
+    register_resources(server, ctx)
+    return server, ctx

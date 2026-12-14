@@ -1,0 +1,83 @@
+[project]
+name = "tg-mcp"
+version = "1.1.0"
+description = "Agent-first Telegram MCP server (MCP SDK v2 / 2026-07-28): 12 wide tools, SQLite FTS5 mirror, declarative batching, and debounced webhook watches"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13"
+authors = [
+    { name = "Ivan Kudryavtsev" },
+]
+keywords = [
+    "telegram",
+    "mcp",
+    "model-context-protocol",
+    "telethon",
+    "mtproto",
+    "sqlite",
+    "fts5",
+    "ai-agents",
+    "webhooks",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "telethon>=1.46.0",
+    "mcp>=2.3.0",
+    "starlette>=1.10.0",
+    "uvicorn>=0.57.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.0",
+    "python-dotenv>=1.2.0",
+    "pillow>=13.0.0",
+    "pypdf>=7.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/kxddry/tg-mcp"
+Repository = "https://github.com/kxddry/tg-mcp"
+Issues = "https://github.com/kxddry/tg-mcp/issues"
+Security = "https://github.com/kxddry/tg-mcp/blob/main/SECURITY.md"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.0",
+    "ty>=1.4.0",
+]
+
+[project.scripts]
+tg-mcp = "tg_mcp.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "tg_mcp"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ty.environment]
+python-version = "3.13"
