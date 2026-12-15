@@ -41,6 +41,7 @@ dependencies = [
     "pypdf>=7.0.0",
     "defusedxml>=0.7.1",
     "packaging>=25.0",
+    "cachetools>=6.2,<8",
 ]
 
 [project.urls]

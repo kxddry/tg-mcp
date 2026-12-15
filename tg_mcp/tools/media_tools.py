@@ -29,6 +29,8 @@ from telethon.tl import functions, types
 from tg_mcp import motion
 from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response, positive_id
+from tg_mcp.motion_cache import Preview
+from tg_mcp.motion_selection import Inspection
 from tg_mcp.security import PathSandbox, require_tool_enabled, sanitize_name, sanitize_text
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
@@ -1210,6 +1212,12 @@ async def _do_view(
     ]
 
 
+def _source_id(downloadable: Any) -> str | None:
+    document = _extract_document_obj(downloadable)
+    doc_id = getattr(document, "id", None)
+    return f"document:{doc_id}" if type(doc_id) is int and doc_id else None
+
+
 async def _inspect_video(
     ctx: AppContext,
     client: Any,
@@ -1225,62 +1233,89 @@ async def _inspect_video(
     timer: CallTimer,
     rl: RateLimitSnapshot,
     force: bool,
+    request: Inspection,
 ) -> str | list[TextContent | Image]:
-    cached = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
+    # The caller already fetched this exact message/story and verified its peer and topic.
+    # Cache only the derived image, never the download, caption or authorization decision.
+    source = _source_id(downloadable)
+    key = (label, cid, cache_id, source) if cid is not None and source else None
     ready = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
     extra: dict[str, Any] = {"kind": info["type"], "ffmpeg_available": ready, "media": info}
-    if cached:
-        extra.update(transcript=cached[0], model=cached[1], cached=True)
     if caption:
         extra["caption"] = caption
-    if ready:
+
+    async with ctx.video_cache.lock(key):
+        cached = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
+        if cached and not request.targeted:
+            extra.update(transcript=cached[0], model=cached[1], cached=True)
         try:
+            if not ready:
+                raise TgMcpError("FFMPEG_UNAVAILABLE", "Video inspection requires ffmpeg and ffprobe.")
             _check_media_size(info, MAX_INSPECT_BYTES)
-            with tempfile.TemporaryDirectory(prefix="tg_mcp_vid_") as tmpdir:
-                path = await _download_to_temp_file(
-                    client, downloadable, Path(tmpdir), "video.bin", max_bytes=MAX_INSPECT_BYTES
-                )
-                async with ctx.decode_lock:
-                    video = await motion.probe(path)
-                    extra.update(duration=video.duration, has_audio=video.has_audio)
-                    frames = await motion.extract_frames(path, video)
-                jpeg, manifest = await ctx.decode(motion.contact_sheet, frames)
-                extra.update(manifest)
-                if video.has_audio and not cached and ctx.config.transcribe.configured:
-                    try:
+            preview = None if force else ctx.video_cache.get(key, request)
+            extra["video_cached"] = preview is not None
+            speech = not request.targeted and not cached and ctx.config.transcribe.configured
+            if preview is None or (speech and preview.video.has_audio):
+                with tempfile.TemporaryDirectory(prefix="tg_mcp_vid_") as tmpdir:
+                    path = await _download_to_temp_file(
+                        client, downloadable, Path(tmpdir), "video.bin", max_bytes=MAX_INSPECT_BYTES
+                    )
+                    if preview is None:
                         async with ctx.decode_lock:
-                            track = await motion.extract_audio(path, video)
-                        transcript = await _transcribe_local_file(
-                            ctx, label, cid, cache_id, track, mime="audio/mpeg"
-                        )
-                        extra.update(transcript=transcript, cached=False, model=ctx.config.transcribe.model)
-                    except (TgMcpError, httpx.HTTPError, TimeoutError) as exc:
-                        if _is_rate_limit_exc(exc):
-                            raise
-                        extra["transcribe_error"] = (
-                            exc.code if isinstance(exc, TgMcpError) else "TRANSCRIBE_FAILED"
-                        )
-                elif not video.has_audio:
-                    extra["transcribe_skipped"] = "no_audio"
-                elif not cached:
-                    extra["transcribe_skipped"] = "unconfigured"
-                return [
-                    TextContent(
-                        type="text",
-                        text=ok_response(
-                            extra, timer=timer, account=label, returned=manifest["frames"], rate_limit=rl
-                        ),
+                            video = await motion.probe(path)
+                            samples = await motion.extract_frames(path, video, request)
+                        jpeg, manifest = await ctx.decode(motion.contact_sheet, samples)
+                        preview = Preview(video, jpeg, manifest)
+                        ctx.video_cache.put(key, request, preview)
+                    if speech and preview.video.has_audio:
+                        try:
+                            async with ctx.decode_lock:
+                                track = await motion.extract_audio(path, preview.video)
+                            transcript = await _transcribe_local_file(
+                                ctx, label, cid, cache_id, track, mime="audio/mpeg"
+                            )
+                            extra.update(
+                                transcript=transcript, cached=False, model=ctx.config.transcribe.model
+                            )
+                        except (TgMcpError, httpx.HTTPError, TimeoutError) as exc:
+                            if _is_rate_limit_exc(exc):
+                                raise
+                            extra["transcribe_error"] = (
+                                exc.code if isinstance(exc, TgMcpError) else "TRANSCRIBE_FAILED"
+                            )
+            video = preview.video
+            extra.update(duration=video.duration, has_audio=video.has_audio, **preview.manifest)
+            if request.at_sec is not None:
+                extra["requested_at_sec"] = request.at_sec
+            else:
+                extra.update(start_sec=request.start_sec or 0, end_sec=request.end_sec or video.duration)
+            if request.targeted:
+                extra["transcribe_skipped"] = "visual_only"
+            elif not video.has_audio:
+                extra["transcribe_skipped"] = "no_audio"
+            elif not cached and not ctx.config.transcribe.configured:
+                extra["transcribe_skipped"] = "unconfigured"
+            return [
+                TextContent(
+                    type="text",
+                    text=ok_response(
+                        extra, timer=timer, account=label, returned=preview.manifest["frames"], rate_limit=rl
                     ),
-                    Image(data=jpeg, format="jpeg"),
-                ]
+                ),
+                Image(data=preview.jpeg, format="jpeg"),
+            ]
         except (TgMcpError, OSError, TimeoutError, ValueError) as exc:
             if _is_rate_limit_exc(exc):
                 raise
+            if request.targeted:
+                if isinstance(exc, TgMcpError):
+                    raise
+                raise TgMcpError(
+                    "VIDEO_DECODE_FAILED", "Could not decode the requested video frames."
+                ) from exc
             extra["video_frames_skipped"] = (
                 exc.code.lower() if isinstance(exc, TgMcpError) else "video_decode_failed"
             )
-    else:
-        extra["video_frames_skipped"] = "ffmpeg_unavailable"
     try:
         return await _do_view(
             ctx, client, label, target_type, tag, downloadable, info, caption, timer=timer, rl=rl, extra=extra
@@ -2518,6 +2553,10 @@ async def tg_media_impl(
     account: str | None = None,
     subdir: str | None = None,
     force: bool = False,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    frames: int | None = None,
+    at_sec: float | None = None,
 ) -> str | list[TextContent | Image]:
     if timer is None:
         timeout = ctx.config.tool_timeout_sec
@@ -2537,6 +2576,14 @@ async def tg_media_impl(
             "Media downloads are disabled by TELEGRAM_EXPOSED_TOOLS.",
         )
 
+    request = Inspection(start_sec, end_sec, frames, at_sec)
+    if request.targeted and (
+        act != "inspect"
+        or (msg_id is None and story_id is None)
+        or from_date is not None
+        or to_date is not None
+    ):
+        raise TgMcpError("INVALID_ARGUMENT", "Video controls require inspect on one message or story.")
     if type(force) is not bool:
         raise TgMcpError("INVALID_ARGUMENT", "force must be a boolean.")
     if force and act not in {"inspect", "transcribe"}:
@@ -2996,6 +3043,8 @@ async def tg_media_impl(
         fname = sanitize_name(info.get("filename"))
         ext = Path(fname).suffix.lower() if fname else ""
 
+        if request.targeted and kind not in _MOTION_TYPES:
+            raise TgMcpError("INVALID_ARGUMENT", "Video controls require a video, video note or animation.")
         if kind in _MOTION_TYPES:
             return await _inspect_video(
                 ctx,
@@ -3011,6 +3060,7 @@ async def tg_media_impl(
                 timer=timer,
                 rl=rl,
                 force=force,
+                request=request,
             )
 
         # PDF extraction (streamed directly from disk via pypdf, never loaded into bytes)

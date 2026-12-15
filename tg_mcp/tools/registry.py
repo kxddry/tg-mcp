@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal, TypeVar
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import TextContent, ToolAnnotations
-from pydantic import Field, StrictBool, StrictInt
+from pydantic import Field, StrictBool, StrictFloat, StrictInt
 
 from tg_mcp.config import READ_TOOLS, AppConfig
 from tg_mcp.mirror_index import FTS_COLUMNS
@@ -119,7 +119,9 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         if config and config.transcribe.auto_chats:
             stt += " Background STT is active on explicitly selected incoming voice and video notes."
         lines.append(
-            f"`{prefix}media` view/sheet/inspect can return JPEGs. Inspect documents or timed video grids. {stt}"
+            f"`{prefix}media` view/sheet/inspect can return JPEGs. Inspect documents or timed video grids. "
+            "For video, inspect at_sec for one sharp frame or start_sec/end_sec for a window. "
+            f"Set frames=2..16 for uniform sampling. Focused requests skip audio uploads. {stt}"
         )
     if "batch" in enabled:
         lines.append(
@@ -445,9 +447,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=media_name,
             description=(
-                "Inspect documents or timed video grids with optional speech recognition. force bypasses "
-                "transcript cache. Batch info/sheet/transcribe with msg_ids, story_ids or "
-                "targets=[{chat,msg_id,account?}]. Use sheet for chat='feed' or date-filtered photos."
+                "Inspect documents or video scenes. at_sec picks one frame, start_sec/end_sec a range, "
+                "frames=2..16 uniform samples. force bypasses caches. Batch info/sheet/transcribe via "
+                "msg_ids, story_ids or targets. Use sheet for chat='feed' or photos by date."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=not ctx.config.security.allow_media_download,
@@ -464,6 +466,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             account: OptionalArg[str] = None,
             subdir: OptionalArg[str] = None,
             force: StrictBool = False,
+            start_sec: OptionalArg[StrictFloat] = None,
+            end_sec: OptionalArg[StrictFloat] = None,
+            frames: OptionalArg[StrictInt] = None,
+            at_sec: OptionalArg[StrictFloat] = None,
             msg_ids: OptionalArg[list[StrictInt]] = None,
             story_id: OptionalArg[StrictInt] = None,
             story_ids: OptionalArg[list[StrictInt]] = None,
@@ -485,6 +491,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 account=account,
                 subdir=subdir,
                 force=force,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                frames=frames,
+                at_sec=at_sec,
                 msg_ids=msg_ids,
                 story_id=story_id,
                 story_ids=story_ids,

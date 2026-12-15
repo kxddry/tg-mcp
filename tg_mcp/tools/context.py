@@ -14,6 +14,7 @@ from typing import Any
 from tg_mcp.audit import AuditLogger
 from tg_mcp.config import AppConfig
 from tg_mcp.cursors import Cursors
+from tg_mcp.motion_cache import VideoCache
 from tg_mcp.security import ChatAccessPolicy, PathSandbox
 from tg_mcp.updates import UpdateChecker
 
@@ -33,6 +34,7 @@ class AppContext:
     webhooks: Any = None
     started_at: float = field(default_factory=time.time)
     cursors: Cursors = field(default_factory=Cursors)
+    video_cache: VideoCache = field(default_factory=VideoCache)
     decode_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     folder_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     updates: UpdateChecker = field(init=False)

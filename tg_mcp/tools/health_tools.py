@@ -61,6 +61,7 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer, check_updates: bo
         "default_account": ctx.config.default_account,
         "accounts": accounts,
         "mirror": mirror_stats,
+        "video_cache": ctx.video_cache.status(),
         "mirror_config": {
             "boot_chats": ctx.config.mirror.boot_chats,
             "dialog_limit": ctx.config.mirror.dialog_limit,
