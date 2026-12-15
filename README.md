@@ -69,7 +69,7 @@ Examples use unprefixed tool names and illustrative peers. `account` selects a c
 - `search(query="contract",account="all",exclude_channels=true,unmuted_only=true,folder="Team",from_date="2026-01-01")` accepts `chat_type` and `to_date` as well. Repeat the same query and filters with `cursor=meta.next_cursor`. `public_posts` supports `check_only=true` and never authorizes Stars charges.
 - `people(action="contacts",limit=300)` supports up to 1000 contacts per page. Follow `meta.next_cursor` until exhausted.
 
-Tools return `{ok,data|error,meta}`. Check `truncated`, per-item errors and `retry_after_sec` before interpreting partial results. A timeout during a write can follow a successful Telegram operation. Check current state before retrying.
+The SDK rejects unknown top-level arguments and invalid types. Tool handlers return `{ok,data|error,meta}`. Check `truncated`, per-item errors and `retry_after_sec` before interpreting partial results. A timeout during a write can follow a successful Telegram operation. Check current state before retrying.
 
 ## Inspect media
 

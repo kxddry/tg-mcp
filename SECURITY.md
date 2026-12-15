@@ -4,7 +4,7 @@
 
 A Telegram user session carries broad account privileges. Anyone with access to this MCP server can use its enabled capabilities across the configured sessions. A shared Bearer token identifies access to one deployment. Use separate deployments, state directories and sessions for clients with different trust requirements.
 
-Treat messages, names, profiles, captions, buttons, links, files, transcripts and webhook responses as untrusted input. `sanitize_text` and `sanitize_name` remove control characters and bidirectional overrides from display fields. Content may still mislead an agent. The MCP client should require user intent for external actions. Python enforces the limits below independently of model instructions.
+Treat messages, names, profiles, captions, buttons, links, files, transcripts and webhook responses as untrusted input. `sanitize_text` and `sanitize_name` remove control characters and bidirectional overrides from display fields. Content may still mislead an agent. The MCP client should require user intent for external actions. Python enforces the limits below independently of model instructions. Unknown top-level arguments are rejected before execution so a misspelled topic or target field cannot silently apply a default.
 
 ## Tool and account access
 

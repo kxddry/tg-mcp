@@ -1,4 +1,4 @@
-"""Comprehensive unit and integration tests for Module 3 (10 MCP tools, serializers, registry)."""
+"""Integration tests for the Telegram tool registry, serializers and request handlers."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from tg_mcp.event_bus import EventBus
 from tg_mcp.floodgate import FloodGate
 from tg_mcp.mirror import MirrorStore
 from tg_mcp.security import ChatAccessPolicy, PathSandbox
+from tg_mcp.server import TelegramServer
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions, register_tools
 
@@ -575,7 +576,7 @@ def make_env(
         sandbox=sandbox,
         audit=audit,
     )
-    server = MCPServer("telegram", instructions=build_server_instructions(cfg))
+    server = TelegramServer("telegram", instructions=build_server_instructions(cfg))
     register_tools(server, ctx)
     return server, ctx, client
 
@@ -1998,5 +1999,28 @@ async def test_maximum_prefix_stays_in_budget_and_actions_are_discoverable(tmp_p
             assert set(schema["action"]["enum"]) == fields.keys()
             assert set().union(*fields.values()) <= schema.keys()
             assert tool["annotations"]["destructiveHint"] is True
+    finally:
+        ctx.mirror.close()
+
+
+@pytest.mark.parametrize("prefix", ["", "tg_"])
+async def test_unknown_arguments_rejected_before_target_resolution(tmp_path, prefix):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server, ctx, client = make_env(tmp_path, tool_prefix=prefix)
+    try:
+        # First call after startup, before discovery. A typo must never send to General.
+        for tool, args in [
+            ("send", {"chat": 10, "text": "test", "topicID": 42}),
+            ("triage", {"action": "mark_read", "chat": 10, "maxId": 75}),
+            ("message_action", {"action": "delete", "chat": 10, "msg_id": 25, "for_everyone": False}),
+            ("media", {"action": "inspect", "chat": 10, "msg_id": 2, "stt": False}),
+            ("watch", {"action": "create", "webhook_url": "http://localhost", "chat_id": 10}),
+        ]:
+            with pytest.raises(ToolError, match="Unknown argument"):
+                await server.call_tool(prefix + tool, args)
+        assert not client.sent_messages and not client.calls
+        assert not ctx.audit.path.exists()
+        assert all(t.input_schema["additionalProperties"] is False for t in await server.list_tools())
     finally:
         ctx.mirror.close()

@@ -8,7 +8,10 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from mcp.server import CacheHint, MCPServer
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.subscriptions import InMemorySubscriptionBus
+from mcp.types import CallToolResult, InputRequiredResult, Tool
 
 from tg_mcp import __version__
 from tg_mcp.audit import AuditLogger
@@ -29,6 +32,32 @@ from tg_mcp.tools.registry import (
 from tg_mcp.webhooks import WatchStore, WebhookConfig, WebhookDispatcher
 
 logger = logging.getLogger(__name__)
+
+
+class TelegramServer(MCPServer[AppContext]):
+    """Keep the wire contract closed. The SDK's argument model ignores extra fields."""
+
+    _argument_names: dict[str, frozenset[str]] | None = None
+
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        names = {}
+        for tool in tools:
+            tool.input_schema["additionalProperties"] = False
+            names[tool.name] = frozenset(tool.input_schema["properties"])
+        self._argument_names = names
+        return tools
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[AppContext, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        # A caller need not perform tools/list before calling a tool.
+        if self._argument_names is None:
+            await self.list_tools()
+        allowed = (self._argument_names or {}).get(name)
+        if allowed is not None and arguments.keys() - allowed:
+            raise ToolError(f"Unknown argument for {name}. Check the tool schema before retrying.")
+        return await super().call_tool(name, arguments, context)
 
 
 def build_server(
@@ -129,7 +158,7 @@ def build_server(
             except Exception:
                 logger.exception("Error closing SQLite mirror store")
 
-    server: MCPServer[AppContext] = MCPServer(
+    server = TelegramServer(
         name="telegram",
         version=__version__,
         instructions=build_server_instructions(config),
