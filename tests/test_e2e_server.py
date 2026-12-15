@@ -1141,7 +1141,7 @@ class TestLifespanAuthAndHandshake:
                 by_name = {t["name"]: t for t in tools}
 
                 assert set(by_name.keys()) == set(ALL_TOOLS)
-                assert len(tools) == 12
+                assert len(tools) == len(ALL_TOOLS)
 
                 # Compact schema check: bounded total wire size & concise descriptions
                 serialized_tools = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
@@ -1221,6 +1221,12 @@ class TestLifespanAuthAndHandshake:
                     "send": {
                         "readOnlyHint": False,
                         "destructiveHint": False,
+                        "idempotentHint": False,
+                        "openWorldHint": True,
+                    },
+                    "message_action": {
+                        "readOnlyHint": False,
+                        "destructiveHint": True,
                         "idempotentHint": False,
                         "openWorldHint": True,
                     },

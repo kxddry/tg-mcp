@@ -23,7 +23,7 @@ READ_TOOLS: frozenset[str] = frozenset(
         "health",
     }
 )
-WRITE_TOOLS: frozenset[str] = frozenset({"draft", "send", "watch"})
+WRITE_TOOLS: frozenset[str] = frozenset({"draft", "send", "watch", "message_action"})
 ALL_TOOLS: frozenset[str] = READ_TOOLS | WRITE_TOOLS
 
 _TOOL_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")

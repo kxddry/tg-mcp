@@ -345,6 +345,17 @@ def _text_with_entities_str(val: Any) -> str:
     return str(text) if text is not None else str(val)
 
 
+def poll_option_token(option: bytes) -> str:
+    """Expose printable Telegram option IDs verbatim, escaping reserved and binary IDs."""
+    try:
+        text = option.decode()
+    except UnicodeDecodeError:
+        text = ""
+    if text and text.isprintable() and not text.startswith("hex:"):
+        return text
+    return "hex:" + option.hex()
+
+
 def extract_media_info(obj: Any) -> dict[str, Any] | None:
     """Extract normalized media metadata from a Message, StoryItem, Photo, or MessageMedia."""
     if obj is None:
@@ -445,13 +456,7 @@ def extract_media_info(obj: Any) -> dict[str, Any] | None:
             answers_out: list[dict[str, Any]] = []
             for ans in getattr(poll, "answers", None) or []:
                 opt = getattr(ans, "option", b"")
-                if isinstance(opt, bytes):
-                    try:
-                        opt_str = opt.decode("utf-8")
-                    except UnicodeDecodeError:
-                        opt_str = opt.hex()
-                else:
-                    opt_str = str(opt) if opt is not None else ""
+                opt_str = poll_option_token(opt) if isinstance(opt, bytes) else str(opt or "")
                 answer: dict[str, Any] = {
                     "text": sanitize_text(_text_with_entities_str(getattr(ans, "text", None))),
                     "option": opt_str,

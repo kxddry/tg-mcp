@@ -65,7 +65,7 @@ def test_poll_answers_are_joined_by_opaque_option():
     )
     info = extract_media_info(message(media=poll))
     assert info["answers"] == [
-        {"text": "A", "option": "ff", "voters": 3, "chosen": False, "correct": True},
+        {"text": "A", "option": "hex:ff", "voters": 3, "chosen": False, "correct": True},
         {"text": "B", "option": "0", "voters": 1, "chosen": True},
     ]
     assert info["total_voters"] == 4

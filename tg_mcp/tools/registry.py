@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal, TypeVar
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, StrictBool, StrictInt
 
 from tg_mcp.config import AppConfig
 from tg_mcp.models import CallTimer, TgMcpError, err_response
@@ -22,6 +22,7 @@ from tg_mcp.tools.chat_tools import tg_chats_impl
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.health_tools import tg_health_impl
 from tg_mcp.tools.media_tools import tg_media_impl
+from tg_mcp.tools.message_actions import tg_message_action_impl
 from tg_mcp.tools.message_tools import tg_messages_impl
 from tg_mcp.tools.search_tools import tg_people_impl, tg_search_impl
 from tg_mcp.tools.serializers import unwrap_error
@@ -658,6 +659,65 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             )
 
         registered.append(send_name)
+
+    if "message_action" in exposed:
+        action_name = ctx.config.tool_name("message_action")
+
+        @server.tool(
+            name=action_name,
+            description=(
+                "Act on msg_id. Use msg_ids for bulk delete or forward to to_chat. Channel deletes affect everyone. "
+                "click_button matches a unique button label, callback_data or callback_hex. Plain reply keys also need send. "
+                "vote_poll uses options from media.answers[].option, [] retracts."
+            ),
+            annotations=ToolAnnotations(
+                read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
+            ),
+            structured_output=False,
+        )
+        async def message_action_tool(
+            action: Literal["click_button", "vote_poll", "edit", "delete", "forward", "pin", "unpin"],
+            chat: StrictInt | str,
+            account: OptionalArg[str] = None,
+            topic_id: OptionalArg[StrictInt] = None,
+            msg_id: OptionalArg[StrictInt] = None,
+            msg_ids: OptionalArg[list[StrictInt]] = None,
+            text: OptionalArg[str] = None,
+            parse_mode: OptionalArg[Literal["plain", "html", "md"]] = None,
+            link_preview: OptionalArg[StrictBool] = None,
+            to_chat: OptionalArg[StrictInt | str] = None,
+            to_topic_id: OptionalArg[StrictInt] = None,
+            silent: OptionalArg[StrictBool] = None,
+            revoke: OptionalArg[StrictBool] = None,
+            button: OptionalArg[str] = None,
+            callback_data: OptionalArg[str] = None,
+            callback_hex: OptionalArg[str] = None,
+            options: OptionalArg[list[str]] = None,
+        ) -> str:
+            return await _run_tool(
+                ctx,
+                tg_message_action_impl,
+                _category="write",
+                action=action,
+                chat=chat,
+                account=account,
+                topic_id=topic_id,
+                msg_id=msg_id,
+                msg_ids=msg_ids,
+                text=text,
+                parse_mode=parse_mode,
+                link_preview=link_preview,
+                to_chat=to_chat,
+                to_topic_id=to_topic_id,
+                silent=silent,
+                revoke=revoke,
+                button=button,
+                callback_data=callback_data,
+                callback_hex=callback_hex,
+                options=options,
+            )
+
+        registered.append(action_name)
 
     if "watch" in exposed:
         watch_name = ctx.config.tool_name("watch")
