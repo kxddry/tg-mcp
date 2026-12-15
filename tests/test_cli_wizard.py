@@ -256,6 +256,7 @@ class TestInitWizard:
         assert env_vals["TELEGRAM_API_HASH"] == "abcdef1234567890"
         assert env_vals["TELEGRAM_SESSION_NAME_PERSONAL"] == "personal"
         assert env_vals["TG_DEFAULT_ACCOUNT"] == "personal"
+        assert env_vals["TG_DATA_DIR"] == str(tmp_path / "data")
         assert env_vals["MCP_TRANSPORT"] == "http"
         token = env_vals["TELEGRAM_MCP_HTTP_TOKEN"]
         assert token is not None and len(token) >= 32
@@ -1116,6 +1117,7 @@ class TestConfigGenerator:
             assert str(env_path.resolve()) in out
             assert "--transport" in out
             assert "stdio" in out
+            assert "tg-mcp" in out and "uvx" not in out and "git+https" not in out
 
         if client in {"claude-desktop", "cursor", "t3-code"}:
             parsed = _extract_json_block(out)

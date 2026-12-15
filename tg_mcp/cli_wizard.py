@@ -587,6 +587,10 @@ async def run_init(
 
     # 6. Prepare minimal, non-destructive `.env` updates.
     updates: dict[str, str] = {}
+    if not env_path.exists() and not proc_env.get("TG_DATA_DIR"):
+        # A stdio client may launch in any project directory. Keep one mirror
+        # next to the new config without relocating an existing deployment.
+        updates["TG_DATA_DIR"] = str(env_path.parent / "data")
     existing_base_id = existing_env.get("TELEGRAM_API_ID", "").strip()
     existing_base_hash = existing_env.get("TELEGRAM_API_HASH", "").strip()
     if not existing_base_id or not existing_base_hash:
@@ -746,7 +750,7 @@ def _check_python() -> DoctorCheck:
 def _check_packages() -> DoctorCheck:
     versions: dict[str, str | None] = {}
     missing: list[str] = []
-    for pkg in ("mcp", "telethon", "defusedxml", "pillow", "pypdf"):
+    for pkg in ("mcp", "telethon", "defusedxml", "pillow", "pypdf", "packaging"):
         try:
             versions[pkg] = importlib.metadata.version(pkg)
         except importlib.metadata.PackageNotFoundError:
@@ -1470,17 +1474,18 @@ def _resolve_default_mcp_url(
 def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str) -> str:
     quoted_env = shlex.quote(env_path_str)
     quoted_url = shlex.quote(url)
-    repo_spec = "git+https://github.com/kxddry/tg-mcp"
-    stdio_args = ["--from", repo_spec, "tg-mcp", "--transport", "stdio", "--env-file", env_path_str]
+    # Keep stdio on the version the operator installed and checked. GUI clients
+    # often have a different PATH, so prefer the current environment's launcher.
+    launcher = Path(sys.executable).with_name("tg-mcp")
+    command = str(launcher) if launcher.is_file() else "tg-mcp"
+    stdio_args = ["--transport", "stdio", "--env-file", env_path_str]
 
     if client == "claude-code":
         if mode == "stdio":
             return "\n".join(
                 [
                     "## Claude Code (stdio)",
-                    f"claude mcp add --transport stdio telegram -- uvx --from {repo_spec} tg-mcp --transport stdio --env-file {quoted_env}",
-                    "# Local checkout alternative:",
-                    f"# claude mcp add --transport stdio telegram -- uv run tg-mcp --transport stdio --env-file {quoted_env}",
+                    f"claude mcp add --transport stdio telegram -- {shlex.quote(command)} --transport stdio --env-file {quoted_env}",
                 ]
             )
         return "\n".join(
@@ -1496,7 +1501,7 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
             payload = {
                 "mcpServers": {
                     "telegram": {
-                        "command": "uvx",
+                        "command": command,
                         "args": stdio_args,
                     }
                 }
@@ -1533,7 +1538,7 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
             payload = {
                 "mcpServers": {
                     "telegram": {
-                        "command": "uvx",
+                        "command": command,
                         "args": stdio_args,
                     }
                 }
@@ -1568,11 +1573,11 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
             return "\n".join(
                 [
                     "## Codex (CLI / ~/.codex/config.toml - stdio)",
-                    f"codex mcp add telegram -- uvx --from {repo_spec} tg-mcp --transport stdio --env-file {quoted_env}",
+                    f"codex mcp add telegram -- {shlex.quote(command)} --transport stdio --env-file {quoted_env}",
                     "",
                     "# Or add to ~/.codex/config.toml:",
                     "[mcp_servers.telegram]",
-                    'command = "uvx"',
+                    f"command = {json.dumps(command)}",
                     f"args = {toml_args}",
                 ]
             )
@@ -1594,7 +1599,7 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
                 "mcpServers": {
                     "telegram": {
                         "type": "stdio",
-                        "command": "uvx",
+                        "command": command,
                         "args": stdio_args,
                     }
                 }
