@@ -160,7 +160,10 @@ def _parse_auto_chats(raw: str | None, accounts: set[str]) -> frozenset[tuple[st
             len(parts) not in (2, 3)
             or parts[0] not in accounts
             or not re.fullmatch(r"-?[1-9][0-9]{0,17}", parts[1])
-            or (len(parts) == 3 and not re.fullmatch(r"[1-9][0-9]{0,9}", parts[2]))
+            or (
+                len(parts) == 3
+                and (not re.fullmatch(r"[1-9][0-9]{0,9}", parts[2]) or int(parts[2]) > 2**31 - 1)
+            )
         ):
             raise ValueError("TG_MIRROR_AUTO_STT requires account:chat_id[:topic_id] for each chat.")
         result.add((parts[0], int(parts[1]), int(parts[2]) if len(parts) == 3 else None))

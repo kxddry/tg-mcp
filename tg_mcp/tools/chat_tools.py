@@ -27,6 +27,7 @@ from tg_mcp.tools.serializers import (
     folder_matches_chat,
     folder_to_mirror_row,
     mark_channel_id,
+    message_peer_id,
     reaction_label,
     resolve_chat_peer,
     response_entities,
@@ -688,13 +689,11 @@ async def _list_dialogs_for_account(
                         if oid is not None:
                             ent_map[oid] = obj
                     msg_by_peer_id: dict[tuple[int, int], Any] = {}
-                    msg_by_id: dict[int, Any] = {}
                     for m in getattr(peer_res, "messages", None) or []:
                         mid = getattr(m, "id", None)
                         if mid is None:
                             continue
-                        msg_by_id[int(mid)] = m
-                        mpid = entity_id(getattr(m, "peer_id", None) or getattr(m, "chat_id", None))
+                        mpid = message_peer_id(m)
                         if mpid is not None:
                             msg_by_peer_id[(mpid, int(mid))] = m
                     for tl_dlg in getattr(peer_res, "dialogs", None) or []:
@@ -708,7 +707,7 @@ async def _list_dialogs_for_account(
                         top_mid = getattr(tl_dlg, "top_message", None)
                         top_msg = None
                         if top_mid is not None:
-                            top_msg = msg_by_peer_id.get((d_cid, int(top_mid))) or msg_by_id.get(int(top_mid))
+                            top_msg = msg_by_peer_id.get((d_cid, int(top_mid)))
                         synth = SimpleNamespace(id=d_cid, entity=ent, dialog=tl_dlg, message=top_msg)
                         if await _evaluate_dialog(synth, dialog_override=tl_dlg):
                             break

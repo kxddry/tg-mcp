@@ -50,7 +50,15 @@ class ChatAccessPolicy:
             else:
                 chat_part, topic_part = entry, None
             chat_part = chat_part.strip()
-            topic_id = int(topic_part.strip()) if topic_part and topic_part.strip() else None
+            if not chat_part.lstrip("@"):
+                raise ValueError("TELEGRAM_ALLOWED_CHAT_IDS requires a chat ID or username.")
+            topic_id = None
+            if topic_part is not None:
+                # A mistyped or empty suffix must never widen a grant to the entire peer.
+                suffix = topic_part.strip()
+                if not re.fullmatch(r"[1-9][0-9]{0,9}", suffix) or int(suffix) > 2**31 - 1:
+                    raise ValueError("TELEGRAM_ALLOWED_CHAT_IDS requires a positive 32-bit topic ID.")
+                topic_id = int(suffix)
 
             if chat_part.lstrip("-").isdigit():
                 cid = int(chat_part)

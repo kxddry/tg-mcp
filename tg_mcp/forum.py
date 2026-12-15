@@ -7,7 +7,14 @@ from typing import Any
 
 from telethon.tl import functions, types
 
-from tg_mcp.tools.serializers import entity_id, response_entities, serialize_message, serialize_topic
+from tg_mcp.tools.serializers import (
+    entity_id,
+    extract_topic_id,
+    message_peer_id,
+    response_entities,
+    serialize_message,
+    serialize_topic,
+)
 
 
 @dataclass
@@ -45,13 +52,17 @@ async def load_forum(
         )
         if res is None:
             break
-        messages = {m.id: m for m in getattr(res, "messages", ()) or ()}
+        messages = {m.id: m for m in getattr(res, "messages", ()) or () if message_peer_id(m) == chat_id}
         entities = response_entities(res)
         batch = getattr(res, "topics", res) or ()
         count = getattr(res, "count", None)
         start = len(seen)
         last = None
         for topic in batch:
+            peer_id = entity_id(getattr(topic, "peer", None))
+            if peer_id is not None and peer_id != chat_id:
+                # Do not let a foreign page replace the last known topic snapshot.
+                return result
             if topic.id in seen:
                 continue
             seen.add(topic.id)
@@ -61,21 +72,23 @@ async def load_forum(
             last = topic
             if allowed is not None and topic.id not in allowed:
                 continue
+            msg = messages.get(getattr(topic, "top_message", None))
+            if msg is not None and extract_topic_id(msg, is_forum=True) != topic.id:
+                msg = None
             item = serialize_topic(
                 topic,
-                messages_map=messages,
+                messages_map={msg.id: msg} if msg is not None else None,
                 users_map=entities,
                 dialog_notify_settings=settings,
                 notify_defaults=defaults,
             )
             result.topics.append(item)
-            msg = messages.get(item.get("top_message"))
-            if background and msg is not None and entity_id(getattr(msg, "peer_id", None)) == chat_id:
-                serialized = serialize_message(
-                    msg, chat_id=chat_id, is_forum=True, sender_map=entities, include_reactions=True
+            if background and msg is not None:
+                result.latest.append(
+                    serialize_message(
+                        msg, chat_id=chat_id, is_forum=True, sender_map=entities, include_reactions=True
+                    )
                 )
-                if serialized["topic_id"] == topic.id:
-                    result.latest.append(serialized)
         if (isinstance(count, int) and len(seen) >= count) or (count is None and len(batch) < size):
             result.complete = True
             break

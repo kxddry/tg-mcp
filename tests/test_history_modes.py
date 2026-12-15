@@ -325,3 +325,29 @@ async def test_wrong_peer_and_unverified_forum_counters_in_single_chat(env):
     res = await call_json(srv, "chats", {"chat": cid, "include_last_message": True})
     for key in ("raw_dialog_unread_count", "last_msg_id", "last_message", "read_inbox_max_id"):
         assert key not in res["data"]
+
+
+async def test_forum_preview_requires_exact_peer_and_topic(env):
+    srv, ctx, client = env
+    channel = t.Channel(88, "Work", t.ChatPhotoEmpty(), NOW, megagroup=True, forum=True, access_hash=1)
+    cid = utils.get_peer_id(channel)
+    ctx.policy = ChatAccessPolicy([f"{cid}:7"])
+    client.entities[cid] = channel
+    client.topics_by_chat[cid] = [NS(id=7, peer=t.PeerChannel(88), title="Team", top_message=35, date=NOW)]
+    for raw_id, topic in [(87, 7), (88, 8), (88, 7)]:
+        client.topic_messages_by_chat[cid] = [
+            t.Message(
+                35,
+                t.PeerChannel(raw_id),
+                NOW,
+                message="content",
+                reply_to=t.MessageReplyHeader(forum_topic=True, reply_to_msg_id=topic),
+            )
+        ]
+        page = await call_json(srv, "chats", {"chat": cid, "include": ["topics"]})
+        assert page["ok"], page
+        [card] = page["data"]["topics"]
+        assert ("last_message" in card) == (raw_id == 88 and topic == 7)
+    client.topics_by_chat[cid][0].peer = t.PeerChannel(89)
+    page = await call_json(srv, "chats", {"chat": cid, "include": ["topics"]})
+    assert page["meta"]["truncated"] and page["data"]["topics"] == []

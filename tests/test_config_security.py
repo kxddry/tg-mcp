@@ -312,6 +312,11 @@ class TestLoadConfig:
 
 
 class TestChatAccessPolicy:
+    @pytest.mark.parametrize("rule", ["-123:", "@test: ", "-123:-5", "-123:0", "@:5", ":7", "123:2147483648"])
+    def test_incomplete_scope_never_grants_full_peer(self, rule: str) -> None:
+        with pytest.raises(ValueError, match="TELEGRAM_ALLOWED_CHAT_IDS"):
+            ChatAccessPolicy([rule])
+
     def test_disabled_allows_everything(self) -> None:
         policy = ChatAccessPolicy([])
         assert policy.enabled is False
