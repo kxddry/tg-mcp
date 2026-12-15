@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -67,12 +67,12 @@ class Video:
     audio_offset: float = 0.0
 
 
-async def run_process(binary: str, *args: str) -> bytes:
-    """No shell, credentials, inherited input or unbounded diagnostic output."""
+async def run_process(binary: str, *args: str, source: BinaryIO | None = None) -> bytes:
+    """Run a bounded decoder with an optional, explicitly authorized file descriptor."""
     proc = await asyncio.create_subprocess_exec(
         binary,
         *args,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=source if source is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         env={"PATH": os.defpath, "LC_ALL": "C", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
@@ -91,6 +91,82 @@ async def run_process(binary: str, *args: str) -> bytes:
     if proc.returncode:
         raise TgMcpError("VIDEO_DECODE_FAILED", "Unsupported or corrupt video stream.")
     return stdout
+
+
+async def voice_waveform(source: BinaryIO) -> tuple[int, bytes | None] | None:
+    """Read only the open upload descriptor. Return duration and up to 100 five-bit samples."""
+    probe_bin, decode_bin = shutil.which("ffprobe"), shutil.which("ffmpeg")
+    if not probe_bin or not decode_bin:
+        return None
+    inputs = (
+        "-v",
+        "error",
+        "-max_alloc",
+        "33554432",
+        "-max_streams",
+        "1",
+        "-protocol_whitelist",
+        "fd",
+        "-format_whitelist",
+        "ogg",
+        "-threads",
+        "1",
+        "-i",
+        "fd:",
+    )
+    duration = 0
+    try:
+        raw = await run_process(
+            probe_bin,
+            *inputs,
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            source=source,
+        )
+        seconds = float(raw)
+        if not 0 < seconds <= 3600:
+            return None
+        duration = max(1, round(seconds))
+        source.seek(0)
+        # Aggregate RMS levels in FFmpeg to avoid materializing PCM samples in Python.
+        af = (
+            f"aformat=channel_layouts=mono:sample_rates=8000,asetnsamples=n={math.ceil(seconds * 80)}:p=0,"
+            "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,"
+            "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-"
+        )
+        data = await run_process(
+            decode_bin,
+            "-nostdin",
+            "-filter_threads",
+            "1",
+            *inputs,
+            "-map",
+            "0:a:0",
+            "-af",
+            af,
+            "-frames:a",
+            "100",
+            "-f",
+            "null",
+            "-",
+            source=source,
+        )
+        levels = [float(v) for v in re.findall(rb"lavfi\.astats\.Overall\.RMS_level=([^\n]+)", data)[:100]]
+        if levels:
+            peak = max(levels)
+            return duration, bytes(
+                round(31 * 10 ** ((db - peak) / 20)) if math.isfinite(db) else 0 for db in levels
+            )
+    except (OSError, ValueError, TgMcpError):
+        # Older FFmpeg builds without fd: can still send through Telethon.
+        pass
+    finally:
+        source.seek(0)
+    return (duration, None) if duration else None
 
 
 def _positive_number(value: Any) -> float:

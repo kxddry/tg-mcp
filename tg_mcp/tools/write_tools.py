@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
-import os
-import struct
-import subprocess
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any, BinaryIO
@@ -16,6 +12,7 @@ from telethon.extensions import html as tl_html
 from telethon.extensions import markdown as tl_markdown
 from telethon.tl import functions, types
 
+from tg_mcp import motion
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
 from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
@@ -368,82 +365,6 @@ def sent_ids(response: Any, random_ids: list[int]) -> list[int]:
     return [found[i] for i in random_ids if i in found]
 
 
-def _probe_voice_attributes_sync(file_obj: BinaryIO) -> list[Any] | None:
-    """Extract duration and a 5-bit Telegram waveform for a voice note via ffprobe/ffmpeg."""
-    path = getattr(file_obj, "name", None)
-    if not isinstance(path, (str, bytes, os.PathLike)):
-        return None
-    path_str = os.fspath(path)
-    if not path_str or not os.path.isfile(path_str):
-        return None
-
-    try:
-        dur_proc = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                path_str,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        )
-        duration = max(1, int(round(float(dur_proc.stdout.strip()))))
-    except Exception:
-        return None
-
-    waveform: bytes | None = None
-    try:
-        pcm_proc = subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-i",
-                path_str,
-                "-ac",
-                "1",
-                "-ar",
-                "8000",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
-            capture_output=True,
-            timeout=15,
-            check=True,
-        )
-        raw = pcm_proc.stdout
-        sample_count = len(raw) // 2
-        if sample_count >= 100:
-            samples = struct.unpack(f"<{sample_count}h", raw[: sample_count * 2])
-            bars = 100
-            step = max(1, sample_count // bars)
-            peaks = []
-            for i in range(bars):
-                chunk = samples[i * step : (i + 1) * step]
-                if not chunk:
-                    peaks.append(0.0)
-                    continue
-                rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
-                peaks.append(rms)
-            max_peak = max(peaks) or 1.0
-            bins = bytes(min(31, int(round((p / max_peak) * 31))) for p in peaks)
-            encode_wf = getattr(tl_utils, "encode_waveform", None)
-            if callable(encode_wf):
-                waveform = encode_wf(bins)
-    except Exception:
-        waveform = None
-
-    return [types.DocumentAttributeAudio(duration=duration, voice=True, waveform=waveform)]
-
-
 async def _send_files(
     ctx: AppContext,
     client: Any,
@@ -460,7 +381,12 @@ async def _send_files(
 ) -> tuple[Any, list[int]]:
     voice_attrs: list[Any] | None = None
     if voice_note and len(files) == 1:
-        voice_attrs = await asyncio.to_thread(_probe_voice_attributes_sync, files[0])
+        async with ctx.decode_lock:
+            voice = await motion.voice_waveform(files[0])
+        if voice:
+            duration, levels = voice
+            waveform = tl_utils.encode_waveform(levels) if levels else None
+            voice_attrs = [types.DocumentAttributeAudio(duration=duration, voice=True, waveform=waveform)]
 
     if len(files) == 1 and not (
         reply and (reply.quote_text or reply.top_msg_id and reply.top_msg_id != reply.reply_to_msg_id)
@@ -833,6 +759,8 @@ async def tg_send_impl(
     remove_reaction: bool = False,
 ) -> str:
     require_tool_enabled(ctx.config.security, "send")
+    if type(voice_note) is not bool:
+        raise TgMcpError("INVALID_ARGUMENT", "voice_note must be a boolean.")
     is_reaction = (reaction is not None) or bool(remove_reaction)
     if is_reaction:
         is_empty_react = (
@@ -1006,7 +934,7 @@ async def tg_send_impl(
             "scheduled": bool(schedule_dt),
             "chars": len(text or ""),
             "files": len(paths),
-            "voice_note": bool(voice_note),
+            "voice_note": voice_note,
         }
         with ExitStack() as stack:
             files = [
@@ -1028,7 +956,7 @@ async def tg_send_impl(
                     reply=reply,
                     silent=silent,
                     schedule=schedule_dt,
-                    voice_note=bool(voice_note),
+                    voice_note=voice_note,
                 )
             else:
                 sent = await _send_text_message(
