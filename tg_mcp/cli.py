@@ -19,13 +19,14 @@ from tg_mcp.transport import create_http_app
 logger = logging.getLogger(__name__)
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-_SUBCOMMANDS = frozenset({"serve", "init", "auth", "doctor", "config"})
+_SUBCOMMANDS = frozenset({"serve", "init", "auth", "doctor", "config", "update"})
 _SUBCOMMAND_HELP = """subcommands:
   serve    Run the MCP server (default when invoked without a subcommand)
   init     Interactive Telegram login wizard and .env setup
   auth     Alias for init (add or re-authenticate an account)
   doctor   Run environment, config, session, DB, and connectivity checks
   config   Print copy-pasteable MCP client configuration snippets
+  update   Check stable versions, read release notes or apply an upgrade
 
 Run 'tg-mcp <subcommand> --help' for subcommand options."""
 
@@ -172,6 +173,13 @@ def main(argv: list[str] | None = None) -> None:
             parser = build_parser(prog="tg-mcp serve")
             args = parser.parse_args(rest)
             _run_serve(args)
+            return
+
+        if subcmd == "update":
+            from tg_mcp.cli_update import run_update_cli
+
+            if rc := run_update_cli(rest):
+                raise SystemExit(rc)
             return
 
         from tg_mcp.cli_wizard import run_config_cli, run_doctor_cli, run_init_cli

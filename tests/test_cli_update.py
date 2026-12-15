@@ -1,0 +1,266 @@
+"""Exercise the local update command against disposable, offline installations."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from packaging.version import Version
+
+from tg_mcp import __version__, cli, cli_update, updates
+from tg_mcp.cli_update import UpdateError, apply_release
+from tg_mcp.updates import Release
+
+NEXT = Release(Version("77.0.0"), "a3" * 20)
+
+
+@pytest.mark.parametrize(
+    "version,status",
+    [
+        ("1.0.0", "ahead"),
+        (__version__, "up_to_date"),
+        ("77.0.0", "available"),
+    ],
+)
+def test_check_does_not_install_and_apply_never_downgrades(monkeypatch, capsys, tmp_path, version, status):
+    monkeypatch.chdir(tmp_path)
+    release = Release(Version(version), NEXT.commit)
+    monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=release))
+    install = Mock()
+    monkeypatch.setattr(cli_update, "apply_release", install)
+    cli.main(["update", "--check", "--json"])
+    check = json.loads(capsys.readouterr().out)
+    assert check["status"] == status and check["current"] == __version__
+    cli.main(["update"])
+    assert version in capsys.readouterr().out
+    install.assert_not_called()
+    cli.main(["update", "--apply", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    if status == "available":
+        install.assert_called_once_with(release)
+        assert (
+            report["status"] == "updated"
+            and report["previous"] == __version__
+            and report["current"] == version
+        )
+    else:
+        install.assert_not_called()
+        assert report["status"] == status
+    assert not list(tmp_path.iterdir())
+
+
+def test_changelog_offline_and_cli_options(monkeypatch, capsys):
+    fetch = AsyncMock()
+    monkeypatch.setattr(updates, "fetch_latest", fetch)
+    cli.main(["update", "--changelog"])
+    assert capsys.readouterr().out == updates.changelog()
+    cli.main(["update", "--changelog", "--json"])
+    assert json.loads(capsys.readouterr().out)["changelog"] == updates.changelog()
+    for args in (["--app"], ["--check", "--apply"], ["--apply", "--changelog"], ["--url", "example.com"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["update", *args])
+        assert exc.value.code == 2
+    fetch.assert_not_awaited()
+
+
+def test_unavailable_or_unmanaged_fails_closed(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(updates, "fetch_latest", AsyncMock(side_effect=[TimeoutError("secret"), NEXT]))
+    monkeypatch.setattr(cli_update, "_installation", lambda: ("manual", tmp_path))
+    for status in ("unavailable", "available"):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["update", "--apply", "--json"])
+        assert exc.value.code == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["status"] == status and report["error"] and "secret" not in report["error"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_installer_does_not_pass_telegram_env_or_print_child_output(monkeypatch, tmp_path):
+    for name in (
+        "TELEGRAM_MCP_HTTP_TOKEN",
+        "TELEGRAM_SESSION_STRING",
+        "TG_DATA_DIR",
+        "MCP_HOST",
+        "GIT_DIR",
+        "UV_PROJECT_ENVIRONMENT",
+    ):
+        monkeypatch.setenv(name, "secret")
+    assert (
+        cli_update._run(
+            tmp_path,
+            sys.executable,
+            "-c",
+            "import os; print('secret' in os.environ.values())",
+            error="failed",
+        )
+        == "False"
+    )
+    with pytest.raises(UpdateError, match="^failed$"):
+        cli_update._run(tmp_path, sys.executable, "-c", "import sys; sys.exit('private')", error="failed")
+
+
+def git(path, *args):
+    return subprocess.check_output(["git", "-C", str(path), *args], text=True, stderr=subprocess.PIPE).strip()
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch):
+    # Two tiny local repositories let Git itself check fast-forwards and tracked files.
+    remote, local = tmp_path / "source", tmp_path / "checkout"
+    remote.mkdir()
+    git(remote, "init", "--initial-branch=main")
+    git(remote, "config", "user.name", "test")
+    git(remote, "config", "user.email", "test@example.invalid")
+    git(remote, "config", "commit.gpgsign", "false")
+    (remote / ".gitignore").write_text(".env\n.venv/\n")
+    (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="1.0.0"\n')
+    git(remote, "add", ".")
+    git(remote, "commit", "-m", "baseline")
+    git(tmp_path, "clone", "--no-tags", str(remote), str(local))
+    (local / ".env").write_text("private")
+    (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="77.0.0"\n')
+    git(remote, "commit", "-am", "release")
+    git(remote, "tag", "-a", NEXT.tag, "-m", NEXT.tag)
+    release = Release(NEXT.version, git(remote, "rev-parse", "HEAD"))
+    monkeypatch.setattr(cli_update, "_ORIGINS", {str(remote)})
+    monkeypatch.setattr(cli_update, "_installation", lambda: ("git", local))
+    calls = []
+    run = cli_update._run
+
+    def intercept(cwd, *args, **kwargs):
+        assert cwd == local
+        if args[0] == "git":
+            return run(cwd, *args, **kwargs)
+        calls.append(args)
+        return "tg-mcp 77.0.0"
+
+    monkeypatch.setattr(cli_update, "_run", intercept)
+    return local, release, calls
+
+
+def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout):
+    local, release, calls = checkout
+    apply_release(release)
+    assert git(local, "rev-parse", "HEAD") == release.commit
+    assert (local / ".env").read_text() == "private"
+    assert calls == [
+        ("uv", "--version"),
+        ("uv", "sync", "--locked", "--inexact"),
+        (str(local / ".venv/bin/tg-mcp"), "--version"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case", ["branch", "detached", "dirty", "untracked", "remote", "moved", "diverged", "metadata", "ignored"]
+)
+def test_checkout_refuses_unsafe_upgrade(checkout, case):
+    local, release, calls = checkout
+    remote = Path(git(local, "remote", "get-url", "origin"))
+    if case == "branch":
+        git(local, "switch", "-c", "feature")
+    elif case == "detached":
+        git(local, "switch", "--detach")
+    elif case == "dirty":
+        (local / "pyproject.toml").write_text("work in progress")
+    elif case == "untracked":
+        (local / "note").write_text("local")
+    elif case == "remote":
+        git(local, "remote", "set-url", "origin", "https://github.com.invalid/kxddry/tg-mcp")
+    elif case == "moved":
+        release = NEXT
+    elif case == "diverged":
+        git(
+            local,
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "local",
+        )
+    elif case == "metadata":
+        release = Release(Version("78.0.0"), release.commit)
+        git(remote, "tag", release.tag)
+    elif case == "ignored":
+        (remote / ".env").write_text("replacement")
+        git(remote, "add", "--force", ".env")
+        git(remote, "commit", "-m", "track")
+        git(remote, "tag", "--force", release.tag)
+        release = Release(release.version, git(remote, "rev-parse", "HEAD"))
+    before = git(local, "rev-parse", "HEAD")
+    with pytest.raises(UpdateError):
+        apply_release(release)
+    assert git(local, "rev-parse", "HEAD") == before
+    assert (local / ".env").read_text() == "private"
+    assert not any("sync" in command for command in calls)
+
+
+def test_detect_only_the_active_installation(tmp_path, monkeypatch):
+    virtualenv = tmp_path / ".venv"
+    virtualenv.mkdir()
+    monkeypatch.setattr(cli_update, "__file__", str(tmp_path / "tg_mcp/cli_update.py"))
+    monkeypatch.setattr(sys, "prefix", str(virtualenv))
+    assert cli_update._installation() == ("manual", virtualenv)
+    (tmp_path / ".git").mkdir()
+    assert cli_update._installation() == ("git", tmp_path)
+    root = tmp_path / "tools/tg-mcp"
+    root.mkdir(parents=True)
+    (root / "uv-receipt.toml").write_text("[tool]")
+    monkeypatch.setattr(sys, "prefix", str(root))
+    assert cli_update._installation() == ("manual", root)
+    monkeypatch.setattr(cli_update, "__file__", str(root / "lib/site-packages/tg_mcp/cli_update.py"))
+    assert cli_update._installation() == ("uv-tool", root)
+
+
+@pytest.mark.parametrize("case", ["ok", "foreign", "other_bin", "customized", "unverified", "stale"])
+def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monkeypatch, case):
+    prefix = tmp_path / "tools/tg-mcp"
+    (prefix / "bin").mkdir(parents=True)
+    binary = prefix / "bin/tg-mcp"
+    binary.touch()
+    (tmp_path / "bin").mkdir()
+    executable = tmp_path / "bin/tg-mcp"
+    if case != "other_bin":
+        executable.symlink_to(binary)
+    url = updates.REPOSITORY + ("-fork" if case == "foreign" else ".git")
+    extra = ', {name="other"}' if case == "customized" else ""
+    (prefix / "uv-receipt.toml").write_text(
+        f'[tool]\nrequirements=[{{ name="tg-mcp", git="{url}?rev=prior" }}{extra}]'
+    )
+    monkeypatch.setattr(cli_update, "_installation", lambda: ("uv-tool", prefix))
+    commands = []
+
+    def run(cwd, *args, **kwargs):
+        assert cwd == prefix
+        commands.append(args)
+        if args[:3] == ("uv", "tool", "dir"):
+            return str(tmp_path / ("bin" if "--bin" in args else "tools"))
+        if args[:2] == ("git", "ls-remote"):
+            assert args[3] == updates.REPOSITORY
+            ref = f"refs/tags/{NEXT.tag}"
+            commit = "1" * 40 if case == "unverified" else NEXT.commit
+            return f"{'a' * 40}\t{ref}\n{commit}\t{ref}^{{}}"
+        if args[0] == str(executable):
+            return "tg-mcp 1.2.0" if case == "stale" else f"tg-mcp {NEXT.version}"
+        return ""
+
+    monkeypatch.setattr(cli_update, "_run", run)
+    if case == "ok":
+        apply_release(NEXT)
+    else:
+        with pytest.raises(UpdateError):
+            apply_release(NEXT)
+    installs = [command for command in commands if "install" in command]
+    if case in {"ok", "stale"}:
+        (command,) = installs
+        assert command[-1] == f"git+{updates.REPOSITORY}@{NEXT.commit}"
+        assert "--force" not in command
+        assert commands[-1] == (str(executable), "--version")
+    else:
+        assert not installs

@@ -1,0 +1,221 @@
+"""Operator-only installer. This module is never imported by the MCP server."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+from tg_mcp import __version__
+from tg_mcp.updates import REPOSITORY, Release, UpdateChecker, changelog
+
+_ORIGINS = {REPOSITORY, "git@github.com:kxddry/tg-mcp", "ssh://git@github.com/kxddry/tg-mcp"}
+_MANUAL = "Use your package manager or rebuild the container with the selected tag."
+
+
+class UpdateError(Exception):
+    """Short operator guidance safe to include in a JSON report."""
+
+
+def _run(cwd: Path, *command: str, error: str, timeout: int = 30) -> str:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("TELEGRAM_", "TG_", "MCP_", "PYTHON", "GIT_"))
+        and key not in {"VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON"}
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        proc = subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Keep credentials, paths, local changes and command output out of reports.
+        raise UpdateError(error) from exc
+    return proc.stdout.decode("utf-8", errors="replace").strip()
+
+
+def _installation() -> tuple[str, Path]:
+    root = Path(__file__).resolve().parents[1]
+    prefix = Path(sys.prefix).resolve()
+    if (root / ".git").exists() and (root / ".venv").resolve() == prefix:
+        return "git", root
+    if (prefix / "uv-receipt.toml").is_file() and root.is_relative_to(prefix):
+        return "uv-tool", prefix
+    return "manual", prefix
+
+
+def _update_checkout(root: Path, release: Release) -> Path:
+    def git(*args: str, error: str = "Could not inspect the tg-mcp checkout.") -> str:
+        return _run(root, "git", *args, error=error)
+
+    if git("branch", "--show-current") != "main":
+        raise UpdateError("Switch the tg-mcp checkout to main before updating.")
+    if git("remote", "get-url", "origin").removesuffix(".git") not in _ORIGINS:
+        raise UpdateError("The origin remote must be the official tg-mcp repository.")
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        raise UpdateError("The tg-mcp checkout has local changes. Commit or move them before updating.")
+    _run(root, "uv", "--version", error="Install uv before updating a checkout.")
+    git(
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "origin",
+        f"refs/tags/{release.tag}",
+        error="Could not fetch the selected tag from origin.",
+    )
+    if git("rev-parse", "--verify", "FETCH_HEAD^{commit}") != release.commit:
+        raise UpdateError("The fetched tag differs from the checked commit. No update applied.")
+    git(
+        "merge-base", "--is-ancestor", "HEAD", release.commit, error="The selected tag is not a fast-forward."
+    )
+    package = tomllib.loads(git("show", f"{release.commit}:pyproject.toml")).get("project")
+    if (
+        not isinstance(package, dict)
+        or package.get("name") != "tg-mcp"
+        or package.get("version") != str(release.version)
+    ):
+        raise UpdateError("The selected commit does not match the project and version.")
+    git(
+        "merge",
+        "--ff-only",
+        "--no-overwrite-ignore",
+        release.commit,
+        error="Git refused the fast-forward. Check the checkout and ignored files.",
+    )
+    _run(
+        root,
+        "uv",
+        "sync",
+        "--locked",
+        "--inexact",
+        timeout=300,
+        error="Git advanced but dependency sync failed. Run uv sync --locked --inexact before starting.",
+    )
+    return root / ".venv" / "bin" / "tg-mcp"
+
+
+def _update_tool(prefix: Path, release: Release) -> Path:
+    error = "Use the uv installation and tool directories that own this executable."
+    tool_dir = Path(_run(prefix, "uv", "tool", "dir", error=error)).resolve()
+    bin_dir = Path(_run(prefix, "uv", "tool", "dir", "--bin", error=error)).resolve()
+    executable = bin_dir / "tg-mcp"
+    if prefix != tool_dir / "tg-mcp" or executable.resolve() != (prefix / "bin" / "tg-mcp").resolve():
+        raise UpdateError(error)
+    tool = tomllib.loads((prefix / "uv-receipt.toml").read_text(encoding="utf-8")).get("tool", {})
+    requirements = tool.get("requirements") if isinstance(tool, dict) else None
+    if (
+        not isinstance(requirements, list)
+        or len(requirements) != 1
+        or not isinstance(requirements[0], dict)
+        or requirements[0].get("name") != "tg-mcp"
+        or str(requirements[0].get("git")).partition("?")[0].removesuffix(".git") != REPOSITORY
+    ):
+        raise UpdateError("This is not a standalone uv tool installation from the official repository.")
+    ref = f"refs/tags/{release.tag}"
+    refs = _run(
+        prefix,
+        "git",
+        "ls-remote",
+        "--tags",
+        REPOSITORY,
+        ref,
+        ref + "^{}",
+        error="Could not verify the selected tag with Git.",
+    )
+    targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
+    if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
+        raise UpdateError("The remote tag differs from the checked commit. No update applied.")
+    _run(
+        prefix,
+        "uv",
+        "tool",
+        "install",
+        "--no-config",
+        "--python",
+        sys.executable,
+        f"git+{REPOSITORY}@{release.commit}",
+        timeout=300,
+        error="uv could not install the release. Check the installation before starting.",
+    )
+    return executable
+
+
+def apply_release(release: Release) -> None:
+    kind, path = _installation()
+    if kind == "manual":
+        raise UpdateError(_MANUAL)
+    try:
+        command = _update_checkout(path, release) if kind == "git" else _update_tool(path, release)
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Could not verify installation metadata. " + _MANUAL) from exc
+    error = "Installation could not be verified. Check tg-mcp --version before starting."
+    if _run(path, str(command), "--version", error=error) != f"tg-mcp {release.version}":
+        raise UpdateError(error)
+
+
+def run_update_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tg-mcp update",
+        description="Check stable GitHub tags without loading Telegram credentials.",
+        allow_abbrev=False,
+    )
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true", help="Check only (default).")
+    action.add_argument(
+        "--apply",
+        action="store_true",
+        help="Install a newer release into this uv tool or clean main checkout. Stop the server first.",
+    )
+    action.add_argument("--changelog", action="store_true", help="Show bundled release notes offline.")
+    parser.add_argument("--json", action="store_true", help="Print a machine-readable report.")
+    args = parser.parse_args(argv)
+    if args.changelog:
+        notes = changelog()
+        print(json.dumps({"version": __version__, "changelog": notes}) if args.json else notes.rstrip())
+        return 0
+
+    checker = UpdateChecker()
+    asyncio.run(checker.check())
+    result = checker.status()
+    result["installation"] = _installation()[0]
+    if checker.release is None:
+        result["error"] = "Could not check stable tags on GitHub. Try again later."
+    elif args.apply and result["status"] == "available":
+        try:
+            apply_release(checker.release)
+        except UpdateError as exc:
+            result["error"] = str(exc)
+        else:
+            result.update({"status": "updated", "previous": __version__, "current": result["latest"]})
+
+    if args.json:
+        print(json.dumps(result))
+    else:
+        print(f"tg-mcp {result['current']} ({result['installation']})")
+        if "error" in result:
+            print(result["error"], file=sys.stderr)
+        elif result["status"] == "available":
+            print(f"Version {result['latest']} available. {result['changelog_url']}")
+            if result["installation"] == "manual":
+                print(_MANUAL)
+            else:
+                print("Back up the mirror, stop the server, then run tg-mcp update --apply.")
+        elif result["status"] == "updated":
+            print(f"Updated from {result['previous']}. Start the server or reconnect your stdio client.")
+        elif result["status"] == "ahead":
+            print(f"Ahead of the latest stable version ({result['latest']}).")
+        else:
+            print("Up to date.")
+    return int("error" in result)
