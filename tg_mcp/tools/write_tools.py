@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import os
+import struct
+import subprocess
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any, BinaryIO
@@ -364,6 +368,82 @@ def sent_ids(response: Any, random_ids: list[int]) -> list[int]:
     return [found[i] for i in random_ids if i in found]
 
 
+def _probe_voice_attributes_sync(file_obj: BinaryIO) -> list[Any] | None:
+    """Extract duration and a 5-bit Telegram waveform for a voice note via ffprobe/ffmpeg."""
+    path = getattr(file_obj, "name", None)
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        return None
+    path_str = os.fspath(path)
+    if not path_str or not os.path.isfile(path_str):
+        return None
+
+    try:
+        dur_proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                path_str,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        duration = max(1, int(round(float(dur_proc.stdout.strip()))))
+    except Exception:
+        return None
+
+    waveform: bytes | None = None
+    try:
+        pcm_proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                path_str,
+                "-ac",
+                "1",
+                "-ar",
+                "8000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        raw = pcm_proc.stdout
+        sample_count = len(raw) // 2
+        if sample_count >= 100:
+            samples = struct.unpack(f"<{sample_count}h", raw[: sample_count * 2])
+            bars = 100
+            step = max(1, sample_count // bars)
+            peaks = []
+            for i in range(bars):
+                chunk = samples[i * step : (i + 1) * step]
+                if not chunk:
+                    peaks.append(0.0)
+                    continue
+                rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
+                peaks.append(rms)
+            max_peak = max(peaks) or 1.0
+            bins = bytes(min(31, int(round((p / max_peak) * 31))) for p in peaks)
+            encode_wf = getattr(tl_utils, "encode_waveform", None)
+            if callable(encode_wf):
+                waveform = encode_wf(bins)
+    except Exception:
+        waveform = None
+
+    return [types.DocumentAttributeAudio(duration=duration, voice=True, waveform=waveform)]
+
+
 async def _send_files(
     ctx: AppContext,
     client: Any,
@@ -376,24 +456,41 @@ async def _send_files(
     reply: types.InputReplyToMessage | None,
     silent: bool,
     schedule: datetime | None,
+    voice_note: bool = False,
 ) -> tuple[Any, list[int]]:
+    voice_attrs: list[Any] | None = None
+    if voice_note and len(files) == 1:
+        voice_attrs = await asyncio.to_thread(_probe_voice_attributes_sync, files[0])
+
     if len(files) == 1 and not (
         reply and (reply.quote_text or reply.top_msg_id and reply.top_msg_id != reply.reply_to_msg_id)
     ):
+        send_kwargs: dict[str, Any] = {
+            "caption": caption,
+            "parse_mode": parse_mode,
+            "reply_to": reply.reply_to_msg_id if reply else None,
+            "silent": silent,
+            "schedule": schedule,
+        }
+        if voice_note:
+            send_kwargs["voice_note"] = True
+            if voice_attrs:
+                send_kwargs["attributes"] = voice_attrs
         sent = await client.send_file(
             entity,
             files[0],
-            caption=caption,
-            parse_mode=parse_mode,
-            reply_to=reply.reply_to_msg_id if reply else None,
-            silent=silent,
-            schedule=schedule,
+            **send_kwargs,
         )
         return sent, [sent.id]
     peer = await input_peer(client, entity)
     parsed, entities = await _parse_text_for_tl(client, caption, parse_mode)
     if len(files) == 1:
-        _, media, _ = await client._file_to_media(files[0])
+        media_kwargs: dict[str, Any] = {}
+        if voice_note:
+            media_kwargs["voice_note"] = True
+            if voice_attrs:
+                media_kwargs["attributes"] = voice_attrs
+        _, media, _ = await client._file_to_media(files[0], **media_kwargs)
         if not media:
             raise TgMcpError("UPLOAD_FAILED", "Could not prepare the media.")
         req = functions.messages.SendMediaRequest(
@@ -719,6 +816,7 @@ async def tg_send_impl(
     text: str | None = None,
     file_path: str | None = None,
     file_paths: list[str] | None = None,
+    voice_note: bool = False,
     quote: str | None = None,
     quote_offset: int | None = None,
     link_preview: bool = True,
@@ -754,6 +852,7 @@ async def tg_send_impl(
                 (text is not None and text != "")
                 or file_path
                 or file_paths is not None
+                or voice_note
                 or quote is not None
                 or quote_offset is not None
                 or not link_preview
@@ -873,6 +972,11 @@ async def tg_send_impl(
             file_path is not None or not isinstance(file_paths, list) or not 2 <= len(file_paths) <= 10
         ):
             raise TgMcpError("INVALID_ARGUMENT", "An album requires 2-10 file_paths, without file_path.")
+        if voice_note and (not file_path or file_paths is not None):
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                "voice_note=True requires a single file_path (OGG/Opus audio) without file_paths.",
+            )
         paths = file_paths or ([file_path] if file_path else [])
         if paths and not ctx.config.security.allow_file_send:
             raise TgMcpError("FILE_SEND_DISABLED", "File sending is disabled by TELEGRAM_EXPOSED_TOOLS.")
@@ -902,6 +1006,7 @@ async def tg_send_impl(
             "scheduled": bool(schedule_dt),
             "chars": len(text or ""),
             "files": len(paths),
+            "voice_note": bool(voice_note),
         }
         with ExitStack() as stack:
             files = [
@@ -923,6 +1028,7 @@ async def tg_send_impl(
                     reply=reply,
                     silent=silent,
                     schedule=schedule_dt,
+                    voice_note=bool(voice_note),
                 )
             else:
                 sent = await _send_text_message(

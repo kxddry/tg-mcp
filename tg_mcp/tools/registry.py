@@ -642,9 +642,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=send_name,
             description=(
-                "Send text, one file_path or an album of 2-10 file_paths. quote must match reply_to at UTF-16 "
-                "quote_offset. Disable previews with link_preview=false. For reactions use msg_id and reaction "
-                "(emoji, list, custom:<id>) or remove_reaction."
+                "Send text, one file_path (set voice_note=true for OGG/Opus voice message) or an album of "
+                "2-10 file_paths. quote must match reply_to at UTF-16 quote_offset. Disable previews with "
+                "link_preview=false. For reactions use msg_id and reaction (emoji, list, custom:<id>) or "
+                "remove_reaction."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=False,
@@ -659,6 +660,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             text: OptionalArg[str] = None,
             file_path: OptionalArg[str] = None,
             file_paths: OptionalArg[list[str]] = None,
+            voice_note: StrictBool = False,
             quote: OptionalArg[str] = None,
             quote_offset: OptionalArg[StrictInt] = None,
             link_preview: StrictBool = True,
@@ -682,6 +684,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 text=text,
                 file_path=file_path,
                 file_paths=file_paths,
+                voice_note=voice_note,
                 quote=quote,
                 quote_offset=quote_offset,
                 link_preview=link_preview,
