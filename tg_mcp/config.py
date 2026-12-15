@@ -55,6 +55,7 @@ class TranscribeConfig:
     api_url: str = "https://api.openai.com/v1"
     api_key: str = ""
     model: str = "whisper-1"
+    auto_chats: frozenset[tuple[str, int, int | None]] = frozenset()
 
     @property
     def configured(self) -> bool:
@@ -143,6 +144,21 @@ def _parse_csv(raw: str | None) -> tuple[str, ...]:
     if not raw:
         return ()
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _parse_auto_chats(raw: str | None, accounts: set[str]) -> frozenset[tuple[str, int, int | None]]:
+    result: set[tuple[str, int, int | None]] = set()
+    for entry in _parse_csv(raw):
+        parts = entry.split(":")
+        if (
+            len(parts) not in (2, 3)
+            or parts[0] not in accounts
+            or not re.fullmatch(r"-?[1-9][0-9]{0,17}", parts[1])
+            or (len(parts) == 3 and not re.fullmatch(r"[1-9][0-9]{0,9}", parts[2]))
+        ):
+            raise ValueError("TG_MIRROR_AUTO_STT requires account:chat_id[:topic_id] for each chat.")
+        result.add((parts[0], int(parts[1]), int(parts[2]) if len(parts) == 3 else None))
+    return frozenset(result)
 
 
 def parse_tool_prefix(raw: str | None) -> str:
@@ -383,6 +399,7 @@ def load_config(
     )
 
     transcribe = TranscribeConfig(
+        auto_chats=_parse_auto_chats(merged.get("TG_MIRROR_AUTO_STT"), account_labels),
         engine=merged.get("TELEGRAM_TRANSCRIBE_ENGINE", "openai").strip().lower() or "openai",
         api_url=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_URL", "https://api.openai.com/v1").strip().rstrip("/"),
         api_key=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_API_KEY", "").strip(),
@@ -401,6 +418,13 @@ def load_config(
         sql_max_bytes=max(4096, int(merged.get("TG_SQL_MAX_BYTES", "65536"))),
         sql_step_limit=max(10_000, int(merged.get("TG_SQL_STEP_LIMIT", "500000"))),
     )
+
+    if transcribe.auto_chats and not (
+        "media" in exposed_tools and transcribe.configured and mirror.sync_enabled
+    ):
+        raise ValueError(
+            "TG_MIRROR_AUTO_STT requires media exposure, mirror sync and configured transcription."
+        )
 
     allowed_hosts = _parse_csv(merged.get("MCP_ALLOWED_HOSTS")) or (
         "127.0.0.1:*",

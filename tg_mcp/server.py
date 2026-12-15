@@ -12,6 +12,7 @@ from mcp.server.subscriptions import InMemorySubscriptionBus
 
 from tg_mcp import __version__
 from tg_mcp.audit import AuditLogger
+from tg_mcp.auto_stt import AutoTranscriber
 from tg_mcp.clients import ClientPool
 from tg_mcp.config import AppConfig
 from tg_mcp.event_bus import EventBus
@@ -91,6 +92,9 @@ def build_server(
         subscriptions=subscriptions,
         webhooks=webhooks,
     )
+
+    if config.transcribe.auto_chats:
+        syncer.auto_stt = AutoTranscriber(ctx)
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer[AppContext]) -> AsyncGenerator[AppContext]:

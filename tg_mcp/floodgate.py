@@ -28,6 +28,7 @@ DEFAULT_LIMITS: dict[str, RateLimitSpec] = {
     "peer_dialogs": RateLimitSpec(30, 60.0, 10, 30.0),
     "topics": RateLimitSpec(20, 60.0),
     "sync_dialogs": RateLimitSpec(24, 60.0),
+    "sync_media": RateLimitSpec(4, 60.0, 2, 30.0),
     "sync_pins": RateLimitSpec(8, 60.0),
     "sync_topics": RateLimitSpec(20, 60.0),
     "details": RateLimitSpec(30, 60.0, 12, 30.0),
@@ -67,6 +68,7 @@ _RPC_GROUPS = (
     {"dialogs", "sync_dialogs", "peer_dialogs"},
     {"topics", "sync_topics"},
     {"search", "sync_pins"},
+    {"media", "sync_media"},
 )
 
 

@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import telethon.errors as telethon_errors
 from mcp.server.subscriptions import ResourceUpdated
@@ -44,6 +44,9 @@ from tg_mcp.tools.serializers import (
     serialize_message,
     topic_to_mirror_row,
 )
+
+if TYPE_CHECKING:
+    from tg_mcp.auto_stt import AutoTranscriber
 
 logger = logging.getLogger(__name__)
 
@@ -201,6 +204,7 @@ class MirrorSyncer:
         self._policy = policy
         self._config = config
         self._subscriptions = subscriptions
+        self.auto_stt: AutoTranscriber | None = None
         self._webhooks = webhooks
 
         self._task: asyncio.Task[None] | None = None
@@ -251,6 +255,8 @@ class MirrorSyncer:
             return
         if self._task is not None and not self._task.done():
             return
+        if self.auto_stt is not None:
+            self.auto_stt.start()
         self._stop_event = asyncio.Event()
         self._running = True
         self._task = asyncio.create_task(self._sync_loop(), name="tg-mcp-mirror-sync")
@@ -286,11 +292,14 @@ class MirrorSyncer:
                     logger.debug("Failed removing Telethon event handler", exc_info=True)
         self._registered_handlers.clear()
         self._attached_clients.clear()
+        if self.auto_stt is not None:
+            await self.auto_stt.stop()
 
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self._config.sync_enabled,
             "running": self._running,
+            "auto_stt": self.auto_stt.status() if self.auto_stt is not None else {"running": False},
             "last_sync_utc": self._last_sync_utc,
             "last_error": self._last_error,
             "synced_chats": self._synced_chats,
@@ -451,6 +460,8 @@ class MirrorSyncer:
             if kind == "edit" and getattr(msg, "edit_hide", False):
                 return
             if kind == "new":
+                if self.auto_stt is not None:
+                    self.auto_stt.submit(account, msg_row, chat_username)
                 await asyncio.to_thread(
                     self._mirror.touch_chat_last_message,
                     account,
