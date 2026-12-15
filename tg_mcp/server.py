@@ -53,7 +53,7 @@ def build_server(
     )
     watch_store: WatchStore | None = None
     webhooks: WebhookDispatcher | None = None
-    if config.webhooks is not None:
+    if config.webhooks is not None and "watch" in config.security.exposed_tools:
         wh_cfg = WebhookConfig(
             db_path=config.webhooks.db_path,
             allowed_hosts=config.webhooks.allowed_hosts,

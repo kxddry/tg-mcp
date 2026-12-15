@@ -622,3 +622,22 @@ async def test_attempt_audit_refuses_symlink_and_redacts_path(tmp_path):
         await AuditLogger(link).record(tool="send", action="test", account="a", chat_id=1, ok=None)
     assert err.value.code == "AUDIT_UNAVAILABLE" and str(destination) not in str(err.value)
     assert destination.read_text() == "unchanged"
+
+
+def test_read_only_server_does_not_open_existing_watches(tmp_path):
+    from tg_mcp.server import build_server
+
+    cfg = load_config(
+        environ={
+            "TELEGRAM_SESSION_NAME": "test",
+            "TELEGRAM_API_ID": "1",
+            "TELEGRAM_API_HASH": "test",
+            "TG_MIRROR_DB_PATH": str(tmp_path / "mirror.db"),
+            "TG_WATCH_DB_PATH": str(tmp_path / "watches.db"),
+            "TELEGRAM_EXPOSED_TOOLS": "read-only",
+            "TG_WEBHOOK_ENABLED": "true",
+        }
+    )
+    _, ctx = build_server(cfg)
+    assert ctx.webhooks is None and not (tmp_path / "watches.db").exists()
+    ctx.mirror.close()

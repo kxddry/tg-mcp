@@ -270,16 +270,16 @@ def test_validate_webhook_url_disallows_http_loopback_when_disabled(tmp_path: Pa
 def test_redact_webhook_url() -> None:
     assert (
         redact_webhook_url("http://127.0.0.1:3773/webhooks/wh_secret_token_99999?key=abc#frag")
-        == "http://127.0.0.1:3773/webhooks/***"
+        == "http://127.0.0.1:3773/***"
     )
     assert (
         redact_webhook_url("https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXX")
-        == "https://hooks.slack.com/services/***/***/***"
+        == "https://hooks.slack.com/***"
     )
-    assert redact_webhook_url("http://127.0.0.1:8765/hook?token=secret") == "http://127.0.0.1:8765/hook"
+    assert redact_webhook_url("http://127.0.0.1:8765/hook?token=secret") == "http://127.0.0.1:8765/***"
     assert (
         redact_webhook_url("http://user:pass@[::1]:8765/api/very_secret_segment_123")
-        == "http://[::1]:8765/api/***"
+        == "http://[::1]:8765/***"
     )
 
 
@@ -317,7 +317,7 @@ def test_watch_store_persistence_and_redaction(tmp_path: Path) -> None:
     assert "webhook_url" not in view
     assert "hmac_secret" not in view
     assert view["has_secret"] is True
-    assert view["webhook_url_redacted"] == "http://127.0.0.1:3773/webhooks/***"
+    assert view["webhook_url_redacted"] == "http://127.0.0.1:3773/***"
     assert "super_secret_path_token" not in json.dumps(view)
     assert "top-secret-hmac" not in json.dumps(view)
 
@@ -442,7 +442,7 @@ async def test_dispatcher_burst_coalescing_and_hmac_signature(tmp_path: Path) ->
     assert secret not in audit_text
     assert "secret_token_999" not in audit_text
     assert "sig=hidden" not in audit_text
-    assert "/webhooks/***" in audit_text
+    assert ":3773/***" in audit_text
 
     await dispatcher.stop()
     store.close()
@@ -858,7 +858,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     assert watch_view["chat_id"] == 1001
     assert watch_view["sender_id"] == 2002
     assert watch_view["has_secret"] is True
-    assert watch_view["webhook_url_redacted"] == "http://127.0.0.1:3773/webhooks/***"
+    assert watch_view["webhook_url_redacted"] == "http://127.0.0.1:3773/***"
     assert create_resp["data"]["coalesce_key_template"] == f"tg:{watch_id}:personal:1001"
 
     # List watches returns redacted view + allowed_hosts
@@ -914,7 +914,8 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     assert raw_url_token not in audit_text
     assert "leakme" not in audit_text
     entries = [json.loads(line) for line in audit_text.splitlines() if line.strip()]
-    assert [e["action"] for e in entries] == ["create", "test", "delete"]
+    assert [e["ok"] for e in entries] == [None, True] * 3
+    assert [e["action"] for e in entries if e["ok"]] == ["create", "test", "delete"]
     assert all(e["tool"] == "watch" for e in entries)
 
     await dispatcher.stop()
@@ -1073,5 +1074,47 @@ async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_p
         {"peer_id": 739175805, "emoji": "😆", "date": "2026-12-15T13:40:05Z"}
     ]
 
+    await dispatcher.stop()
+    store.close()
+
+
+async def test_persisted_selector_is_rechecked_and_audit_required_before_post(tmp_path, monkeypatch):
+    cfg = WebhookConfig(db_path=tmp_path / "watches.sqlite3")
+    store = WatchStore(cfg.db_path)
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    attempts = []
+
+    def record(req):
+        attempts.append(req.url)
+        return httpx.Response(200)
+
+    dispatcher = WebhookDispatcher(
+        store=store,
+        config=cfg,
+        policy=ChatAccessPolicy(["1001:7"]),
+        audit=audit,
+        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(record)),
+    )
+    ctx = _make_ctx(tmp_path, dispatcher=dispatcher)
+    url = "http://127.0.0.1:8765/short/secret"
+    foreign = store.create_watch(webhook_url=url, chat_id=1001, topic_id=9)
+    active = store.create_watch(webhook_url=url, chat_id=1001, topic_id=7)
+    response = json.loads(await tg_watch_impl(ctx, action="list"))
+    assert [r["id"] for r in response["data"]["watches"]] == [active["id"]]
+    assert "secret" not in response["data"]["watches"][0]["webhook_url_redacted"]
+    for action in ("delete", "test"):
+        with pytest.raises(TgMcpError, match="restricted"):
+            await tg_watch_impl(ctx, action=action, watch_id=foreign["id"])
+
+    def broken(**kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(audit, "log", broken)
+    for action in ("create", "test", "delete"):
+        with pytest.raises(TgMcpError) as err:
+            await tg_watch_impl(ctx, action=action, webhook_url=url, watch_id=active["id"])
+        assert err.value.code == "AUDIT_UNAVAILABLE"
+    await dispatcher._deliver_batch(active["id"], [_make_event(chat_id=1001, topic_id=7)])
+    assert not attempts and store.stats()["active"] == 2
     await dispatcher.stop()
     store.close()

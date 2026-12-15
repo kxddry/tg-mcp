@@ -822,7 +822,7 @@ async def tg_send_impl(
                 ok=True,
                 detail={
                     "message_id": msg_id,
-                    "reactions": reaction_labels,
+                    "reaction_count": len(reaction_labels),
                     "removed": is_remove,
                     "big": bool(big),
                     "topic_id": topic_id,

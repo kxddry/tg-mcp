@@ -69,6 +69,10 @@ class ChatAccessPolicy:
     def enabled(self) -> bool:
         return self._enabled
 
+    @property
+    def has_username_rules(self) -> bool:
+        return bool(self._allowed_usernames or self._username_topic_limits)
+
     def allowed_topics_for(self, chat_id: int | None = None, username: str | None = None) -> set[int] | None:
         """Return restricted topic IDs if the chat is topic-scoped, else None (whole chat allowed)."""
         if not self._enabled:

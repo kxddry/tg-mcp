@@ -36,7 +36,6 @@ _VALID_DIRECTIONS: frozenset[str] = frozenset({"incoming", "outgoing", "all"})
 _MAX_CONTAINS_LEN = 200
 _MAX_SETTLE_SEC = 120.0
 _MAX_BATCH_EVENTS = 200
-_REDACT_SEGMENT_THRESHOLD = 8
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS watches (
@@ -375,7 +374,7 @@ def validate_webhook_url(
 
 
 def redact_webhook_url(url: str) -> str:
-    """Return `scheme://host[:port]/path` with query/fragment stripped and long inner path segments masked."""
+    """Retain only the scheme, host and port of a webhook URL."""
     raw = (url or "").strip()
     if not raw:
         return ""
@@ -394,23 +393,8 @@ def redact_webhook_url(url: str) -> str:
     except Exception:
         return "<redacted>"
 
-    path = parsed.path or ""
-    if not path or path == "/":
-        redacted_path = path
-    else:
-        leading_slash = path.startswith("/")
-        trailing_slash = path.endswith("/")
-        segments = [seg for seg in path.split("/") if seg]
-        masked: list[str] = []
-        for idx, seg in enumerate(segments):
-            if idx >= 1 and len(seg) > _REDACT_SEGMENT_THRESHOLD:
-                masked.append("***")
-            else:
-                masked.append(seg)
-        joined = "/".join(masked)
-        redacted_path = ("/" if leading_slash else "") + joined + ("/" if trailing_slash and joined else "")
-
-    return f"{scheme}://{authority}{redacted_path}"
+    # Even a short or first path segment may be a bearer secret.
+    return f"{scheme}://{authority}/***"
 
 
 def _has_nested_quantifier(pattern: str) -> bool:
@@ -1123,6 +1107,7 @@ class WebhookDispatcher:
             else httpx.AsyncClient(
                 timeout=self._config.request_timeout_sec,
                 follow_redirects=False,
+                trust_env=False,
             )
         )
 
@@ -1143,7 +1128,7 @@ class WebhookDispatcher:
                     raise
                 except Exception as exc:
                     last_status = None
-                    last_error = f"{type(exc).__name__}: {exc}"
+                    last_error = type(exc).__name__
                     retryable = True
 
                 if not retryable or attempt_idx >= max_attempts - 1:
@@ -1207,6 +1192,18 @@ class WebhookDispatcher:
                 "sent_at": _utc_now_iso(),
             }
 
+            try:
+                await self._audit.record(
+                    tool="watch",
+                    action="fire",
+                    account=account,
+                    chat_id=chat_id,
+                    ok=None,
+                    detail={"watch_id": watch_id, "message_count": len(events)},
+                )
+            except TgMcpError:
+                logger.error("Webhook blocked because its audit attempt could not be recorded")
+                return
             delivered, status_code, attempts, error = await self._post_with_retries(
                 url=str(watch["webhook_url"]),
                 event_type="telegram.messages",
@@ -1219,7 +1216,7 @@ class WebhookDispatcher:
             redacted_url = redact_webhook_url(str(watch["webhook_url"]))
             if delivered:
                 self._store.mark_fired(watch_id, disable=is_one_shot, error=None)
-                self._audit.log(
+                await self._audit.record(
                     tool="watch",
                     action="fire",
                     account=account,
@@ -1227,7 +1224,6 @@ class WebhookDispatcher:
                     ok=True,
                     detail={
                         "watch_id": watch_id,
-                        "watch_name": str(watch.get("name") or ""),
                         "webhook_url_redacted": redacted_url,
                         "message_count": len(events),
                         "status_code": status_code,
@@ -1237,7 +1233,7 @@ class WebhookDispatcher:
                 )
             else:
                 self._store.mark_fired(watch_id, disable=False, error=error or "delivery failed")
-                self._audit.log(
+                await self._audit.record(
                     tool="watch",
                     action="fire",
                     account=account,
@@ -1245,7 +1241,6 @@ class WebhookDispatcher:
                     ok=False,
                     detail={
                         "watch_id": watch_id,
-                        "watch_name": str(watch.get("name") or ""),
                         "webhook_url_redacted": redacted_url,
                         "message_count": len(events),
                         "status_code": status_code,
@@ -1287,6 +1282,14 @@ class WebhookDispatcher:
             "sent_at": _utc_now_iso(),
         }
 
+        await self._audit.record(
+            tool="watch",
+            action="test",
+            account=account,
+            chat_id=chat_id,
+            ok=None,
+            detail={"watch_id": watch_id},
+        )
         delivered, status_code, attempts, error = await self._post_with_retries(
             url=str(watch["webhook_url"]),
             event_type="telegram.watch_test",
@@ -1297,7 +1300,7 @@ class WebhookDispatcher:
         )
 
         redacted_url = redact_webhook_url(str(watch["webhook_url"]))
-        self._audit.log(
+        await self._audit.record(
             tool="watch",
             action="test",
             account=account,

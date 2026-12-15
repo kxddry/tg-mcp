@@ -1828,7 +1828,8 @@ async def test_send_reactions_set_big_multi_custom_and_remove(tmp_path: Path) ->
     ]
     assert all(a["tool"] == "send" and a["ok"] is True for a in audit_lines)
     assert audit_lines[0]["detail"]["message_id"] == 42
-    assert audit_lines[0]["detail"]["reactions"] == ["😆"]
+    assert audit_lines[0]["detail"]["reaction_count"] == 1
+    assert "reactions" not in audit_lines[0]["detail"]
     assert audit_lines[3]["detail"]["removed"] is True
     ctx.mirror.close()
 

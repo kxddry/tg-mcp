@@ -98,6 +98,7 @@ async def test_live_event_queue_privacy_redaction_and_cache(running, monkeypatch
     assert ctx.floodgate.snapshot("main", "media").remaining == ctx.floodgate.spec_for("media").max_calls
     audit = ctx.audit.path.read_text()
     assert [json.loads(line)["detail"]["phase"] for line in audit.splitlines()] == ["attempt", "completed"]
+    assert [json.loads(line)["ok"] for line in audit.splitlines()] == [None, True]
     assert "private speech" not in audit and "test-key" not in audit
 
 

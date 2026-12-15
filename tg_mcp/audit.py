@@ -53,8 +53,11 @@ class AuditLogger:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(self._path, flags, 0o600), "a", encoding="utf-8") as fh:
-                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    raise OSError("Audit destination must be a regular file.")
+                info = os.fstat(fh.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise OSError("Audit destination must be a regular, unlinked-to file.")
+                if stat.S_IMODE(info.st_mode) != 0o600:
+                    os.fchmod(fh.fileno(), 0o600)
                 fh.write(line)
 
     async def record(
