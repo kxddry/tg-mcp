@@ -2023,3 +2023,52 @@ async def test_tg_send_clear_draft_and_enriched_response_fields(tmp_path: Path) 
     assert res_fail_clear["data"]["sent"] is True
     assert res_fail_clear["data"]["draft_cleared"] is False
     ctx.mirror.close()
+
+
+@pytest.mark.parametrize(
+    "mode,color,expected",
+    [("RGBA", (0, 255, 255, 100), (155, 255, 255)), ("LA", (66, 128), (160, 160, 160))],
+)
+def test_large_transparent_previews_have_no_strip_seams(mode, color, expected):
+    with PILImage.new(mode, (2301, 1507), color) as image:
+        with media_tools._preview_rgb(image, 384) as preview:
+            assert preview.width == 384 and preview.height == pytest.approx(251.5, abs=1)
+            assert preview.getextrema() == tuple((n, n) for n in expected)
+
+
+def test_large_jpeg_draft_preserves_exif_orientation():
+    stream = io.BytesIO()
+    with PILImage.new("RGB", (1920, 1080)) as image:
+        exif = image.getexif()
+        exif[274] = 6
+        image.save(stream, format="JPEG", exif=exif)
+    _, width, height = media_tools._render_jpeg(stream.getvalue(), max_side=480)
+    assert (width, height) == (270, 480)
+
+
+async def test_image_and_sheet_decode_use_the_shared_media_lock(tmp_path, monkeypatch):
+    srv, ctx, client = make_env(tmp_path)
+    client.entities[101] = types.User(101)
+    client.messages_by_chat[101] = [
+        types.Message(10, types.PeerUser(101), datetime.now(UTC), media=types.MessageMediaPhoto())
+    ]
+    client.media_bytes[10] = make_png_bytes(150, 180)
+    preview = media_tools._preview_rgb
+    calls = []
+
+    def assert_locked(*args):
+        calls.append(ctx.decode_lock.locked())
+        return preview(*args)
+
+    monkeypatch.setattr(media_tools, "_preview_rgb", assert_locked)
+    try:
+        replies = await asyncio.gather(
+            *[
+                srv.call_tool("media", {"action": action, "msg_id": 10, "chat": 101})
+                for action in ("view", "sheet")
+            ]
+        )
+        assert all(len(r.content) == 2 for r in replies)
+        assert calls == [True, True] and not ctx.decode_lock.locked()
+    finally:
+        ctx.mirror.close()

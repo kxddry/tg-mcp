@@ -28,5 +28,5 @@ class AppContext:
     webhooks: Any = None
     started_at: float = field(default_factory=time.time)
     cursors: Cursors = field(default_factory=Cursors)
-    video_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    decode_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     folder_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

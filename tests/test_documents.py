@@ -58,6 +58,16 @@ async def test_binary_and_html(inspect_file):
         assert not r["meta"]["truncated"]
 
 
+async def test_image_data_in_visible_html_text_and_alt(inspect_file):
+    html = (
+        "<p>Intro</p><p>data:image;base64,QQ==</p>"
+        '<img alt="DATA:IMAGE/png;CHARSET=utf-8;base64,QUJD\nRDE=">'
+        "<p>data:image/svg+xml;base64,YWJj\r\nZGVmZA==\nConclusion</p>"
+    )
+    result = await inspect_file("article.html", html.encode())
+    assert result["data"]["text"] == "Intro\nConclusion"
+
+
 async def test_docx_paragraphs_and_no_external_entities(inspect_file):
     doc = archive(
         {

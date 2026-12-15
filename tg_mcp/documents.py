@@ -30,7 +30,11 @@ _ZIP_MIMES = {"application/zip", "application/x-zip-compressed"}
 _DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _BINARY = re.compile(r"[\x00-\x08\x0e-\x1f]")
-_DATA_URL = re.compile(r"data:image/[^\s,<>]{1,128};base64,[A-Za-z0-9+/=]+", re.I)
+_DATA_URL = re.compile(
+    r"data:image(?:/[^\s,;<>]{1,128})?(?:;[^\s,;<>]{1,128}){0,3};base64,"
+    r"[A-Za-z0-9+/]+(?:\r?\n[A-Za-z0-9+/]+)*={0,2}",
+    re.I,
+)
 
 
 def document_kind(ext: str, mime: str) -> str | None:
