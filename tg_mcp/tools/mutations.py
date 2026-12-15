@@ -45,7 +45,11 @@ def check_peer(ctx: AppContext, entity: Any, topic_id: int | None) -> int:
 
 async def input_peer(client: Any, entity: Any) -> Any:
     resolve = getattr(client, "get_input_entity", None)
-    peer = await resolve(entity) if callable(resolve) else utils.get_input_peer(entity, check_hash=False)
+    resolved = await resolve(entity) if callable(resolve) else entity
+    try:
+        peer = utils.get_input_peer(resolved, check_hash=False)
+    except TypeError as exc:
+        raise TgMcpError("PEER_MISMATCH", "Cannot verify the input peer.") from exc
     if isinstance(peer, types.InputPeerSelf):
         if not getattr(entity, "is_self", False):
             raise TgMcpError("PEER_MISMATCH", "Unexpected self peer.")

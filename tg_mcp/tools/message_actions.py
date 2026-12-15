@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from copy import copy
 from typing import Any
 
@@ -29,6 +30,8 @@ from tg_mcp.tools.serializers import (
     serialize_message,
 )
 from tg_mcp.tools.write_tools import _build_draft_reply, _normalize_parse_mode, _parse_draft_text, sent_ids
+
+logger = logging.getLogger(__name__)
 
 _FIELDS = {
     "edit": {"text", "parse_mode", "link_preview"},
@@ -130,10 +133,16 @@ def _votes(msg: Any, options: list[str] | None) -> list[bytes]:
 
 
 async def _cache_message(op: Mutation, msg: Any, *, pinned: bool | None = None) -> None:
-    data = serialize_message(
-        msg, chat_id=op.cid, is_forum=bool(getattr(op.entity, "forum", False)), include_reactions=True
-    )
-    row = message_to_mirror_row(op.label, data, is_pinned=pinned)
+    # Telegram has already acknowledged the operation. A local projection
+    # failure must never suggest that retrying a mutation is necessary.
+    try:
+        data = serialize_message(
+            msg, chat_id=op.cid, is_forum=bool(getattr(op.entity, "forum", False)), include_reactions=True
+        )
+        row = message_to_mirror_row(op.label, data, is_pinned=pinned)
+    except Exception as exc:
+        logger.warning("Cannot project confirmed %s into mirror (%s)", op.action, type(exc).__name__)
+        return
     await asyncio.to_thread(safe_mirror_call, op.ctx.mirror, "upsert_messages", op.label, [row])
 
 
@@ -228,7 +237,7 @@ async def tg_message_action_impl(
                     if edited.id == msg.id and utils.get_peer_id(edited.peer_id) == op.cid:
                         await _cache_message(op, edited)
         elif action == "delete":
-            if isinstance(peer, types.InputPeerChannel):
+            if isinstance(peer, (types.InputPeerChannel, types.InputPeerChannelFromMessage)):
                 if revoke is False:
                     raise TgMcpError(
                         "INVALID_ARGUMENT", "Channel and supergroup deletions affect all members."
@@ -237,9 +246,19 @@ async def tg_message_action_impl(
                     channel=utils.get_input_channel(peer), id=ids
                 )
                 data["revoked"] = True
-            else:
+            elif isinstance(
+                peer,
+                (
+                    types.InputPeerUser,
+                    types.InputPeerUserFromMessage,
+                    types.InputPeerChat,
+                    types.InputPeerSelf,
+                ),
+            ):
                 request = functions.messages.DeleteMessagesRequest(id=ids, revoke=bool(revoke))
                 data["revoked"] = bool(revoke)
+            else:
+                raise TgMcpError("PEER_MISMATCH", "Unknown message ID namespace.")
             op.detail["revoke"] = data["revoked"]
             await op.apply(request)
             await asyncio.to_thread(

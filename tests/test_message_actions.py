@@ -238,3 +238,32 @@ async def test_opt_in_and_batch_boundary(tmp_path):
     )
     assert r["error"]["code"] == "BATCH_TOOL_FORBIDDEN"
     ctx.mirror.close()
+
+
+async def test_channel_from_message_keeps_its_own_id_namespace(env):
+    call, client, _, requests = env
+
+    async def resolve(entity):
+        return t.InputPeerChannelFromMessage(t.InputPeerUser(10, 123), 3, 888)
+
+    client.get_input_entity = resolve
+    result = await call("delete", chat=FORUM, msg_id=15)
+    assert result["ok"] and result["data"]["revoked"]
+    assert isinstance(requests[-1], fn.channels.DeleteMessagesRequest)
+    assert isinstance(requests[-1].channel, t.InputChannelFromMessage)
+    assert requests[-1].channel.channel_id == 888
+    assert (await call("delete"))["error"]["code"] == "PEER_MISMATCH"
+    assert len(requests) == 1
+
+
+async def test_confirmed_mutation_survives_local_projection_failure(env, monkeypatch, caplog):
+    call, _, ctx, requests = env
+
+    def fail_projection(*args, **kwargs):
+        raise ValueError("private message text")
+
+    monkeypatch.setattr("tg_mcp.tools.message_actions.serialize_message", fail_projection)
+    result = await call("edit", text="private message text")
+    assert result["ok"] and len(requests) == 1
+    assert "private message text" not in caplog.text
+    assert json.loads(ctx.audit.path.read_text().splitlines()[-1])["ok"] is True
