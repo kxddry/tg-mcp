@@ -13,6 +13,7 @@ from typing import Any
 from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
+from tg_mcp.forum import load_forum
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
 from tg_mcp.security import sanitize_name
 from tg_mcp.tools.context import AppContext
@@ -28,12 +29,12 @@ from tg_mcp.tools.serializers import (
     mark_channel_id,
     reaction_label,
     resolve_chat_peer,
+    response_entities,
     safe_mirror_call,
     serialize_chat,
     serialize_draft,
     serialize_folder,
     serialize_stats,
-    serialize_topic,
     serialize_user,
     topic_to_mirror_row,
     unwrap_error,
@@ -57,9 +58,7 @@ _VALID_CHATS_INCLUDES: frozenset[str] = frozenset(
 )
 _ALL_ACCOUNTS_SENTINELS: frozenset[str] = frozenset({"all", "*"})
 
-_FORUM_TOPIC_RECONCILE_LIMIT = 50
 _FORUM_TOPIC_CACHE_MAX_AGE_SEC = 180.0
-_MAX_LIVE_FORUM_RECONCILES_PER_CALL = 6
 _FOLDER_EXTRA_PEERS_CAP = 30
 
 _INPUT_PEER_TYPES = (
@@ -122,8 +121,7 @@ def _rethrow_if_rate_limit(
 
 def _msg_in_topics(msg: Any, allowed_topics: set[int], *, is_forum: bool = False) -> bool:
     mtid = extract_topic_id(msg, is_forum=is_forum)
-    mid = getattr(msg, "id", None)
-    return (mtid in allowed_topics) or (mid in allowed_topics)
+    return mtid in allowed_topics
 
 
 async def _get_notify_defaults(ctx: AppContext, label: str) -> dict[str, dict[str, Any]] | None:
@@ -235,7 +233,7 @@ async def _sync_chats_to_mirror(mirror: Any, account: str, chats: list[dict[str,
 
 
 async def _sync_topics_to_mirror(
-    mirror: Any, account: str, chat_id: int, topics: list[dict[str, Any]]
+    mirror: Any, account: str, chat_id: int, topics: list[dict[str, Any]], *, complete: bool = False
 ) -> None:
     if mirror is None or not topics:
         return
@@ -243,7 +241,9 @@ async def _sync_topics_to_mirror(
     if not rows:
         return
     if hasattr(mirror, "upsert_topics"):
-        await asyncio.to_thread(safe_mirror_call, mirror, "upsert_topics", account, rows, chat_id=chat_id)
+        await asyncio.to_thread(
+            safe_mirror_call, mirror, "upsert_topics", account, rows, chat_id=chat_id, complete=complete
+        )
     elif hasattr(mirror, "upsert_topic"):
 
         def _write_each() -> None:
@@ -311,20 +311,6 @@ def _decode_chats_cursor(cursor: str) -> tuple[datetime | None, int]:
         raise TgMcpError("INVALID_CURSOR", "Malformed chats pagination cursor.") from exc
 
 
-def _build_topic_context_maps(res: Any) -> tuple[dict[int, Any], dict[int, Any]]:
-    messages_map: dict[int, Any] = {}
-    for m in getattr(res, "messages", None) or []:
-        mid = getattr(m, "id", None)
-        if mid is not None:
-            messages_map[int(mid)] = m
-    users_map: dict[int, Any] = {}
-    for obj in list(getattr(res, "users", None) or []) + list(getattr(res, "chats", None) or []):
-        oid = entity_id(obj)
-        if oid is not None:
-            users_map[oid] = obj
-    return messages_map, users_map
-
-
 async def _reconcile_forum_unread(
     ctx: AppContext,
     *,
@@ -352,10 +338,11 @@ async def _reconcile_forum_unread(
                 label,
                 cid,
                 max_age_sec=_FORUM_TOPIC_CACHE_MAX_AGE_SEC,
+                require_complete=True,
             )
             or []
         )
-    if cached and len(cached) < _FORUM_TOPIC_RECONCILE_LIMIT:
+    if cached:
         relevant = (
             [t for t in cached if int(t["topic_id"]) in scoped_topics]
             if scoped_topics is not None
@@ -368,34 +355,21 @@ async def _reconcile_forum_unread(
     if not allow_live_fetch or not callable(client):
         return None, None, False, False
 
-    snapshot_fn = getattr(ctx.floodgate, "snapshot", None)
-    if callable(snapshot_fn):
-        snap = snapshot_fn(label, "dialogs")
-        reserve = 2 if snap.max_calls >= 5 else 0
-        if snap.retry_after_sec > 0 or snap.remaining <= reserve:
-            return None, None, False, True
-
-    try:
-        await ctx.floodgate.acquire(label, "dialogs", peer_key=str(cid))
-    except TgMcpError as exc:
-        if exc.code in {"RATE_LIMITED", "FLOOD_WAIT"}:
-            return None, None, False, True
-        raise
-
     input_peer = await _resolve_input_peer(client, peer_entity)
     try:
-        res = await client(
-            functions.messages.GetForumTopicsRequest(
-                peer=input_peer,
-                offset_date=None,
-                offset_id=0,
-                offset_topic=0,
-                limit=_FORUM_TOPIC_RECONCILE_LIMIT,
-            )
+        snapshot = await load_forum(
+            client,
+            input_peer,
+            account=label,
+            chat_id=cid,
+            acquire=ctx.floodgate.acquire,
+            defaults=notify_defaults,
+            settings=dialog_notify_settings,
+            allowed=scoped_topics,
         )
     except (tl_errors.FloodWaitError, tl_errors.FloodPremiumWaitError) as exc:
         if hasattr(ctx.floodgate, "record_flood_wait"):
-            ctx.floodgate.record_flood_wait(label, "dialogs", float(getattr(exc, "seconds", 0) or 0))
+            ctx.floodgate.record_flood_wait(label, "topics", float(getattr(exc, "seconds", 0) or 0))
         return None, None, True, True
     except TgMcpError as exc:
         if exc.code in {"RATE_LIMITED", "FLOOD_WAIT"}:
@@ -404,51 +378,13 @@ async def _reconcile_forum_unread(
     except Exception:
         return None, None, True, False
 
-    messages_map, users_map = _build_topic_context_maps(res)
-    raw_topics = [
-        t for t in (getattr(res, "topics", res) or []) if not isinstance(t, types.ForumTopicDeleted)
-    ]
-    if not raw_topics:
+    if not snapshot.complete or not snapshot.topics:
         return None, None, True, False
-
-    serialized_all = [
-        serialize_topic(
-            t,
-            messages_map=messages_map,
-            users_map=users_map,
-            dialog_notify_settings=dialog_notify_settings,
-            notify_defaults=notify_defaults,
-        )
-        for t in raw_topics
-    ]
-    serialized_allowed = (
-        [td for td in serialized_all if td["id"] in scoped_topics]
-        if scoped_topics is not None
-        else serialized_all
-    )
-
-    res_count = getattr(res, "count", None)
-    topics_complete = len(raw_topics) < _FORUM_TOPIC_RECONCILE_LIMIT and (
-        res_count is None or int(res_count) <= len(raw_topics)
-    )
-
-    if sync_to_db and ctx.mirror is not None and serialized_allowed:
-        await _sync_topics_to_mirror(ctx.mirror, label, cid, serialized_allowed)
-        if topics_complete and scoped_topics is None and hasattr(ctx.mirror, "reconcile_forum_unread"):
-            await asyncio.to_thread(
-                safe_mirror_call,
-                ctx.mirror,
-                "reconcile_forum_unread",
-                label,
-                cid,
-                topics_complete=True,
-            )
-
-    if topics_complete:
-        unread_sum = sum(int(td.get("unread_count") or 0) for td in serialized_allowed)
-        mentions_sum = sum(int(td.get("unread_mentions_count") or 0) for td in serialized_allowed)
-        return unread_sum, mentions_sum, True, False
-    return None, None, True, False
+    if sync_to_db:
+        await _sync_topics_to_mirror(ctx.mirror, label, cid, snapshot.topics, complete=scoped_topics is None)
+    unread = sum(t["unread_count"] for t in snapshot.topics)
+    mentions = sum(t["unread_mentions_count"] for t in snapshot.topics)
+    return unread, mentions, True, False
 
 
 def _folder_static_allows(
@@ -510,7 +446,7 @@ async def _list_dialogs_for_account(
     limit: int,
     cursor: str | None,
     sync_to_db: bool,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, int, bool, str | None, Any]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, int, bool, str | None, Any, list[int]]:
     offset_date: datetime | None = None
     offset_id = 0
     if cursor:
@@ -562,14 +498,14 @@ async def _list_dialogs_for_account(
         scanned = 0
         truncated = False
         truncated_by_limit = False
-        live_forum_fetches = 0
+        unverified: list[int] = []
         live_topic_budget_exhausted = False
         last_scanned_date: str | None = None
         last_scanned_msg_id: int = 0
 
         async def _evaluate_dialog(dlg: Any, *, dialog_override: Any = None) -> bool:
             """Process one dialog; returns True if loop should stop due to limit overflow."""
-            nonlocal truncated, truncated_by_limit, live_forum_fetches, live_topic_budget_exhausted
+            nonlocal truncated, truncated_by_limit, live_topic_budget_exhausted
             ent = getattr(dlg, "entity", dlg)
             cid = entity_id(dlg)
             uname = entity_username(ent)
@@ -631,11 +567,7 @@ async def _list_dialogs_for_account(
                     if inner_dlg is not None
                     else getattr(dlg, "notify_settings", None)
                 )
-                allow_live = (
-                    not live_topic_budget_exhausted
-                    and live_forum_fetches < _MAX_LIVE_FORUM_RECONCILES_PER_CALL
-                )
-                forum_unread, forum_mentions, did_live, exhausted = await _reconcile_forum_unread(
+                forum_unread, forum_mentions, _, exhausted = await _reconcile_forum_unread(
                     ctx,
                     label=label,
                     client=client,
@@ -644,11 +576,9 @@ async def _list_dialogs_for_account(
                     dialog_notify_settings=dialog_ns,
                     notify_defaults=notify_defaults,
                     scoped_topics=scoped_topics,
-                    allow_live_fetch=allow_live,
+                    allow_live_fetch=not live_topic_budget_exhausted,
                     sync_to_db=sync_to_db,
                 )
-                if did_live:
-                    live_forum_fetches += 1
                 if exhausted:
                     live_topic_budget_exhausted = True
                 if forum_unread is not None:
@@ -656,6 +586,11 @@ async def _list_dialogs_for_account(
                     item["unread_count"] = forum_unread
                     if forum_mentions is not None:
                         item["unread_mentions_count"] = forum_mentions
+                else:
+                    item["raw_dialog_unread_count"] = raw_unread
+                    item["unread_count"] = None
+                    item["unread_unverified"] = True
+                    unverified.append(cid)
 
             is_unread = int(item.get("unread_count", 0) or 0) > 0 or bool(item.get("unread_mark", False))
             if unread_only and not is_unread:
@@ -793,7 +728,7 @@ async def _list_dialogs_for_account(
         else:
             folders_out = folders_list
 
-    return results, folders_out, scanned, truncated, next_cursor, rl
+    return results, folders_out, scanned, truncated or bool(unverified), next_cursor, rl, unverified
 
 
 async def tg_chats_impl(
@@ -857,6 +792,7 @@ async def tg_chats_impl(
         total_scanned = 0
         any_truncated = False
         account_errors: dict[str, str] = {}
+        unverified_all: dict[str, list[int]] = {}
         first_error: Exception | None = None
         folder_not_found_count = 0
         succeeded = 0
@@ -875,7 +811,9 @@ async def tg_chats_impl(
                 )
                 continue
             succeeded += 1
-            chats_part, folders_part, scanned_part, trunc_part, _, _ = outcome
+            chats_part, folders_part, scanned_part, trunc_part, _, _, skipped = outcome
+            if skipped:
+                unverified_all[acc_label] = skipped
             total_scanned += scanned_part
             if trunc_part:
                 any_truncated = True
@@ -906,7 +844,10 @@ async def tg_chats_impl(
         data_all: dict[str, Any] = {"chats": all_chats}
         if "folders" in includes:
             data_all["folders"] = all_folders
-        extra_meta_all = {"account_errors": account_errors} if account_errors else None
+        extra_meta_all = {
+            "account_errors": account_errors or None,
+            "unverified_forums": unverified_all or None,
+        }
         return ok_response(
             data_all,
             timer=timer,
@@ -920,7 +861,15 @@ async def tg_chats_impl(
     label, client, runtime = await acquire_client(ctx, account)
 
     if chat is None:
-        results, folders_out, scanned, truncated, next_cursor, rl = await _list_dialogs_for_account(
+        (
+            results,
+            folders_out,
+            scanned,
+            truncated,
+            next_cursor,
+            rl,
+            unverified,
+        ) = await _list_dialogs_for_account(
             ctx,
             label=label,
             client=client,
@@ -947,6 +896,7 @@ async def tg_chats_impl(
             scanned=scanned,
             truncated=truncated,
             next_cursor=next_cursor,
+            extra_meta={"unverified_forums": unverified or None},
             rate_limit=rl,
         )
 
@@ -1003,7 +953,8 @@ async def tg_chats_impl(
             dialog_notify_settings=getattr(tl_dlg, "notify_settings", None) if tl_dlg is not None else None,
             notify_defaults=notify_defaults,
             scoped_topics=scoped_topics,
-            allow_live_fetch=False,
+            allow_live_fetch=bool(getattr(tl_dlg, "unread_count", 0)),
+            sync_to_db=sync_to_db,
         )
 
     effective_include_last = include_last_message
@@ -1073,7 +1024,7 @@ async def tg_chats_impl(
                     hash=0,
                 )
             )
-            _, peers = _build_topic_context_maps(saved)
+            peers = response_entities(saved)
             section_scanned += len(saved.dialogs)
             saved_dialogs = []
             for dialog in saved.dialogs:
@@ -1134,65 +1085,30 @@ async def tg_chats_impl(
 
         if "topics" in includes:
             has_list_section = True
-            req_limit = min(section_limit + 1, 100)
-            res = await client(
-                functions.messages.GetForumTopicsRequest(
-                    peer=input_peer,
-                    offset_date=None,
-                    offset_id=0,
-                    offset_topic=0,
-                    limit=req_limit,
-                )
+            if cid is None:
+                raise TgMcpError("INVALID_CHAT", "Cannot determine the forum peer.")
+            snapshot = await load_forum(
+                client,
+                input_peer,
+                account=label,
+                chat_id=cid,
+                acquire=ctx.floodgate.acquire,
+                defaults=notify_defaults,
+                settings=getattr(tl_dlg, "notify_settings", None),
+                allowed=scoped_topics,
+                limit=limit + 1,
             )
-            messages_map, users_map = _build_topic_context_maps(res)
-            dialog_ns = getattr(tl_dlg, "notify_settings", None) if tl_dlg is not None else None
-            raw_topics = list(getattr(res, "topics", res) or [])
-            topics: list[dict[str, Any]] = []
-            t_truncated = False
-            for t in raw_topics:
-                if isinstance(t, types.ForumTopicDeleted):
-                    continue
-                section_scanned += 1
-                td = serialize_topic(
-                    t,
-                    messages_map=messages_map,
-                    users_map=users_map,
-                    dialog_notify_settings=dialog_ns,
-                    notify_defaults=notify_defaults,
-                )
-                if scoped_topics is not None and td["id"] not in scoped_topics:
-                    continue
-                if len(topics) < section_limit:
-                    topics.append(td)
-                else:
-                    t_truncated = True
-                    break
-            res_count = getattr(res, "count", None)
-            if not t_truncated and isinstance(res_count, int) and res_count > len(raw_topics):
-                t_truncated = True
-            elif not t_truncated and section_limit == 100 and len(raw_topics) >= 100:
-                t_truncated = True
-            if t_truncated:
+            section_scanned += snapshot.scanned
+            topics = snapshot.topics[:limit]
+            topics_complete = snapshot.complete and len(topics) == len(snapshot.topics)
+            if not topics_complete:
                 any_truncated = True
                 truncated_sections.append("topics")
             data["topics"] = topics
-            topics_complete = bool(topics) and not t_truncated
-            if sync_to_db and cid is not None:
-                await _sync_topics_to_mirror(ctx.mirror, label, cid, topics)
-                if (
-                    topics_complete
-                    and scoped_topics is None
-                    and ctx.mirror is not None
-                    and hasattr(ctx.mirror, "reconcile_forum_unread")
-                ):
-                    await asyncio.to_thread(
-                        safe_mirror_call,
-                        ctx.mirror,
-                        "reconcile_forum_unread",
-                        label,
-                        cid,
-                        topics_complete=True,
-                    )
+            if sync_to_db:
+                await _sync_topics_to_mirror(
+                    ctx.mirror, label, cid, topics, complete=topics_complete and scoped_topics is None
+                )
             if topics_complete and is_forum:
                 reconciled_unread = sum(int(td.get("unread_count") or 0) for td in topics)
                 reconciled_mentions = sum(int(td.get("unread_mentions_count") or 0) for td in topics)

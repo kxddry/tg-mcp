@@ -184,3 +184,59 @@ async def test_contacts_page_past_100_and_independent_peer_budget(env):
         res = await call_json(srv, "chats", {"chat": 100 + uid})
         assert res["ok"]
     assert ctx.floodgate.snapshot("main", "dialogs").remaining == before.remaining
+
+
+async def test_forum_short_pages_and_unknown_counts_are_not_unreads(env):
+    srv, ctx, client = env
+    for i in range(1, 10):
+        peer = t.Channel(i, "Team", t.ChatPhotoEmpty(), NOW, megagroup=True, forum=True, access_hash=1)
+        client.dialogs.append(
+            NS(
+                id=utils.get_peer_id(peer),
+                entity=peer,
+                unread_count=99,
+                archived=False,
+                message=NS(id=55, date=NOW, out=False, media=None),
+            )
+        )
+    seen = []
+
+    async def hook(req, default):
+        if not isinstance(req, fn.messages.GetForumTopicsRequest):
+            return await default(req)
+        cid = utils.get_peer_id(req.peer)
+        seen.append((cid, req.offset_topic))
+        if cid == utils.get_peer_id(client.dialogs[-1].entity):
+            raise errors.ChatAdminRequiredError(request=req)
+        if not req.offset_topic:
+            return NS(
+                count=2,
+                topics=[NS(id=1, title="General", unread_count=0, top_message=55, date=NOW)],
+                messages=[t.Message(55, t.PeerChannel(1), NOW)],
+            )
+        assert req.offset_id == 55 and req.offset_date == NOW
+        unread = int(cid == client.dialogs[-2].id)
+        return NS(count=2, topics=[NS(id=5, title="Other", unread_count=unread, top_message=50, date=NOW)])
+
+    _install_hooked_client(ctx, hook)
+    ctx.mirror.upsert_topics("main", [{"topic_id": 99, "unread_count": 20}], chat_id=client.dialogs[0].id)
+    res = await call_json(srv, "chats", {"unread_only": True})
+    assert [(c["id"], c["unread_count"]) for c in res["data"]["chats"]] == [(client.dialogs[-2].id, 1)]
+    assert res["meta"]["unverified_forums"] == [client.dialogs[-1].id]
+    assert res["meta"]["truncated"] and len(seen) == 17
+    topics = ctx.mirror.get_cached_topics("main", client.dialogs[0].id, require_complete=True)
+    assert {t["topic_id"] for t in topics} == {1, 5}
+    assert ctx.floodgate.snapshot("main", "dialogs").remaining == 9
+
+
+async def test_legacy_dialogs_hidden_without_losing_direct_resolution(env):
+    srv, ctx, client = env
+    legacy = t.Chat(5, "old", t.ChatPhotoEmpty(), 3, NOW, 1, migrated_to=t.InputChannel(90, 1))
+    client.entities[-5] = legacy
+    client.dialogs.append(NS(id=-5, entity=legacy, archived=False))
+    result = await call_json(srv, "chats", {})
+    assert result["data"]["chats"] == []
+    explicit = await call_json(srv, "chats", {"include": ["migrated"]})
+    assert explicit["data"]["chats"][0]["migrated_to"] == -1000000000090
+    card = await call_json(srv, "chats", {"chat": -5})
+    assert card["data"]["migrated_to"] == -1000000000090

@@ -19,20 +19,12 @@ from tg_mcp.tools.serializers import (
     message_to_mirror_row,
     parse_reactions,
     resolve_chat_peer,
+    response_entities,
     safe_mirror_call,
     serialize_chat,
     serialize_message,
     unwrap_error,
 )
-
-
-def response_entities(response: Any) -> dict[int, Any]:
-    return {
-        uid: obj
-        for objects in (getattr(response, "users", ()), getattr(response, "chats", ()))
-        for obj in objects or ()
-        if (uid := entity_id(obj)) is not None
-    }
 
 
 async def discussion(

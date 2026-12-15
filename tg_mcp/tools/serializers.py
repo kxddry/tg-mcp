@@ -98,6 +98,15 @@ def entity_id(entity: Any) -> int | None:
     return None
 
 
+def response_entities(response: Any) -> dict[int, Any]:
+    return {
+        uid: obj
+        for objects in (getattr(response, "users", ()), getattr(response, "chats", ()))
+        for obj in objects or ()
+        if (uid := entity_id(obj)) is not None
+    }
+
+
 def entity_username(entity: Any) -> str | None:
     """Return primary or first active username for a Telegram entity."""
     if entity is None:

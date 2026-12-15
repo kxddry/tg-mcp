@@ -21,7 +21,6 @@ from tg_mcp.tools.chat_tools import (
     _msg_in_topics,
 )
 from tg_mcp.tools.context import AppContext
-from tg_mcp.tools.history import response_entities
 from tg_mcp.tools.serializers import (
     acquire_client,
     chat_type_of,
@@ -29,6 +28,7 @@ from tg_mcp.tools.serializers import (
     entity_title,
     entity_username,
     folder_matches_chat,
+    response_entities,
     serialize_chat,
     serialize_message,
     unwrap_error,

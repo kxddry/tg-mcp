@@ -708,6 +708,7 @@ class MirrorStore:
         topics: Iterable[Mapping[str, Any]],
         *,
         chat_id: int | None = None,
+        complete: bool = False,
     ) -> int:
         clean_account = sanitize_name(account)
         now = _utc_now()
@@ -738,10 +739,26 @@ class MirrorStore:
                     item.get("updated_at") or now,
                 )
             )
-        if not rows:
+        if complete and (chat_id is None or any(row[1] != chat_id for row in rows)):
+            raise ValueError("A complete topic snapshot belongs to exactly one chat.")
+        if not rows and not complete:
             return 0
         with self._lock:
             with self._conn:
+                if complete:
+                    # Replace the entire snapshot so deleted topics cannot contribute to unread sums.
+                    self._conn.execute(
+                        "DELETE FROM topics WHERE account=? AND chat_id=?", (clean_account, chat_id)
+                    )
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO sync_state(key,value,updated_at) VALUES (?, '1', ?)",
+                        (f"topics:{clean_account}:{chat_id}", now),
+                    )
+                else:
+                    self._conn.executemany(
+                        "DELETE FROM sync_state WHERE key=?",
+                        [(f"topics:{clean_account}:{cid}",) for cid in {r[1] for r in rows}],
+                    )
                 self._conn.executemany(
                     """
                     INSERT INTO topics (
@@ -1635,10 +1652,13 @@ class MirrorStore:
         chat_id: int,
         *,
         max_age_sec: float | None = None,
+        require_complete: bool = False,
     ) -> list[dict[str, Any]]:
         clean_account = sanitize_name(account)
         cid = int(chat_id)
         with self._lock:
+            if require_complete and not self.get_sync_state(f"topics:{clean_account}:{cid}"):
+                return []
             rows = self._conn.execute(
                 """
                 SELECT
