@@ -78,4 +78,7 @@ For rollback, stop the server. Reinstall the previous tag in a clean environment
 
 ## Publishing a stable version
 
-Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile, the [changelog](../CHANGELOG.md) and installation examples in sync. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`. Tag the tested commit on `main` with a new `vMAJOR.MINOR.PATCH` and push the tag. Treat published tags as immutable. Confirm the public version with `tg-mcp update --json`.
+1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile, the [changelog](../CHANGELOG.md) and installation examples in sync. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.
+2. Tag the tested commit on `main` with a new `vMAJOR.MINOR.PATCH` and push the tag. The updater can discover it immediately. Treat published tags as immutable.
+3. Publish a stable [GitHub Release](https://github.com/kxddry/tg-mcp/releases) for that tag. Use the matching changelog section, including migration warnings, and make links absolute. For the newest version, run `gh release create "$tag" --verify-tag --latest --title "$title" --notes-file "$notes_file"` from the repository.
+4. Verify both channels. Check that [Latest](https://github.com/kxddry/tg-mcp/releases/latest) opens the new release and that `tg-mcp update --json` reports its version and commit.

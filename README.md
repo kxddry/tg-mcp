@@ -1,7 +1,7 @@
 # tg-mcp
 
 [![CI](https://github.com/kxddry/tg-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/kxddry/tg-mcp/actions/workflows/ci.yml)
-[![Stable version](https://img.shields.io/github/v/tag/kxddry/tg-mcp?sort=semver&label=stable&color=1687db)](CHANGELOG.md)
+[![Latest stable release](https://img.shields.io/github/v/release/kxddry/tg-mcp?label=stable&color=1687db)](https://github.com/kxddry/tg-mcp/releases/latest)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)](https://www.python.org/downloads/)
 [![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -57,7 +57,7 @@ Sending, changing messages, managing dialogs and dispatching webhooks each have 
 
 ## Updates
 
-Ask the agent to call `health(check_updates=true)` or run `tg-mcp update` on the host. Read the installed notes at `telegram://changelog` or with `tg-mcp update --changelog`.
+Browse [GitHub Releases](https://github.com/kxddry/tg-mcp/releases) for changes and upgrade notes. Ask the agent to call `health(check_updates=true)` or run `tg-mcp update` on the host. Read the installed notes at `telegram://changelog` or with `tg-mcp update --changelog`.
 
 Only the local command `tg-mcp update --apply` installs code. [Back up first and follow the steps for your installation](docs/updating.md). On 1.2 or earlier, use the [one-time upgrade](docs/updating.md#from-12-or-earlier).
 
