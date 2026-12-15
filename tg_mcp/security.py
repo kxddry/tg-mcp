@@ -136,7 +136,10 @@ class ChatAccessPolicy:
 class PathSandbox:
     """Prevents directory traversal and symlink escapes outside TELEGRAM_ALLOWED_ROOTS."""
 
-    def __init__(self, roots: Iterable[Path], download_subdir: str = "") -> None:
+    def __init__(
+        self, roots: Iterable[Path], download_subdir: str = "", *, protected: Iterable[Path] = ()
+    ) -> None:
+        self._protected = frozenset(p.resolve() for p in protected)
         self._roots: tuple[Path, ...] = tuple(Path(r).expanduser().resolve() for r in roots)
         self._download_subdir = download_subdir.strip().strip("/")
 
@@ -146,6 +149,18 @@ class PathSandbox:
 
     def _is_within_roots(self, path: Path) -> bool:
         return any(path == r or path.is_relative_to(r) for r in self._roots)
+
+    def check_transfer(self, resolved: Path, info: os.stat_result | None = None) -> None:
+        """Block server state even when a transfer root also contains private files."""
+        if resolved in self._protected:
+            raise TgMcpError("PROTECTED_FILE", "Server state cannot be transferred.")
+        if info is not None and info.st_nlink > 1:
+            for path in self._protected:
+                try:
+                    if os.path.samestat(info, path.stat()):
+                        raise TgMcpError("PROTECTED_FILE", "Server state cannot be transferred.")
+                except FileNotFoundError:
+                    continue
 
     def validate_read_path(self, path: str | Path) -> Path:
         if not self._roots:
@@ -173,6 +188,7 @@ class PathSandbox:
             )
         if not resolved.is_file():
             raise TgMcpError("NOT_A_FILE", f"Path '{path}' is not a regular file.")
+        self.check_transfer(resolved)
         return resolved
 
     def open_upload(self, path: str | Path) -> BinaryIO:
@@ -188,10 +204,15 @@ class PathSandbox:
                     os.close(directory)
                     directory = child
                 fd = os.open(resolved.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode):
+                        raise TgMcpError("NOT_A_FILE", "Upload source must be a regular file.")
+                    self.check_transfer(resolved, info)
+                    return fd
+                except BaseException:
                     os.close(fd)
-                    raise TgMcpError("NOT_A_FILE", "Upload source must be a regular file.")
-                return fd
+                    raise
             finally:
                 os.close(directory)
 

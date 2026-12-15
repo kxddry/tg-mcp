@@ -9,7 +9,6 @@ import ipaddress
 import json
 import logging
 import math
-import os
 import re
 import secrets
 import socket
@@ -29,6 +28,7 @@ import httpx
 from tg_mcp.audit import AuditLogger
 from tg_mcp.models import EventRecord, TgMcpError
 from tg_mcp.security import ChatAccessPolicy, sanitize_name
+from tg_mcp.storage import open_state_db
 
 logger = logging.getLogger(__name__)
 
@@ -560,21 +560,13 @@ class WatchStore:
     def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path).expanduser().resolve()
         self._lock = threading.RLock()
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        existed = self._db_path.exists()
-        self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=NORMAL;")
-            self._conn.execute("PRAGMA busy_timeout=5000;")
+        self._conn = open_state_db(self._db_path, "watch")
+        try:
             self._conn.executescript(_SCHEMA_SQL)
             self._conn.commit()
-        if not existed or self._db_path.exists():
-            try:
-                os.chmod(self._db_path, 0o600)
-            except OSError:
-                pass
+        except BaseException:
+            self._conn.close()
+            raise
 
     @property
     def db_path(self) -> Path:

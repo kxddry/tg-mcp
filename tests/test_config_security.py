@@ -646,3 +646,108 @@ def test_read_only_server_does_not_open_existing_watches(tmp_path):
     _, ctx = build_server(cfg)
     assert ctx.webhooks is None and not (tmp_path / "watches.db").exists()
     ctx.mirror.close()
+
+
+def _storage_config(tmp_path, **extra):
+    return load_config(
+        environ={
+            "TELEGRAM_API_ID": "1",
+            "TELEGRAM_API_HASH": "test",
+            "TELEGRAM_SESSION_DIR": str(tmp_path),
+            "TELEGRAM_SESSION_NAME": "main",
+            "TG_DATA_DIR": str(tmp_path),
+            "TELEGRAM_ALLOWED_ROOTS": str(tmp_path),
+            "TELEGRAM_EXPOSED_TOOLS": "all",
+            **extra,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "filename", ["watches.sqlite3", "audit.jsonl", "main.session", "main.session-wal", "watches.sqlite3-shm"]
+)
+def test_storage_collisions_refused_before_any_file_is_created(tmp_path, filename):
+    from tg_mcp.server import build_server
+
+    config = _storage_config(tmp_path, TG_MIRROR_DB_PATH=str(tmp_path / filename))
+    with pytest.raises(ValueError, match="distinct files"):
+        build_server(config)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("hardlink", [True, False])
+def test_same_state_file_reached_via_another_name_is_still_refused(tmp_path, hardlink):
+    from tg_mcp.server import build_server
+
+    mirror = tmp_path / "mirror.sqlite3"
+    other = tmp_path / "main.session"
+    mirror.write_bytes(b"untouched")
+    if hardlink:
+        other.hardlink_to(mirror)
+    else:
+        other.symlink_to(mirror)
+    with pytest.raises(ValueError, match="distinct files"):
+        build_server(_storage_config(tmp_path))
+    assert mirror.read_bytes() == b"untouched"
+
+
+def test_storage_not_transferable_inside_overbroad_root(tmp_path):
+    from tg_mcp.server import build_server
+    from tg_mcp.tools.media_tools import _commit_download_safely
+
+    env = tmp_path / "private.env"
+    env.write_text("SECRET=secret")
+    session = tmp_path / "main.session"
+    session.write_bytes(b"private session")
+    alias = tmp_path / "user-document"
+    alias.hardlink_to(session)
+    config = _storage_config(tmp_path, TG_ENV_FILE=str(env))
+    _, ctx = build_server(config)
+    try:
+        for name in ("mirror.sqlite3", "watches.sqlite3", "mirror.sqlite3-wal", "watches.sqlite3-shm"):
+            assert (tmp_path / name).stat().st_mode & 0o077 == 0
+        for path in (
+            env,
+            session,
+            alias,
+            tmp_path / "mirror.sqlite3",
+            tmp_path / "watches.sqlite3",
+            tmp_path / "mirror.sqlite3-wal",
+        ):
+            with pytest.raises(TgMcpError) as err:
+                ctx.sandbox.open_upload(path)
+            assert err.value.code == "PROTECTED_FILE"
+        data = tmp_path / "normal.txt"
+        data.write_bytes(b"safe")
+        other = tmp_path / "other.txt"
+        other.hardlink_to(data)
+        with ctx.sandbox.open_upload(other) as f:
+            assert f.read() == b"safe"
+        with pytest.raises(TgMcpError) as err:
+            _commit_download_safely(data, tmp_path, session.name, ctx.sandbox)
+        assert err.value.code == "PROTECTED_FILE" and session.read_bytes() == b"private session"
+    finally:
+        ctx.webhooks.store.close()
+        ctx.mirror.close()
+
+
+@pytest.mark.parametrize(
+    "store,table",
+    [("mirror", "sessions"), ("mirror", "watches"), ("watch", "messages"), ("watch", "sessions")],
+)
+def test_wrong_private_database_is_never_migrated(tmp_path, store, table):
+    import sqlite3
+    from contextlib import closing
+
+    from tg_mcp.mirror import MirrorStore
+    from tg_mcp.webhooks import WatchStore
+
+    path = tmp_path / "existing.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"CREATE TABLE {table}(secret TEXT)")
+        db.execute(f"INSERT INTO {table} VALUES ('private')")
+        db.commit()
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="different store"):
+        (MirrorStore if store == "mirror" else WatchStore)(path)
+    assert path.read_bytes() == before

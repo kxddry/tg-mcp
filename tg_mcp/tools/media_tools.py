@@ -29,7 +29,7 @@ from telethon.tl import functions, types
 from tg_mcp import motion
 from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response, positive_id
-from tg_mcp.security import require_tool_enabled, sanitize_name, sanitize_text
+from tg_mcp.security import PathSandbox, require_tool_enabled, sanitize_name, sanitize_text
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -799,7 +799,7 @@ def _commit_download_safely(
     src_path: Path,
     dest_dir: Path,
     final_name: str,
-    allowed_roots: tuple[Path, ...],
+    sandbox: PathSandbox,
 ) -> tuple[Path, int]:
     """Atomically copy downloaded file into dest_dir without ever following or overwriting a symlink."""
     if "/" in final_name or "\\" in final_name or "\x00" in final_name or final_name in {"", ".", ".."}:
@@ -807,6 +807,7 @@ def _commit_download_safely(
     if Path(final_name).name != final_name:
         raise TgMcpError("INVALID_FILENAME", f"Unsafe download filename '{final_name}'.")
 
+    allowed_roots = sandbox.roots
     resolved_dir = dest_dir.resolve()
     if not any(resolved_dir == r or resolved_dir.is_relative_to(r) for r in allowed_roots):
         raise TgMcpError("PATH_OUTSIDE_ROOTS", "Download directory escapes TELEGRAM_ALLOWED_ROOTS.")
@@ -826,6 +827,7 @@ def _commit_download_safely(
     ):
         raise TgMcpError("PATH_OUTSIDE_ROOTS", "Resolved download path escapes TELEGRAM_ALLOWED_ROOTS.")
 
+    sandbox.check_transfer(resolved_dest)
     # Stage inside dest_dir with O_EXCL | O_NOFOLLOW (mode 0600), stream-copy in chunks,
     # re-check destination is not a symlink, and commit via atomic os.replace.
     nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -2959,7 +2961,7 @@ async def tg_media_impl(
                         downloaded_path,
                         target_dir,
                         final_name,
-                        ctx.sandbox.roots,
+                        ctx.sandbox,
                     )
 
             return ok_response(

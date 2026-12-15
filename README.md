@@ -55,7 +55,7 @@ Start with `TELEGRAM_EXPOSED_TOOLS=read-only`. Add capabilities by name, for exa
 | `triage` | Opt in to read acknowledgements, unread marks, notifications, archive, dialog pins, folders, topics and local aliases. |
 | `watch` | Opt in to managing and dispatching persistent message and reaction webhooks. |
 
-`read-only` permits internal cache updates and temporary inspection files. Configure a transcription key only when sending audio to that provider is acceptable. `read-only+media` additionally permits downloads. `send` permits uploads, while the compatibility name `send_message` enables sending without uploads. Both transfer directions require `TELEGRAM_ALLOWED_ROOTS`.
+`read-only` permits internal cache updates and temporary inspection files. Configure a transcription key only when sending audio to that provider is acceptable. `read-only+media` additionally permits downloads. `send` permits uploads, while the compatibility name `send_message` enables sending without uploads. Both transfer directions require `TELEGRAM_ALLOWED_ROOTS`. Use dedicated transfer directories. Keep separate paths for the mirror, webhook database, sessions, environment and audit log. Startup rejects conflicting paths.
 
 ## Live reads
 

@@ -139,6 +139,40 @@ class AppConfig:
     def tool_name(self, canonical: str) -> str:
         return f"{self.tool_prefix}{canonical}"
 
+    def protected_files(self) -> frozenset[Path]:
+        """Reserve private files and SQLite sidecars before opening any state stores."""
+        databases = {"TG_MIRROR_DB_PATH": self.mirror.db_path}
+        if self.webhooks is not None:
+            databases["TG_WATCH_DB_PATH"] = self.webhooks.db_path
+        for acc in self.accounts:
+            if acc.session_path is not None and not acc.session_string:
+                databases[f"session {acc.label}"] = _canonical_session_file(acc.session_path)
+
+        files = [("TG_AUDIT_LOG_PATH", self.security.audit_log_path)]
+        if self.env_file:
+            files.append(("environment file", self.env_file))
+        for label, db in databases.items():
+            db = db.expanduser().resolve()
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                files.append((label + suffix, Path(str(db) + suffix)))
+
+        paths: dict[Path, str] = {}
+        inodes: dict[tuple[int, int], str] = {}
+        for label, path in files:
+            path = path.expanduser().resolve()
+            if path in paths:
+                raise ValueError(f"{label} and {paths[path]} must use distinct files.")
+            paths[path] = label
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            key = info.st_dev, info.st_ino
+            if key in inodes:
+                raise ValueError(f"{label} and {inodes[key]} must use distinct files.")
+            inodes[key] = label
+        return frozenset(paths)
+
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
     if raw is None or raw == "":
@@ -255,11 +289,11 @@ def _resolve_session_path(raw: str, session_dir: Path) -> Path:
 
 
 def _canonical_session_file(path: Path) -> Path:
-    resolved = path.expanduser().resolve(strict=False)
-    raw = str(resolved)
+    # Telethon adds the suffix before opening the file, including for symlinked sessions.
+    raw = str(path.expanduser())
     if not raw.endswith(".session"):
         raw = f"{raw}.session"
-    return Path(raw)
+    return Path(raw).resolve()
 
 
 def _discover_accounts(env: Mapping[str, str], session_dir: Path) -> tuple[AccountConfig, ...]:

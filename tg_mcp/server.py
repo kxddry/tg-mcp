@@ -74,6 +74,7 @@ def build_server(
     sandbox = PathSandbox(
         config.security.allowed_roots,
         download_subdir=config.security.download_subdir,
+        protected=config.protected_files(),
     )
     audit = AuditLogger(config.security.audit_log_path)
     mirror = MirrorStore(
@@ -90,7 +91,11 @@ def build_server(
             request_timeout_sec=config.webhooks.request_timeout_sec,
             max_watches=config.webhooks.max_watches,
         )
-        watch_store = WatchStore(wh_cfg.db_path)
+        try:
+            watch_store = WatchStore(wh_cfg.db_path)
+        except BaseException:
+            mirror.close()
+            raise
         webhooks = WebhookDispatcher(
             store=watch_store,
             config=wh_cfg,

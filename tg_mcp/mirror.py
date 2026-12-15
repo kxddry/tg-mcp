@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -19,6 +18,7 @@ from tg_mcp.mirror_index import (
     repair_legacy_rows,
 )
 from tg_mcp.security import sanitize_name, sanitize_text
+from tg_mcp.storage import open_state_db
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -331,21 +331,16 @@ class MirrorStore:
         self._lock = threading.RLock()
         self._closed = False
 
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(
-            str(self._db_path),
-            timeout=5.0,
-            check_same_thread=False,
-        )
-        self._conn.row_factory = sqlite3.Row
-        self._conn.create_function("casefold", 1, lambda s: s.casefold() if s else s, deterministic=True)
-        self._configure_and_init()
+        self._conn = open_state_db(self._db_path, "mirror")
+        try:
+            self._conn.create_function("casefold", 1, lambda s: s.casefold() if s else s, deterministic=True)
+            self._configure_and_init()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def _configure_and_init(self) -> None:
         with self._lock:
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._conn.execute("PRAGMA synchronous = NORMAL")
-            self._conn.execute("PRAGMA busy_timeout = 5000")
             self._conn.execute("PRAGMA temp_store = MEMORY")
             self._conn.execute("PRAGMA cache_size = -8000")
             self._conn.execute("PRAGMA foreign_keys = ON")
