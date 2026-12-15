@@ -30,7 +30,8 @@ from telethon.errors import SessionPasswordNeededError
 
 from tg_mcp import __version__
 from tg_mcp.clients import ClientPool
-from tg_mcp.config import AccountConfig, AppConfig, load_config
+from tg_mcp.config import AccountConfig, AppConfig, canonical_session_file, load_config
+from tg_mcp.storage import check_state_schema
 
 CheckStatus = Literal["PASS", "WARN", "FAIL"]
 AuthMethod = Literal["phone", "qr"]
@@ -129,14 +130,6 @@ def sanitize_account_label(raw: str) -> str:
             f"Invalid account label '{raw}'. Expected alphanumeric characters or underscores ([a-z0-9_]+)."
         )
     return cleaned
-
-
-def _canonical_session_file(path: Path) -> Path:
-    resolved = path.expanduser().resolve(strict=False)
-    raw = str(resolved)
-    if not raw.endswith(".session"):
-        raw = f"{raw}.session"
-    return Path(raw)
 
 
 def _strip_session_suffix(raw: str) -> str:
@@ -529,7 +522,7 @@ async def run_init(
     if not raw_session_path.is_absolute():
         raw_session_path = resolved_session_dir / raw_session_path
     session_stem = _strip_session_suffix(str(raw_session_path))
-    session_file = _canonical_session_file(raw_session_path)
+    session_file = canonical_session_file(raw_session_path)
 
     # 4. Resolve authentication method.
     chosen_method: AuthMethod
@@ -753,7 +746,7 @@ def _check_python() -> DoctorCheck:
 def _check_packages() -> DoctorCheck:
     versions: dict[str, str | None] = {}
     missing: list[str] = []
-    for pkg in ("mcp", "telethon"):
+    for pkg in ("mcp", "telethon", "defusedxml", "pillow", "pypdf"):
         try:
             versions[pkg] = importlib.metadata.version(pkg)
         except importlib.metadata.PackageNotFoundError:
@@ -770,7 +763,7 @@ def _check_packages() -> DoctorCheck:
     return DoctorCheck(
         name="packages",
         status="PASS",
-        summary=f"mcp {versions['mcp']}, telethon {versions['telethon']}",
+        summary=", ".join(f"{key} {version}" for key, version in versions.items()),
         details={"versions": versions},
     )
 
@@ -859,7 +852,7 @@ def _check_sessions(cfg: AppConfig) -> DoctorCheck:
             )
             continue
 
-        session_file = _canonical_session_file(acc.session_path)
+        session_file = canonical_session_file(acc.session_path)
         if not session_file.exists():
             missing.append(f"{acc.label} ({session_file})")
             account_details.append(
@@ -927,8 +920,9 @@ def _check_sqlite_db(name: str, db_path: Path) -> DoctorCheck:
         size_bytes = db_path.stat().st_size
         uri = f"file:{quote(str(db_path), safe='/:')}?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+            check_state_schema(conn, "mirror" if name == "mirror_db" else "watch")
             rows = conn.execute("PRAGMA quick_check").fetchall()
-    except (sqlite3.Error, OSError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         return DoctorCheck(
             name=name,
             status="FAIL",
@@ -1168,7 +1162,7 @@ async def _probe_direct_pool(
         if acc.session_string or client_factory is not None:
             existing_accounts.append(acc)
             continue
-        if acc.session_path is not None and _canonical_session_file(acc.session_path).exists():
+        if acc.session_path is not None and canonical_session_file(acc.session_path).exists():
             existing_accounts.append(acc)
         else:
             missing_statuses.append(
@@ -1249,7 +1243,9 @@ async def run_doctor(
     cfg_error: str | None = None
     if not (explicit_env and not target_env_path.exists()):
         try:
-            cfg = load_config(env_file=env_file, environ=proc_env)
+            candidate = load_config(env_file=env_file, environ=proc_env)
+            candidate.protected_files()
+            cfg = candidate
         except Exception as exc:
             cfg_error = str(exc)
 

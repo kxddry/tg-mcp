@@ -751,3 +751,17 @@ def test_wrong_private_database_is_never_migrated(tmp_path, store, table):
     with pytest.raises(ValueError, match="different store"):
         (MirrorStore if store == "mirror" else WatchStore)(path)
     assert path.read_bytes() == before
+
+
+def test_audit_symlink_cannot_be_resolved_away_by_configuration(tmp_path):
+    from tg_mcp.server import build_server
+
+    private = tmp_path / "other"
+    private.write_bytes(b"untouched")
+    log = tmp_path / "audit"
+    log.symlink_to(private)
+    cfg = _storage_config(tmp_path, TG_AUDIT_LOG_PATH=str(log))
+    assert cfg.security.audit_log_path == log
+    with pytest.raises(ValueError, match="symbolic link"):
+        build_server(cfg)
+    assert private.read_bytes() == b"untouched"

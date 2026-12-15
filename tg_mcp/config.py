@@ -146,8 +146,10 @@ class AppConfig:
             databases["TG_WATCH_DB_PATH"] = self.webhooks.db_path
         for acc in self.accounts:
             if acc.session_path is not None and not acc.session_string:
-                databases[f"session {acc.label}"] = _canonical_session_file(acc.session_path)
+                databases[f"session {acc.label}"] = canonical_session_file(acc.session_path)
 
+        if self.security.audit_log_path.is_symlink():
+            raise ValueError("TG_AUDIT_LOG_PATH must not be a symbolic link.")
         files = [("TG_AUDIT_LOG_PATH", self.security.audit_log_path)]
         if self.env_file:
             files.append(("environment file", self.env_file))
@@ -288,7 +290,7 @@ def _resolve_session_path(raw: str, session_dir: Path) -> Path:
     return p
 
 
-def _canonical_session_file(path: Path) -> Path:
+def canonical_session_file(path: Path) -> Path:
     # Telethon adds the suffix before opening the file, including for symlinked sessions.
     raw = str(path.expanduser())
     if not raw.endswith(".session"):
@@ -337,7 +339,7 @@ def _discover_accounts(env: Mapping[str, str], session_dir: Path) -> tuple[Accou
 
         sess_path = _resolve_session_path(sess_name, session_dir) if sess_name and not sess_string else None
         if sess_path is not None:
-            canon_file = _canonical_session_file(sess_path)
+            canon_file = canonical_session_file(sess_path)
             existing_label = seen_session_files.get(canon_file)
             if existing_label is not None:
                 raise ValueError(
@@ -424,8 +426,9 @@ def load_config(
     watch_db_path = (
         Path(merged.get("TG_WATCH_DB_PATH", str(default_data_dir / "watches.sqlite3"))).expanduser().resolve()
     )
+    # Keep the last component intact so O_NOFOLLOW also protects configured paths.
     audit_path = (
-        Path(merged.get("TG_AUDIT_LOG_PATH", str(default_data_dir / "audit.jsonl"))).expanduser().resolve()
+        Path(merged.get("TG_AUDIT_LOG_PATH", str(default_data_dir / "audit.jsonl"))).expanduser().absolute()
     )
 
     security = SecurityConfig(

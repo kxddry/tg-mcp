@@ -602,6 +602,25 @@ class TestDoctor:
         assert by_name["connectivity"].status == "PASS"
         assert "offline" in by_name["connectivity"].summary.lower()
 
+    async def test_doctor_checks_state_identity_without_changing_files(self, tmp_path: Path) -> None:
+        env, _, mirror, _ = _setup_healthy_env(tmp_path, permissive=False)
+        db = sqlite3.connect(mirror)
+        try:
+            db.execute("CREATE TABLE watches(secret TEXT)")
+            db.commit()
+        finally:
+            db.close()
+        before = mirror.read_bytes()
+        report = await run_doctor(env_file=env, offline=True, environ={})
+        checks = {c.name: c for c in report.checks}
+        assert checks["mirror_db"].status == "FAIL" and "different store" in checks["mirror_db"].summary
+        assert checks["packages"].details["versions"]["defusedxml"]
+        report = await run_doctor(env_file=env, offline=True, environ={"TG_WATCH_DB_PATH": str(mirror)})
+        assert any(
+            c.name == "config" and c.status == "FAIL" and "distinct files" in c.summary for c in report.checks
+        )
+        assert mirror.read_bytes() == before
+
     async def test_doctor_offline_warn_on_permissive_perms_and_missing_optional_tools(
         self,
         tmp_path: Path,
