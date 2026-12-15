@@ -131,22 +131,6 @@ class AutoTranscriber:
         ):
             return
 
-        async def record(phase: str, ok: bool | None) -> None:
-            await ctx.audit.record(
-                tool="media",
-                action="auto_transcribe",
-                account=label,
-                chat_id=cid,
-                ok=ok,
-                detail={"phase": phase, "msg_id": mid},
-            )
-
-        await record("attempt", None)
-        try:
-            await transcribe_media(ctx, client, label, cid, mid, msg, info)
-        except (Exception, asyncio.CancelledError):
-            await record("failed", False)
-            raise
+        await transcribe_media(ctx, client, label, cid, mid, msg, info, automatic=True)
         self.completed += 1
         self.last_error = None
-        await record("completed", True)

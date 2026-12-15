@@ -2086,8 +2086,13 @@ class TestFullTenToolWorkflowOverHttp:
                 assert msg_secret_text not in audit_raw
 
                 entries = read_audit_lines(audit_path)
-                assert sum(e["ok"] is None for e in entries) == 6
+                assert sum(e["ok"] is None for e in entries) == 8
                 entries = [e for e in entries if e["ok"] is not None]
+                assert [(e["tool"], e["action"], e["ok"]) for e in entries[:2]] == [
+                    ("media", "download", True),
+                    ("media", "download", False),
+                ]
+                entries = entries[2:]
                 assert [(e["tool"], e["action"], e["ok"]) for e in entries] == [
                     ("draft", "save", True),
                     ("draft", "clear", True),

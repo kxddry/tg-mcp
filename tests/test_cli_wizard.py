@@ -582,7 +582,7 @@ class TestDoctor:
             env_file=env_path,
             offline=True,
             environ={},
-            which_fn=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None,
+            which_fn=lambda name: f"/usr/bin/{name}" if name in {"ffmpeg", "ffprobe"} else None,
         )
 
         assert report.ok is True
@@ -597,7 +597,7 @@ class TestDoctor:
         assert by_name["sessions"].status == "PASS"
         assert by_name["mirror_db"].status == "PASS"
         assert by_name["watch_db"].status == "PASS"
-        assert by_name["ffmpeg"].status == "PASS"
+        assert by_name["ffmpeg"].status == by_name["ffprobe"].status == "PASS"
         assert by_name["transcribe"].status == "PASS"
         assert by_name["connectivity"].status == "PASS"
         assert "offline" in by_name["connectivity"].summary.lower()
@@ -638,7 +638,7 @@ class TestDoctor:
             assert "chmod 600" in by_name["env_file"].summary
             assert by_name["sessions"].status == "WARN"
             assert "chmod 600" in by_name["sessions"].summary
-        assert by_name["ffmpeg"].status == "WARN"
+        assert by_name["ffmpeg"].status == by_name["ffprobe"].status == "WARN"
         assert by_name["transcribe"].status == "WARN"
 
     async def test_doctor_offline_fail_missing_session_and_corrupt_db(self, tmp_path: Path) -> None:

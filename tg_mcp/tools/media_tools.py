@@ -29,7 +29,7 @@ from telethon.tl import functions, types
 from tg_mcp import motion
 from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
-from tg_mcp.security import sanitize_name, sanitize_text
+from tg_mcp.security import require_tool_enabled, sanitize_name, sanitize_text
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -973,6 +973,7 @@ async def _transcribe_local_file(
     audio_path: Path,
     *,
     mime: str = "",
+    automatic: bool = False,
 ) -> str:
     """Transcribe an already-downloaded local media file via configured STT endpoint and cache it."""
     url = f"{ctx.config.transcribe.api_url.rstrip('/')}/audio/transcriptions"
@@ -980,33 +981,50 @@ async def _transcribe_local_file(
     data = {"model": ctx.config.transcribe.model}
 
     timeout_sec = max(10.0, min(ctx.config.tool_timeout_sec - 3.0, 120.0))
-    async with httpx.AsyncClient(timeout=timeout_sec) as http:
-        # Stream audio file directly from disk instead of reading full file into RAM.
-        with audio_path.open("rb") as audio_fp:
-            files = {"file": (audio_path.name, audio_fp, mime or "application/octet-stream")}
-            resp = await http.post(url, headers=headers, files=files, data=data)
-        if not 200 <= resp.status_code < 300:
-            raise TgMcpError(
-                "TRANSCRIBE_HTTP_ERROR",
-                f"Transcription endpoint returned HTTP {resp.status_code}.",
-            )
-        ctype = resp.headers.get("content-type", "")
-        if "json" in ctype:
-            try:
-                payload = resp.json()
-            except ValueError as exc:
-                raise TgMcpError("TRANSCRIBE_INVALID_RESPONSE", "Invalid JSON from STT endpoint.") from exc
-            value = payload.get("text") if isinstance(payload, dict) else None
-            transcript = sanitize_text(value) if isinstance(value, str) else ""
-        elif not ctype or ctype.startswith("text/plain"):
-            transcript = sanitize_text(resp.text)
-        else:
-            raise TgMcpError("TRANSCRIBE_INVALID_RESPONSE", "Expected JSON or plain text from STT endpoint.")
-        transcript = transcript.strip()
-        if not transcript:
-            raise TgMcpError(
-                "EMPTY_TRANSCRIPT", "STT returned no speech. The previous cache entry was preserved."
-            )
+    require_tool_enabled(ctx.config.security, "media")
+    async with ctx.audit.operation(
+        tool="media",
+        action="auto_transcribe" if automatic else "transcribe",
+        account=label,
+        chat_id=cid,
+        detail={"msg_id": cache_id},
+    ):
+        async with httpx.AsyncClient(timeout=timeout_sec) as http:
+            # Stream audio file directly from disk instead of reading full file into RAM.
+            with audio_path.open("rb") as audio_fp:
+                files = {"file": (audio_path.name, audio_fp, mime or "application/octet-stream")}
+                try:
+                    resp = await http.post(url, headers=headers, files=files, data=data)
+                except httpx.HTTPError as exc:
+                    raise TgMcpError(
+                        "TRANSCRIBE_HTTP_ERROR", "Could not contact transcription service."
+                    ) from exc
+            if not 200 <= resp.status_code < 300:
+                raise TgMcpError(
+                    "TRANSCRIBE_HTTP_ERROR",
+                    f"Transcription endpoint returned HTTP {resp.status_code}.",
+                )
+            ctype = resp.headers.get("content-type", "")
+            if "json" in ctype:
+                try:
+                    payload = resp.json()
+                except ValueError as exc:
+                    raise TgMcpError(
+                        "TRANSCRIBE_INVALID_RESPONSE", "Invalid JSON from STT endpoint."
+                    ) from exc
+                value = payload.get("text") if isinstance(payload, dict) else None
+                transcript = sanitize_text(value) if isinstance(value, str) else ""
+            elif not ctype or ctype.startswith("text/plain"):
+                transcript = sanitize_text(resp.text)
+            else:
+                raise TgMcpError(
+                    "TRANSCRIBE_INVALID_RESPONSE", "Expected JSON or plain text from STT endpoint."
+                )
+            transcript = transcript.strip()
+            if not transcript:
+                raise TgMcpError(
+                    "EMPTY_TRANSCRIPT", "STT returned no speech. The previous cache entry was preserved."
+                )
 
     if cid is not None and ctx.mirror is not None:
         await asyncio.to_thread(
@@ -1030,6 +1048,8 @@ async def transcribe_media(
     cache_id: int,
     downloadable: Any,
     info: dict[str, Any],
+    *,
+    automatic: bool = False,
 ) -> str:
     """Only voice/audio media or a locally extracted track may cross the STT boundary."""
     kind = info.get("type")
@@ -1054,7 +1074,7 @@ async def transcribe_media(
                 video = await motion.probe(path)
                 path = await motion.extract_audio(path, video)
                 mime = "audio/mpeg"
-        return await _transcribe_local_file(ctx, label, cid, cache_id, path, mime=mime)
+        return await _transcribe_local_file(ctx, label, cid, cache_id, path, mime=mime, automatic=automatic)
 
 
 async def _do_transcribe(
@@ -2435,6 +2455,7 @@ async def tg_media_impl(
         timeout = ctx.config.tool_timeout_sec
         timer = CallTimer(timeout if timeout and timeout > 0 else None)
 
+    require_tool_enabled(ctx.config.security, "media")
     act = (action or "info").strip().lower()
     if act not in {"info", "view", "sheet", "download", "transcribe", "inspect"}:
         raise TgMcpError(
@@ -2787,51 +2808,58 @@ async def tg_media_impl(
                     "Media downloads are disabled by TELEGRAM_EXPOSED_TOOLS.",
                 )
 
-            # Resolve/create download directory ONLY AFTER auth, policy, floodgate, and target checks.
-            target_dir = await asyncio.to_thread(ctx.sandbox.resolve_download_dir, subdir)
+            async with ctx.audit.operation(
+                tool="media",
+                action="download",
+                account=label,
+                chat_id=cid,
+                detail={"target": target_type, "id": cache_id},
+            ):
+                # Resolve/create download directory ONLY AFTER auth, policy, floodgate, and target checks.
+                target_dir = await asyncio.to_thread(ctx.sandbox.resolve_download_dir, subdir)
 
-            is_video_photo = (info.get("type") == "photo" or target_type == "profile_photo") and (
-                _has_video_sizes(downloadable) or bool(info.get("has_video"))
-            )
-            ext = ""
-            if info.get("filename") and "." in str(info["filename"]):
-                ext = _safe_ext(Path(str(info["filename"])).suffix)
-            elif is_video_photo:
-                ext = ".mp4"
-            elif info.get("type") == "photo" or target_type == "profile_photo":
-                ext = ".jpg"
-            elif info.get("type") == "voice":
-                ext = ".ogg"
-            elif info.get("type") in {"video", "video_note"}:
-                ext = ".mp4"
-
-            with tempfile.TemporaryDirectory(prefix="tg_mcp_dl_") as tmpdir:
-                # For video profile photos (or unknown ext), omit suffix so Telethon chooses the real extension.
-                tmp_name = "payload" if (is_video_photo or not ext) else f"payload{ext}"
-                downloaded_path = await _download_to_temp_file(
-                    client,
-                    downloadable,
-                    Path(tmpdir),
-                    tmp_name,
-                    max_bytes=None,
+                is_video_photo = (info.get("type") == "photo" or target_type == "profile_photo") and (
+                    _has_video_sizes(downloadable) or bool(info.get("has_video"))
                 )
-                detected_ext = _safe_ext(downloaded_path.suffix)
-                final_ext = detected_ext or ext
-                base_name = _safe_filename(info.get("filename"), f"{tag}{final_ext}")
-                if final_ext and not base_name.lower().endswith(final_ext):
-                    if not info.get("filename") or is_video_photo:
-                        stem = Path(base_name).stem or tag
-                        base_name = _safe_filename(f"{stem}{final_ext}", f"{tag}{final_ext}")
-                chat_prefix = _format_chat_file_prefix(cid)
-                final_name = _safe_filename(f"{chat_prefix}_{tag}_{base_name}", f"{tag}{final_ext}")
+                ext = ""
+                if info.get("filename") and "." in str(info["filename"]):
+                    ext = _safe_ext(Path(str(info["filename"])).suffix)
+                elif is_video_photo:
+                    ext = ".mp4"
+                elif info.get("type") == "photo" or target_type == "profile_photo":
+                    ext = ".jpg"
+                elif info.get("type") == "voice":
+                    ext = ".ogg"
+                elif info.get("type") in {"video", "video_note"}:
+                    ext = ".mp4"
 
-                saved_path, saved_size = await asyncio.to_thread(
-                    _commit_download_safely,
-                    downloaded_path,
-                    target_dir,
-                    final_name,
-                    ctx.sandbox.roots,
-                )
+                with tempfile.TemporaryDirectory(prefix="tg_mcp_dl_") as tmpdir:
+                    # For video profile photos (or unknown ext), omit suffix so Telethon chooses the real extension.
+                    tmp_name = "payload" if (is_video_photo or not ext) else f"payload{ext}"
+                    downloaded_path = await _download_to_temp_file(
+                        client,
+                        downloadable,
+                        Path(tmpdir),
+                        tmp_name,
+                        max_bytes=None,
+                    )
+                    detected_ext = _safe_ext(downloaded_path.suffix)
+                    final_ext = detected_ext or ext
+                    base_name = _safe_filename(info.get("filename"), f"{tag}{final_ext}")
+                    if final_ext and not base_name.lower().endswith(final_ext):
+                        if not info.get("filename") or is_video_photo:
+                            stem = Path(base_name).stem or tag
+                            base_name = _safe_filename(f"{stem}{final_ext}", f"{tag}{final_ext}")
+                    chat_prefix = _format_chat_file_prefix(cid)
+                    final_name = _safe_filename(f"{chat_prefix}_{tag}_{base_name}", f"{tag}{final_ext}")
+
+                    saved_path, saved_size = await asyncio.to_thread(
+                        _commit_download_safely,
+                        downloaded_path,
+                        target_dir,
+                        final_name,
+                        ctx.sandbox.roots,
+                    )
 
             return ok_response(
                 {

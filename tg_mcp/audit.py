@@ -8,6 +8,8 @@ import logging
 import os
 import stat
 import threading
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -55,7 +57,7 @@ class AuditLogger:
             with os.fdopen(os.open(self._path, flags, 0o600), "a", encoding="utf-8") as fh:
                 info = os.fstat(fh.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise OSError("Audit destination must be a regular, unlinked-to file.")
+                    raise OSError("Audit destination must be a regular file with one link.")
                 if stat.S_IMODE(info.st_mode) != 0o600:
                     os.fchmod(fh.fileno(), 0o600)
                 fh.write(line)
@@ -82,3 +84,32 @@ class AuditLogger:
                     "AUDIT_UNAVAILABLE", "Could not log the operation before execution."
                 ) from exc
             logger.error("Could not append audit outcome for %s/%s (%s)", tool, action, type(exc).__name__)
+
+    @asynccontextmanager
+    async def operation(
+        self,
+        *,
+        tool: str,
+        action: str,
+        account: str,
+        chat_id: int | None,
+        detail: dict[str, Any],
+    ) -> AsyncGenerator[None]:
+        """Log an attempt before file or network I/O. Only include structured error codes."""
+
+        async def emit(phase: str, ok: bool | None, error: str | None = None) -> None:
+            fields = {**detail, "phase": phase}
+            if error:
+                fields["error"] = error
+            await self.record(
+                tool=tool, action=action, account=account, chat_id=chat_id, ok=ok, detail=fields
+            )
+
+        await emit("attempt", None)
+        try:
+            yield
+        except (Exception, asyncio.CancelledError) as exc:
+            await emit("failed", False, exc.code if isinstance(exc, TgMcpError) else type(exc).__name__)
+            raise
+        else:
+            await emit("completed", True)

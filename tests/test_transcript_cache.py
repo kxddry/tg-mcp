@@ -103,3 +103,26 @@ async def test_transcribe_checks_the_actual_temp_path_before_sending(env, tmp_pa
     res = await call_json(srv, "media", {"action": "transcribe", "chat": 101, "msg_id": 1})
     assert res["error"]["code"] == "DOWNLOAD_FAILED"
     assert not sent and outside.read_bytes() == b"private"
+
+
+async def test_media_preflight_requires_audit_and_transport_errors_are_redacted(env, monkeypatch):
+    srv, ctx, c = env
+    requests = []
+
+    async def failing(*args, **kwargs):
+        requests.append(1)
+        raise httpx.ConnectError("sensitive provider URL or token")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", failing)
+    result = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": "transcribe"})
+    assert result["error"]["code"] == "TRANSCRIBE_HTTP_ERROR" and len(requests) == 1
+    assert "sensitive" not in str(result) and "sensitive" not in ctx.audit.path.read_text()
+
+    def no_audit(**kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(ctx.audit, "log", no_audit)
+    for act in ("transcribe", "download"):
+        result = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": act})
+        assert result["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert len(requests) == 1 and not (ctx.sandbox.roots[0] / "downloads").exists()

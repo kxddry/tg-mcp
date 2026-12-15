@@ -1303,23 +1303,16 @@ async def run_doctor(
         if cfg.webhooks is not None:
             checks.append(_check_sqlite_db("watch_db", cfg.webhooks.db_path))
 
-    ffmpeg_path = which_fn("ffmpeg")
-    if ffmpeg_path:
+    for binary in ("ffmpeg", "ffprobe"):
+        path = which_fn(binary)
         checks.append(
             DoctorCheck(
-                name="ffmpeg",
-                status="PASS",
-                summary=f"Found at {ffmpeg_path}",
-                details={"path": ffmpeg_path, "available": True},
-            )
-        )
-    else:
-        checks.append(
-            DoctorCheck(
-                name="ffmpeg",
-                status="WARN",
-                summary="Not found in PATH (optional; used for audio/voice conversion)",
-                details={"path": None, "available": False},
+                name=binary,
+                status="PASS" if path else "WARN",
+                summary=f"Found at {path}"
+                if path
+                else "Missing from PATH. Video grids and audio extraction need both ffmpeg and ffprobe.",
+                details={"path": path, "available": bool(path)},
             )
         )
 
