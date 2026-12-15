@@ -15,7 +15,7 @@ from telethon.tl import functions, types
 
 from tg_mcp.forum import load_forum
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
-from tg_mcp.security import sanitize_name
+from tg_mcp.security import require_tool_enabled, sanitize_name
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -769,6 +769,7 @@ async def tg_chats_impl(
     cursor: str | None = None,
     sync_to_db: bool = True,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "chats")
     includes = _norm_include(include, valid=_VALID_CHATS_INCLUDES)
     limit = max(1, min(int(limit), 200))
 

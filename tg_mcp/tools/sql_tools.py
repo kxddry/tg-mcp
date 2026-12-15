@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 
 
@@ -17,6 +18,7 @@ async def tg_sql_impl(
     params: list[Any] | dict[str, Any] | None = None,
     max_rows: int = 200,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "sql")
     if not sql or not sql.strip():
         raise TgMcpError("INVALID_ARGUMENT", "SQL query must not be empty.")
     if ctx.policy.enabled:

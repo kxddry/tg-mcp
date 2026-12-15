@@ -12,6 +12,7 @@ from mcp.server.mcpserver import Image
 from mcp.types import TextContent
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.chat_tools import tg_chats_impl
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.health_tools import tg_health_impl
@@ -763,6 +764,7 @@ async def tg_batch_impl(
     max_bytes: int = 96_000,
     timer: CallTimer | None = None,
 ) -> str | list[TextContent | Image]:
+    require_tool_enabled(ctx.config.security, "batch")
     if timer is None:
         cfg_t = ctx.config.tool_timeout_sec
         timer = CallTimer(cfg_t if cfg_t and cfg_t > 0 else None)

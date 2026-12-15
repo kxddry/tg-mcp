@@ -15,7 +15,7 @@ from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
-from tg_mcp.security import sanitize_name
+from tg_mcp.security import require_tool_enabled, sanitize_name
 from tg_mcp.tools.chat_tools import (
     _FORUM_TOPIC_CACHE_MAX_AGE_SEC,
     _fetch_peer_dialogs,
@@ -1116,6 +1116,7 @@ async def tg_messages_impl(
     limit: int = 30,
     sync_to_db: bool = True,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "messages")
     kind_norm = (kind or "normal").strip().lower()
     if kind_norm not in _MESSAGE_KIND_FILTERS:
         raise TgMcpError(

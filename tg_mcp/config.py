@@ -87,6 +87,12 @@ class SecurityConfig:
     download_subdir: str
     audit_log_path: Path
 
+    @property
+    def registered_tools(self) -> frozenset[str]:
+        if any(rule.strip() for rule in self.allowed_chat_rules):
+            return self.exposed_tools - {"sql"}
+        return self.exposed_tools
+
 
 @dataclass(frozen=True, slots=True)
 class HttpConfig:

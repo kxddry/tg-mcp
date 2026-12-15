@@ -10,6 +10,7 @@ from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.chat_tools import (
     _is_all_accounts,
     _msg_in_topics,
@@ -54,6 +55,7 @@ async def tg_search_impl(
     from_date: str | None = None,
     to_date: str | None = None,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "search")
     if not query or not query.strip():
         raise TgMcpError("INVALID_ARGUMENT", "Search query must not be empty.")
     scope_norm = (scope or "my_chats").strip().lower()
@@ -336,6 +338,7 @@ async def tg_people_impl(
     cursor: str | None = None,
     limit: int = 50,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "people")
     act = (action or "resolve").strip().lower()
     limit = max(1, min(int(limit), 1000 if act == "contacts" else 200))
 

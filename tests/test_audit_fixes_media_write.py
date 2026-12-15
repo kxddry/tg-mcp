@@ -110,7 +110,8 @@ async def test_pil_max_image_pixels_and_decompression_bomb_blocked(tmp_path: Pat
     ]
     client.media_bytes[1] = bomb_bytes
 
-    res = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": "view"})
+    with pytest.warns(PILImage.DecompressionBombWarning):
+        res = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": "view"})
     assert res["ok"] is False
     assert res["error"]["code"] == "IMAGE_DECODE_ERROR"
     ctx.mirror.close()

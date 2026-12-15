@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tg_mcp.models import CallTimer, ok_response
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -26,6 +27,7 @@ async def tg_wait_impl(
     limit: int = 50,
     include_text: bool = True,
 ) -> str:
+    require_tool_enabled(ctx.config.security, "wait")
     max_timeout = min(90.0, max(1.0, ctx.config.tool_timeout_sec - 5.0))
     clamped_timeout = max(0.1, min(float(timeout), max_timeout))
     clamped_settle = max(0.0, min(float(settle_sec), clamped_timeout))

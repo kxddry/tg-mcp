@@ -2464,6 +2464,18 @@ class TestMcpV2ProtocolResourcesAndSubscriptions:
                 table_names = {t["name"] for t in schema_payload["tables"]}
                 assert {"accounts", "chats", "messages", "messages_fts", "drafts"}.issubset(table_names)
                 assert "fts_hint" in schema_payload and "MATCH" in schema_payload["fts_hint"]
+                assert {"filename", "reply_quote", "poll_json", "todo_json", "reactions_json"}.issubset(
+                    schema_payload["fts_columns"]
+                )
+                assert {"in_dialogs", "history_complete", "synced_messages_count"}.issubset(
+                    schema_payload["coverage"]
+                )
+                ddl = {t["name"]: t["sql"] for t in schema_payload["tables"]}
+                assert all(
+                    field in ddl["messages"] and field in ddl["messages_fts"]
+                    for field in schema_payload["fts_columns"]
+                )
+                assert "backfill_before_id" in ddl["chats"] and "action_json" in ddl["messages"]
 
                 # 6. resources/read telegram://inbox (unread_count > 0 OR unread_mark = 1, non-archived)
                 # Mark work_group with unread_mark=1 so both branches of the filter are exercised.

@@ -1964,3 +1964,39 @@ async def test_send_reactions_argument_validation(tmp_path: Path) -> None:
     assert client.sent_reactions == []
     assert client.sent_messages == []
     ctx.mirror.close()
+
+
+@pytest.mark.parametrize("spec,rules", [("read-only", ("10:7",)), ("chats", ()), ("health", ())])
+async def test_registered_tools_match_health_resources_and_instructions(tmp_path, spec, rules):
+    from tg_mcp.tools.registry import register_resources
+
+    srv, ctx, c = make_env(tmp_path, exposed_spec=spec, allowed_chats=rules, tool_prefix="tg_")
+    try:
+        assert register_resources(srv, ctx) == ["telegram://health"]
+        tools = {t.name for t in await srv.list_tools()}
+        health = await call_json(srv, "tg_health", {})
+        assert set(health["data"]["security"]["exposed_tools"]) == tools
+        assert "tg_sql" not in tools
+        assert "telegram://schema" not in srv.instructions
+        assert "`tg_send`" not in srv.instructions and "`tg_triage`" not in srv.instructions
+    finally:
+        ctx.mirror.close()
+
+
+async def test_maximum_prefix_stays_in_budget_and_actions_are_discoverable(tmp_path):
+    from tg_mcp.tools.message_actions import _FIELDS as actions
+    from tg_mcp.tools.triage import _FIELDS as triage
+
+    prefix = "t" * 32
+    srv, ctx, c = make_env(tmp_path, tool_prefix=prefix)
+    try:
+        tools = [t.model_dump(by_alias=True, exclude_none=True) for t in await srv.list_tools()]
+        assert len(json.dumps(tools, ensure_ascii=False, separators=(",", ":")).encode()) <= 18 * 1024
+        for name, fields in (("message_action", actions), ("triage", triage)):
+            tool = next(t for t in tools if t["name"] == prefix + name)
+            schema = tool["inputSchema"]["properties"]
+            assert set(schema["action"]["enum"]) == fields.keys()
+            assert set().union(*fields.values()) <= schema.keys()
+            assert tool["annotations"]["destructiveHint"] is True
+    finally:
+        ctx.mirror.close()

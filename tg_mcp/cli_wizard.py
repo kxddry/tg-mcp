@@ -1272,7 +1272,7 @@ async def run_doctor(
         )
     else:
         account_labels = [a.label for a in cfg.accounts]
-        exposed = sorted(cfg.tool_name(t) for t in cfg.security.exposed_tools)
+        exposed = sorted(cfg.tool_name(t) for t in cfg.security.registered_tools)
         allowlist_chats = len(cfg.security.allowed_chat_rules)
         allowlist_roots = len(cfg.security.allowed_roots)
         checks.append(
