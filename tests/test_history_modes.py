@@ -351,3 +351,73 @@ async def test_forum_preview_requires_exact_peer_and_topic(env):
     client.topics_by_chat[cid][0].peer = t.PeerChannel(89)
     page = await call_json(srv, "chats", {"chat": cid, "include": ["topics"]})
     assert page["meta"]["truncated"] and page["data"]["topics"] == []
+
+
+async def test_saved_source_paging_skips_pins_and_preserves_hidden_positions(env):
+    srv, ctx, c = env
+    c.entities["me"] = t.User(10, first_name="Owner", is_self=True)
+    ids = [21, 22, 23, 24, 25, 26, 27]
+    allowed = {10, 21, 22, 23, 25, 27}
+    ctx.policy = ChatAccessPolicy(list(map(str, allowed)))
+    dialogs = [t.SavedDialog(t.PeerUser(uid), 100 + uid, pinned=uid in {21, 22}) for uid in ids]
+    requests = []
+
+    async def hook(req, default):
+        if not isinstance(req, fn.messages.GetSavedDialogsRequest):
+            return await default(req)
+        assert bytes(req)
+        requests.append(req)
+        rows = [d for d in dialogs if not (req.exclude_pinned and d.pinned)]
+        if req.offset_id:
+            assert req.offset_date == NOW
+            assert req.offset_peer.user_id + 100 == req.offset_id
+            rows = [d for d in rows if d.top_message > req.offset_id]
+        rows = rows[:3]
+        peers = [
+            t.User(d.peer.user_id, first_name=f"user{d.peer.user_id}", access_hash=3124789) for d in rows
+        ]
+        messages = [t.Message(d.top_message, t.PeerUser(10), NOW, saved_peer_id=d.peer) for d in rows]
+        return t.messages.SavedDialogsSlice(len(ids), rows, messages, [], peers)
+
+    _install_hooked_client(ctx, hook)
+    args = {"chat": "me", "include": ["saved_dialogs"], "limit": 1}
+    found = []
+    for _ in range(7):
+        result = await call_json(srv, "chats", args)
+        assert result["ok"], result
+        assert "3124789" not in str(result) and "user24" not in str(result)
+        found.extend(item["peer_id"] for item in result["data"]["saved_dialogs"])
+        if not result["meta"]["truncated"]:
+            break
+        args["cursor"] = result["meta"]["next_cursor"]
+    assert found == [21, 22, 23, 25, 27] and not result["meta"]["truncated"]
+    assert [r.exclude_pinned for r in requests[:3]] == [False, False, True]
+    assert requests[3].offset_peer.user_id == 24
+    assert (await call_json(srv, "chats", {"cursor": args["cursor"]}))["error"]["code"] == "INVALID_CURSOR"
+
+
+async def test_saved_dialogs_continue_after_100_sources(env):
+    srv, ctx, c = env
+    c.entities["me"] = t.User(10, is_self=True)
+
+    async def hook(req, default):
+        if not isinstance(req, fn.messages.GetSavedDialogsRequest):
+            return await default(req)
+        assert bytes(req)
+        assert req.offset_id in (0, 199)
+        ids = range(200, 201) if req.offset_id else range(100, 200)
+        return t.messages.SavedDialogsSlice(
+            101,
+            [t.SavedDialog(t.PeerUser(i), i) for i in ids],
+            [],
+            [],
+            [t.User(i, access_hash=10) for i in ids],
+        )
+
+    _install_hooked_client(ctx, hook)
+    args = {"chat": "me", "include": ["saved_dialogs"], "limit": 100}
+    first = await call_json(srv, "chats", args)
+    assert len(first["data"]["saved_dialogs"]) == 100
+    last = await call_json(srv, "chats", dict(args, cursor=first["meta"]["next_cursor"]))
+    assert [d["peer_id"] for d in last["data"]["saved_dialogs"]] == [200]
+    assert not last["meta"]["truncated"]

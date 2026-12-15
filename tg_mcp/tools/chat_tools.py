@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from telethon import errors as tl_errors
+from telethon import utils as tl_utils
 from telethon.tl import functions, types
 
 from tg_mcp.forum import load_forum
@@ -745,6 +746,89 @@ async def _list_dialogs_for_account(
     return results, folders_out, scanned, truncated or bool(unverified), next_cursor, rl, unverified
 
 
+@dataclass(frozen=True, slots=True)
+class _SavedPosition:
+    date: datetime | None = None
+    mid: int = 0
+    peer: Any = None
+    pins: frozenset[int] = frozenset()
+    seen: int = 0
+    total: int = 0
+
+
+async def _saved_dialogs(
+    ctx: AppContext,
+    client: Any,
+    label: str,
+    owner: int | None,
+    limit: int,
+    cursor: str | None,
+) -> tuple[list[dict[str, Any]], int, str | None]:
+    """Page Saved Messages sources. Their top messages live in the owner's chat."""
+    scope = ("saved_dialogs", label, owner)
+    pos = ctx.cursors.load(scope, cursor) if cursor else _SavedPosition()
+    await ctx.floodgate.acquire(label, "peer_dialogs")
+    saved = await client(
+        functions.messages.GetSavedDialogsRequest(
+            offset_date=pos.date,
+            offset_id=pos.mid,
+            offset_peer=pos.peer or types.InputPeerEmpty(),
+            exclude_pinned=bool(pos.seen and not pos.pins),
+            limit=100,
+            hash=0,
+        )
+    )
+    peers = response_entities(saved)
+    total = max(pos.total, getattr(saved, "count", len(saved.dialogs)))
+    seen = pos.seen
+    pins = set(pos.pins)
+    items = []
+    last = None
+    for dialog in saved.dialogs:
+        pid = entity_id(dialog.peer)
+        if pid is None or pid in pins:
+            continue
+        source = peers.get(pid)
+        username = entity_username(source)
+        allowed = ctx.policy.is_chat_allowed(pid, username) and not ctx.policy.allowed_topics_for(
+            pid, username
+        )
+        if allowed and len(items) >= limit:
+            break
+        seen += 1
+        last = (pid, dialog)
+        if dialog.pinned:
+            pins.add(pid)
+        if allowed:
+            items.append(
+                {
+                    "peer_id": pid,
+                    "title": entity_title(source),
+                    "top_message": dialog.top_message,
+                    "pinned": bool(dialog.pinned),
+                }
+            )
+    scanned = len(saved.dialogs)
+    if last is None or seen >= total:
+        return items, scanned, None
+
+    pid, dialog = last
+    if dialog.pinned:
+        # A pinned source can be older than every regular source. Replay only
+        # an unfinished pinned prefix, then start with exclude_pinned at zero.
+        all_pins_seen = all(not d.pinned or entity_id(d.peer) in pins for d in saved.dialogs)
+        nxt = _SavedPosition(pins=frozenset() if all_pins_seen else frozenset(pins), seen=seen, total=total)
+    else:
+        mid = dialog.top_message
+        date = next((m.date for m in saved.messages if m.id == mid and message_peer_id(m) == owner), None)
+        try:
+            peer = tl_utils.get_input_peer(peers.get(pid), check_hash=False)
+        except TypeError as exc:
+            raise TgMcpError("DIALOG_STATE_UNAVAILABLE", "Cannot page past this saved source.") from exc
+        nxt = _SavedPosition(date, mid, peer, seen=seen, total=total)
+    return items, scanned, ctx.cursors.save(scope, nxt)
+
+
 async def tg_chats_impl(
     ctx: AppContext,
     *,
@@ -916,6 +1000,8 @@ async def tg_chats_impl(
         )
 
     # Single chat inspection
+    if cursor is not None and "saved_dialogs" not in includes:
+        raise TgMcpError("INVALID_CURSOR", "A single chat cursor requires saved_dialogs.")
     try:
         entity = await resolve_chat_peer(ctx, client, label, chat)
     except Exception as exc:
@@ -1008,6 +1094,7 @@ async def tg_chats_impl(
     any_truncated = False
     has_list_section = False
     truncated_sections: list[str] = []
+    section_cursor = None
 
     try:
         if includes.intersection({"saved_dialogs", "saved_tags"}):
@@ -1027,39 +1114,11 @@ async def tg_chats_impl(
             ]
         if "saved_dialogs" in includes:
             has_list_section = True
-            await ctx.floodgate.acquire(label, "peer_dialogs")
-            saved = await client(
-                functions.messages.GetSavedDialogsRequest(
-                    offset_date=None,
-                    offset_id=0,
-                    offset_peer=types.InputPeerEmpty(),
-                    limit=min(section_limit + 1, 100),
-                    hash=0,
-                )
+            data["saved_dialogs"], scanned, section_cursor = await _saved_dialogs(
+                ctx, client, label, cid, section_limit, cursor
             )
-            peers = response_entities(saved)
-            section_scanned += len(saved.dialogs)
-            saved_dialogs = []
-            for dialog in saved.dialogs:
-                pid = entity_id(dialog.peer)
-                if pid is None:
-                    continue
-                source = peers.get(pid)
-                username = entity_username(source)
-                if not ctx.policy.is_chat_allowed(pid, username) or ctx.policy.allowed_topics_for(
-                    pid, username
-                ):
-                    continue
-                saved_dialogs.append(
-                    {
-                        "peer_id": pid,
-                        "title": entity_title(source),
-                        "top_message": dialog.top_message,
-                        "pinned": bool(dialog.pinned),
-                    }
-                )
-            data["saved_dialogs"] = saved_dialogs[:section_limit]
-            if len(saved_dialogs) > section_limit or getattr(saved, "count", 0) > len(saved.dialogs):
+            section_scanned += scanned
+            if section_cursor:
                 any_truncated = True
                 truncated_sections.append("saved_dialogs")
 
@@ -1234,6 +1293,7 @@ async def tg_chats_impl(
         account=label,
         scanned=section_scanned if has_list_section else None,
         truncated=any_truncated if has_list_section else None,
+        next_cursor=section_cursor,
         extra_meta={"truncated_sections": truncated_sections} if truncated_sections else None,
         rate_limit=rl,
     )

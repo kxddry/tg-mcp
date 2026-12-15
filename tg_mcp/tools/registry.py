@@ -201,7 +201,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             description=(
                 "List dialogs or inspect chat. archived=false for main, true for archive, null for both. Include "
                 "folders or migrated groups on lists. For Saved Messages use chat='me' with saved_tags or "
-                "saved_dialogs."
+                "saved_dialogs. Continue lists or saved_dialogs with meta.next_cursor."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=True,
