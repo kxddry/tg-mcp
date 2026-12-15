@@ -60,12 +60,16 @@ def _update_checkout(root: Path, release: Release) -> Path:
     def git(*args: str, error: str = "Could not inspect the tg-mcp checkout.") -> str:
         return _run(root, "git", *args, error=error)
 
-    if git("branch", "--show-current") != "main":
-        raise UpdateError("Switch the tg-mcp checkout to main before updating.")
-    if git("remote", "get-url", "origin").removesuffix(".git") not in _ORIGINS:
-        raise UpdateError("The origin remote must be the official tg-mcp repository.")
-    if git("status", "--porcelain", "--untracked-files=normal"):
-        raise UpdateError("The tg-mcp checkout has local changes. Commit or move them before updating.")
+    def clean_main() -> str:
+        if git("branch", "--show-current") != "main":
+            raise UpdateError("Switch the tg-mcp checkout to main before updating.")
+        if git("remote", "get-url", "origin").removesuffix(".git") not in _ORIGINS:
+            raise UpdateError("The origin remote must be the official tg-mcp repository.")
+        if git("status", "--porcelain", "--untracked-files=normal"):
+            raise UpdateError("The tg-mcp checkout has local changes. Commit or move them before updating.")
+        return git("rev-parse", "HEAD")
+
+    original = clean_main()
     _run(root, "uv", "--version", error="Install uv before updating a checkout.")
     git(
         "fetch",
@@ -78,7 +82,11 @@ def _update_checkout(root: Path, release: Release) -> Path:
     if git("rev-parse", "--verify", "FETCH_HEAD^{commit}") != release.commit:
         raise UpdateError("The fetched tag differs from the checked commit. No update applied.")
     git(
-        "merge-base", "--is-ancestor", "HEAD", release.commit, error="The selected tag is not a fast-forward."
+        "merge-base",
+        "--is-ancestor",
+        original,
+        release.commit,
+        error="The selected tag is not a fast-forward.",
     )
     package = tomllib.loads(git("show", f"{release.commit}:pyproject.toml")).get("project")
     if (
@@ -87,9 +95,12 @@ def _update_checkout(root: Path, release: Release) -> Path:
         or package.get("version") != str(release.version)
     ):
         raise UpdateError("The selected commit does not match the project and version.")
+    if clean_main() != original:
+        raise UpdateError("The checkout changed during the release check. Run the update again.")
     git(
         "merge",
         "--ff-only",
+        "--no-autostash",
         "--no-overwrite-ignore",
         release.commit,
         error="Git refused the fast-forward. Check the checkout and ignored files.",

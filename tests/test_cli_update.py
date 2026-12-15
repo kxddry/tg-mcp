@@ -152,6 +152,33 @@ def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout):
     ]
 
 
+@pytest.mark.parametrize("change", ["switch", "edit", "move"])
+def test_install_rechecks_the_checkout_after_fetch(checkout, change, monkeypatch):
+    local, release, calls = checkout
+    run = cli_update._run
+
+    def change_during_fetch(cwd, *args, **kwargs):
+        response = run(cwd, *args, **kwargs)
+        if args[:2] == ("git", "fetch"):
+            if change == "switch":
+                git(local, "switch", "-c", "feature")
+            elif change == "edit":
+                (local / "work.txt").write_text("new work")
+            else:
+                git(local, "merge", "--ff-only", release.commit)
+        return response
+
+    monkeypatch.setattr(cli_update, "_run", change_during_fetch)
+    with pytest.raises(UpdateError):
+        apply_release(release)
+    assert not any("sync" in command for command in calls)
+    assert (local / ".env").read_text() == "private"
+    if change == "switch":
+        assert git(local, "branch", "--show-current") == "feature"
+    if change == "edit":
+        assert (local / "work.txt").read_text() == "new work"
+
+
 @pytest.mark.parametrize(
     "case", ["branch", "detached", "dirty", "untracked", "remote", "moved", "diverged", "metadata", "ignored"]
 )
