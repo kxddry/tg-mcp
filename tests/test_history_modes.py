@@ -421,3 +421,29 @@ async def test_saved_dialogs_continue_after_100_sources(env):
     last = await call_json(srv, "chats", dict(args, cursor=first["meta"]["next_cursor"]))
     assert [d["peer_id"] for d in last["data"]["saved_dialogs"]] == [200]
     assert not last["meta"]["truncated"]
+
+
+async def test_newer_forum_dialog_overrides_stale_snapshot_and_zero_is_respected(env):
+    srv, ctx, c = env
+    forum = t.Channel(812, "Team", t.ChatPhotoEmpty(), NOW, megagroup=True, forum=True, access_hash=1)
+    cid = utils.get_peer_id(forum)
+    c.entities[cid] = forum
+    c.dialogs = [
+        NS(
+            id=cid,
+            entity=forum,
+            archived=False,
+            unread_count=1,
+            message=NS(id=70, date=NOW, out=False, media=None),
+        )
+    ]
+    c.peer_dialogs[cid] = NS(peer=t.PeerChannel(812), unread_count=0, top_message=70)
+    ctx.mirror.upsert_topics(
+        "main", [{"topic_id": 1, "top_message_id": 60, "unread_count": 0}], chat_id=cid, complete=True
+    )
+
+    c.topics_by_chat[cid] = [NS(id=1, title="General", unread_count=1, top_message=70, date=NOW)]
+    page = await call_json(srv, "chats", {"unread_only": True})
+    assert [(chat["id"], chat["unread_count"]) for chat in page["data"]["chats"]] == [(cid, 1)]
+    single = await call_json(srv, "chats", {"chat": cid})
+    assert single["data"]["unread_count"] == 0

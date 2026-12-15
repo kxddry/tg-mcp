@@ -523,6 +523,8 @@ class MirrorSyncer:
                     title=chat_title,
                     username=chat_username,
                     is_forum=is_forum,
+                    topic_id=topic_id if getattr(msg, "action", None) is None else None,
+                    mentioned=bool(msg_row.get("mentioned")),
                 )
 
             contact = _serialize_contact(sender, last_interaction_at=date_utc)

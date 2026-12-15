@@ -910,6 +910,7 @@ def _read_schema_resource(db_path: Path, policy: ChatAccessPolicy) -> str:
                 "in_dialogs": "1 for current members of the main or archived dialog lists. Exclude left and merely resolved peers.",
                 "synced_messages_count": "Number of retained messages with is_deleted=0, including service messages.",
                 "history_complete": "1 only for verified history with no known gaps or retention loss. Check oldest_synced_date_utc.",
+                "forum_counters": "A full topic snapshot sets sync_state key topics:<account>:<chat_id> to 1. Check its updated_at. Missing markers mean uncertain totals.",
                 "backfill": "backfill_msg_id tracks the newest history page. backfill_before_id marks older work still pending.",
             },
             "metadata": {

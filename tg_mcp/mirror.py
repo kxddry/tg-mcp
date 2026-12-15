@@ -623,6 +623,8 @@ class MirrorStore:
         title: str | None = None,
         username: str | None = None,
         is_forum: bool | None = None,
+        topic_id: int | None = None,
+        mentioned: bool = False,
     ) -> None:
         """Advance a chat's last_msg_* fields on live incoming/outgoing messages without clobbering metadata."""
         clean_account = sanitize_name(account)
@@ -709,6 +711,45 @@ class MirrorStore:
                     self._conn.execute(
                         COVERAGE_SQL + " WHERE account=? AND chat_id=?", (clean_account, int(chat_id))
                     )
+
+                if is_forum:
+                    self._advance_topic(
+                        clean_account, int(chat_id), topic_id, mid, date_utc, bool(out), mentioned
+                    )
+
+    def _advance_topic(
+        self,
+        account: str,
+        cid: int,
+        tid: int | None,
+        mid: int,
+        date: str,
+        out: bool,
+        mentioned: bool,
+    ) -> None:
+        """Advance a known topic in the same transaction, without renewing snapshot freshness."""
+        row = self._conn.execute(
+            "SELECT top_message_id,read_inbox_max_id FROM topics WHERE account=? AND chat_id=? AND topic_id=?",
+            (account, cid, tid),
+        ).fetchone()
+        key = f"topics:{account}:{cid}"
+        if row is None:
+            # Unknown or structural event. Only Telegram knows the new set of topics.
+            self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
+            return
+        if mid > (row["top_message_id"] or 0):
+            unread = not out and mid > (row["read_inbox_max_id"] or 0)
+            self._conn.execute(
+                """
+                UPDATE topics SET top_message_id=?, last_activity_utc=?,
+                    unread_count=COALESCE(unread_count,0)+?,
+                    unread_mentions_count=COALESCE(unread_mentions_count,0)+?
+                WHERE account=? AND chat_id=? AND topic_id=?
+                """,
+                (mid, date, int(unread), int(unread and mentioned), account, cid, tid),
+            )
+        if self.get_sync_state(key):
+            self.reconcile_forum_unread(account, cid)
 
     def upsert_topics(
         self,
@@ -941,6 +982,11 @@ class MirrorStore:
         updated = 0
         affected = set()
         with self._lock, self._conn:
+            if chat_id is not None:
+                # The event can remove an unread or the top message even outside cached history.
+                self._conn.execute(
+                    "DELETE FROM sync_state WHERE key=?", (f"topics:{clean_account}:{chat_id}",)
+                )
             for start in range(0, len(ids), 500):
                 chunk = ids[start : start + 500]
                 placeholders = ",".join("?" for _ in chunk)
@@ -1734,8 +1780,17 @@ class MirrorStore:
         clean_account = sanitize_name(account)
         cid = int(chat_id)
         with self._lock:
-            if require_complete and not self.get_sync_state(f"topics:{clean_account}:{cid}"):
-                return []
+            if require_complete:
+                stamp = self._conn.execute(
+                    "SELECT updated_at FROM sync_state WHERE key=? AND value='1'",
+                    (f"topics:{clean_account}:{cid}",),
+                ).fetchone()
+                if stamp is None:
+                    return []
+                if max_age_sec is not None:
+                    epoch = _parse_utc_epoch(stamp[0])
+                    if epoch is None or epoch < datetime.now(UTC).timestamp() - max_age_sec:
+                        return []
             rows = self._conn.execute(
                 """
                 SELECT
@@ -1811,6 +1866,17 @@ class MirrorStore:
                     (new_read_max_id, new_unread, now, clean_account, cid),
                 )
 
+                # A partially read topic needs a fresh server count, even if the
+                # chat's last message is present in our sparse local history.
+                self._conn.execute(
+                    """
+                    DELETE FROM sync_state WHERE key=? AND EXISTS(
+                        SELECT 1 FROM topics WHERE account=? AND chat_id=? AND unread_count>0
+                        AND COALESCE(read_inbox_max_id,0) < ? AND (top_message_id IS NULL OR top_message_id>?)
+                    )
+                    """,
+                    (f"topics:{clean_account}:{cid}", clean_account, cid, new_read_max_id, new_read_max_id),
+                )
                 self._conn.execute(
                     """
                     UPDATE topics SET read_inbox_max_id = MAX(COALESCE(read_inbox_max_id, 0), ?),
@@ -1829,16 +1895,24 @@ class MirrorStore:
             with self._conn:
                 row = self._conn.execute(
                     """
-                    SELECT read_inbox_max_id
+                    SELECT read_inbox_max_id, top_message_id, unread_count
                     FROM topics
                     WHERE account = ? AND chat_id = ? AND topic_id = ?
                     LIMIT 1
                     """,
                     (clean_account, cid, tid),
                 ).fetchone()
+                key = f"topics:{clean_account}:{cid}"
                 if row is None:
+                    self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
                     return
                 prev_read = row["read_inbox_max_id"]
+                if (
+                    row["unread_count"]
+                    and mid > (prev_read or 0)
+                    and (row["top_message_id"] is None or mid < row["top_message_id"])
+                ):
+                    self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
                 new_read_max_id = max(mid, int(prev_read)) if prev_read is not None else mid
                 self._conn.execute(
                     """
@@ -1852,8 +1926,8 @@ class MirrorStore:
                     """,
                     (new_read_max_id, new_read_max_id, clean_account, cid, tid),
                 )
-            if self.get_sync_state(f"topics:{clean_account}:{cid}"):
-                self.reconcile_forum_unread(clean_account, cid)
+                if self.get_sync_state(key):
+                    self.reconcile_forum_unread(clean_account, cid)
 
     def apply_triage(
         self, account: str, chat_id: int, topic_id: int | None, action: str, value: str | bool | int

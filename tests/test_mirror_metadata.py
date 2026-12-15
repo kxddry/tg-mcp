@@ -222,3 +222,34 @@ def test_sparse_updates_keep_topic_links_and_service_fields(tmp_path):
         assert json.loads(row["links_json"]) == ["https://example.test/"]
         assert json.loads(row["custom_emojis_json"]) == [{"alt": "🙂"}]
         assert json.loads(row["action_json"]) == {"type": "test"}
+
+
+def test_incomplete_forum_counts_are_not_reused_for_live_reads(tmp_path):
+    with MirrorStore(tmp_path / "topics.db") as db:
+        cid = -1000000011111
+        db.upsert_chats("main", [{"chat_id": cid, "is_forum": True, "last_msg_id": 51, "unread_count": 4}])
+
+        def snapshot():
+            db.upsert_topics(
+                "main",
+                [{"topic_id": 7, "top_message_id": 51, "read_inbox_max_id": 40, "unread_count": 4}],
+                chat_id=cid,
+                complete=True,
+            )
+
+        def fresh():
+            return db.get_cached_topics("main", cid, max_age_sec=180, require_complete=True)
+
+        snapshot()
+        assert fresh()
+        db.mark_topic_read("main", cid, 7, 48)
+        assert not fresh()
+        snapshot()
+        db.mark_chat_read("main", cid, 48)
+        assert not fresh()
+        snapshot()
+        db.mark_messages_deleted("main", cid, [51])
+        assert not fresh()
+        snapshot()
+        db.set_sync_state(f"topics:main:{cid}", "1", updated_at=(NOW - timedelta(days=1)).isoformat())
+        assert not fresh()

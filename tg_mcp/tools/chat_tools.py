@@ -328,6 +328,7 @@ async def _reconcile_forum_unread(
     notify_defaults: dict[str, dict[str, Any]] | None,
     scoped_topics: set[int] | None,
     allow_live_fetch: bool,
+    latest_id: int | None = None,
     sync_to_db: bool = True,
 ) -> tuple[int | None, int | None, bool, bool]:
     """Reconcile forum unread counts from fresh cached topics or live GetForumTopicsRequest.
@@ -348,7 +349,7 @@ async def _reconcile_forum_unread(
             )
             or []
         )
-    if cached:
+    if cached and (not latest_id or max(t.get("top_message_id") or 0 for t in cached) >= latest_id):
         relevant = (
             [t for t in cached if int(t["topic_id"]) in scoped_topics]
             if scoped_topics is not None
@@ -584,6 +585,7 @@ async def _list_dialogs_for_account(
                     notify_defaults=notify_defaults,
                     scoped_topics=scoped_topics,
                     allow_live_fetch=not live_topic_budget_exhausted,
+                    latest_id=getattr(last, "id", None) or getattr(inner_dlg, "top_message", None),
                     sync_to_db=sync_to_db,
                 )
                 if exhausted:
@@ -1042,7 +1044,12 @@ async def tg_chats_impl(
 
     forum_unread_override: int | None = None
     forum_mentions_override: int | None = None
-    if is_forum and "topics" not in includes and cid is not None:
+    if (
+        is_forum
+        and "topics" not in includes
+        and cid is not None
+        and getattr(tl_dlg, "unread_count", None) != 0
+    ):
         forum_unread_override, forum_mentions_override, _, _ = await _reconcile_forum_unread(
             ctx,
             label=label,
@@ -1053,6 +1060,7 @@ async def tg_chats_impl(
             notify_defaults=notify_defaults,
             scoped_topics=scoped_topics,
             allow_live_fetch=bool(getattr(tl_dlg, "unread_count", 0)),
+            latest_id=getattr(tl_dlg, "top_message", None),
             sync_to_db=sync_to_db,
         )
 

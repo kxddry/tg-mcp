@@ -2421,3 +2421,62 @@ async def test_live_reaction_events_diff_direction_and_policy(tmp_path: Path) ->
         assert len(bus2.events) == 1
         assert bus2.events[0]["topic_id"] == 10
         await syncer2.stop()
+
+
+async def test_live_forum_counters_follow_topic_watermarks(tmp_path: Path) -> None:
+    client = FakeClient()
+    runtime = FakeRuntime(config=AccountConfig(label="main", api_id=1, api_hash="h"), client=client)
+    db = tmp_path / "forum.sqlite3"
+    cid = -1000000000888
+    forum = types.Channel(888, "Team", types.ChatPhotoEmpty(), datetime.now(UTC), forum=True, megagroup=True)
+    with MirrorStore(db) as store:
+        store.upsert_chats("main", [{"chat_id": cid, "is_forum": True, "last_msg_id": 15, "unread_count": 1}])
+        store.upsert_topics(
+            "main",
+            [
+                {"topic_id": 1, "unread_count": 1, "top_message_id": 15},
+                {"topic_id": 7, "unread_count": 0, "top_message_id": 12, "read_inbox_max_id": 12},
+            ],
+            chat_id=cid,
+            complete=True,
+        )
+        syncer = MirrorSyncer(
+            FakePool([runtime]),
+            store,
+            FakeBus(),
+            FakeFloodGate(),
+            ChatAccessPolicy([]),
+            _make_config(db, sync_enabled=False),
+        )
+        await syncer.start()
+        try:
+
+            async def emit(mid, tid, *, out=False, mentioned=False):
+                msg = _make_msg(cid, mid, "new", topic_id=tid, out=out, mentioned=mentioned)
+                await client.emit(
+                    events.NewMessage,
+                    SimpleNamespace(chat_id=cid, chat=forum, sender=msg.sender, message=msg),
+                )
+
+            await emit(16, 7, mentioned=True)
+            await emit(16, 7, mentioned=True)
+            await emit(17, 7, out=True)
+            topics = store.get_cached_topics("main", cid, require_complete=True)
+            topic = next(t for t in topics if t["topic_id"] == 7)
+            assert (topic["top_message_id"], topic["unread_count"], topic["unread_mentions_count"]) == (
+                17,
+                1,
+                1,
+            )
+            assert execute_readonly_sql(db, "SELECT unread_count,unread_mentions_count FROM chats")[
+                "rows"
+            ] == [[2, 1]]
+            await client.emit(
+                events.Raw,
+                types.UpdateReadChannelDiscussionInbox(channel_id=888, top_msg_id=7, read_max_id=17),
+            )
+            assert store.get_chat_sync_meta("main", cid)["unread_count"] == 1
+            await emit(18, 9)
+            assert not store.get_cached_topics("main", cid, require_complete=True)
+        finally:
+            await syncer.stop()
