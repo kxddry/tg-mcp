@@ -29,6 +29,7 @@ from tests.test_tools import (
     make_png_bytes,
     make_simple_pdf_bytes,
 )
+from tg_mcp import motion
 from tg_mcp.floodgate import FloodGate
 from tg_mcp.models import TgMcpError
 from tg_mcp.tools import media_tools
@@ -721,7 +722,7 @@ async def test_extract_video_frames_kills_and_waits_ffmpeg_on_cancel(
 
     vid = tmp_path / "v.mp4"
     vid.write_bytes(b"fake")
-    task = asyncio.create_task(media_tools._extract_video_frames(vid, tmp_path, "/usr/bin/ffmpeg"))
+    task = asyncio.create_task(motion.run_process("/usr/bin/ffmpeg", "-i", str(vid)))
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -736,7 +737,7 @@ async def test_run_ffmpeg_reaps_real_child_process_on_timeout(tmp_path: Path) ->
     # and verify it is terminated cleanly with no orphan left alive.
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(
-            media_tools._run_ffmpeg(sys.executable, "-c", "import time; time.sleep(30)"),
+            motion.run_process(sys.executable, "-c", "import time; time.sleep(30)"),
             timeout=0.05,
         )
 
@@ -1341,6 +1342,23 @@ async def test_media_download_never_generates_leading_dash_filename(tmp_path: Pa
     ctx.mirror.close()
 
 
+def _fake_track(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    inputs = []
+
+    async def probe(path):
+        return motion.Video(8, 320, 320, 24, 192, True, 8)
+
+    async def track(path, video):
+        inputs.append(path)
+        out = path.with_name("speech.mp3")
+        out.write_bytes(b"mp3-audio")
+        return out
+
+    monkeypatch.setattr(motion, "probe", probe)
+    monkeypatch.setattr(motion, "extract_audio", track)
+    return inputs
+
+
 async def test_media_inspect_video_cached_transcript_without_stt_and_single_download(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1405,21 +1423,24 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
         async def post(self, url: str, **kwargs: Any) -> httpx.Response:
             fp = kwargs["files"]["file"][1]
             stt_file_paths.append(fp.name)
-            assert fp.read() == b"\x00\x00\x00\x18ftypmp42video-note-bytes"
+            assert fp.read() == b"mp3-audio"
             return httpx.Response(200, json={"text": "Single download transcript"})
 
-    async def fake_extract_frames(video_path: Path, out_dir: Path, ffmpeg_bin: str) -> list[tuple[str, Path]]:
+    audio_sources = _fake_track(monkeypatch)
+
+    async def fake_extract_frames(video_path: Path, video: motion.Video) -> list[tuple[int, Path]]:
+        out_dir = video_path.parent
         ffmpeg_video_paths.append(video_path)
         assert video_path.exists()
         f1 = out_dir / "frame_01.jpg"
         f2 = out_dir / "frame_02.jpg"
         f1.write_bytes(make_png_bytes(200, 200, (10, 200, 30)))
         f2.write_bytes(make_png_bytes(200, 200, (30, 200, 10)))
-        return [("frame#1", f1), ("frame#2", f2)]
+        return [(0, f1), (7625, f2)]
 
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTTClient)
-    monkeypatch.setattr("tg_mcp.tools.media_tools._extract_video_frames", fake_extract_frames)
+    monkeypatch.setattr(motion, "extract_frames", fake_extract_frames)
 
     res = await srv.call_tool("media", {"chat": 101, "msg_id": 22, "action": "inspect"})
     assert len(res.content) == 2 and isinstance(res.content[1], ImageContent)
@@ -1428,12 +1449,13 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
     assert meta["data"]["transcript"] == "Single download transcript"
     assert meta["data"]["frames"] == 2
 
-    # Downloaded EXACTLY ONCE and the exact same file path was shared by STT and ffmpeg!
+    # Audio and frames share one download. Only the extracted track is sent to STT.
     dl_calls = [c[1] for c in client.calls if c[0] == "download_media"]
     assert len(dl_calls) == 1
     assert len(stt_file_paths) == 1
     assert len(ffmpeg_video_paths) == 1
-    assert Path(stt_file_paths[0]) == ffmpeg_video_paths[0]
+    assert audio_sources == ffmpeg_video_paths
+    assert Path(stt_file_paths[0]) != ffmpeg_video_paths[0]
     assert ctx.mirror.get_transcript("main", 101, 22)["text"] == "Single download transcript"
     ctx.mirror.close()
 
@@ -1508,6 +1530,7 @@ async def test_media_transcribe_checks_config_before_floodgate_and_enriches_data
     )
     client.stories_by_id[(101, 505)] = story_item
     client.media_bytes[id(story_media)] = b"mp4-story-audio"
+    _fake_track(monkeypatch)
 
     class FakeSTT:
         def __init__(self, *args: Any, **kwargs: Any) -> None:

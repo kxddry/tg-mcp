@@ -37,5 +37,8 @@ jobs:
       - name: Typecheck (ty)
         run: uv run ty check tg_mcp
 
+      - name: Install video tools
+        run: command -v ffprobe && command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+
       - name: Run tests (pytest)
         run: uv run pytest

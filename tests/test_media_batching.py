@@ -19,7 +19,7 @@ from telethon import errors as tl_errors
 from telethon.client.downloads import DownloadMethods
 from telethon.tl import functions, types
 
-from tests.test_audit_fixes_media_write import _make_doc_msg, _MultiAccountPool
+from tests.test_audit_fixes_media_write import _fake_track, _make_doc_msg, _MultiAccountPool
 from tests.test_tools import FakeTelegramClient, _fake_eid, make_env, make_png_bytes
 from tg_mcp.floodgate import FloodGate, RateLimitSpec
 from tg_mcp.models import TgMcpError
@@ -706,6 +706,7 @@ async def test_targets_transcribe_cache_hit_and_floodgate_partial_stop(
     client.messages_by_chat[103] = [v3]
     client.messages_by_chat[104] = [v4]
     client.media_bytes[2] = b"mp4-round-video-note"
+    _fake_track(monkeypatch)
     client.media_bytes[3] = b"ogg-voice-3"
     client.media_bytes[4] = b"ogg-voice-4"
 

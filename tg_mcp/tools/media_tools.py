@@ -26,6 +26,7 @@ from pypdf import PdfReader
 from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
+from tg_mcp import motion
 from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
 from tg_mcp.security import sanitize_name, sanitize_text
@@ -50,6 +51,7 @@ if PILImage is not None:
     PILImage.MAX_IMAGE_PIXELS = 25_000_000
 
 # Strict pre-download and post-download byte caps to prevent OOM.
+_MOTION_TYPES = {"video", "video_note", "animation"}
 MAX_VIEW_BYTES = 20 * 1024 * 1024
 MAX_INSPECT_BYTES = 25 * 1024 * 1024
 MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
@@ -1015,6 +1017,41 @@ async def _transcribe_local_file(
     return transcript
 
 
+async def transcribe_media(
+    ctx: AppContext,
+    client: Any,
+    label: str,
+    cid: int | None,
+    cache_id: int,
+    downloadable: Any,
+    info: dict[str, Any],
+) -> str:
+    """Only voice/audio media or a locally extracted track may cross the STT boundary."""
+    kind = info.get("type")
+    if kind not in {"voice", "audio", *_MOTION_TYPES}:
+        raise TgMcpError("NO_AUDIO", "Transcription requires a voice, audio or video message.")
+    if not ctx.config.transcribe.configured:
+        raise TgMcpError(
+            "TRANSCRIBE_UNCONFIGURED", "Audio transcription requires TELEGRAM_TRANSCRIBE_OPENAI_API_KEY."
+        )
+    _check_media_size(info, MAX_TRANSCRIBE_BYTES)
+    with tempfile.TemporaryDirectory(prefix="tg_mcp_stt_") as tmpdir:
+        path = await _download_to_temp_file(
+            client,
+            downloadable,
+            Path(tmpdir),
+            f"audio{_pick_audio_ext(info)}",
+            max_bytes=MAX_TRANSCRIBE_BYTES,
+        )
+        mime = info.get("mime", "")
+        if kind in _MOTION_TYPES:
+            async with ctx.video_lock:
+                video = await motion.probe(path)
+                path = await motion.extract_audio(path, video)
+                mime = "audio/mpeg"
+        return await _transcribe_local_file(ctx, label, cid, cache_id, path, mime=mime)
+
+
 async def _do_transcribe(
     ctx: AppContext,
     client: Any,
@@ -1049,26 +1086,7 @@ async def _do_transcribe(
                 rate_limit=rl,
             )
 
-    if not ctx.config.transcribe.configured:
-        raise TgMcpError(
-            "TRANSCRIBE_UNCONFIGURED",
-            "Audio transcription requires TELEGRAM_TRANSCRIBE_OPENAI_API_KEY.",
-        )
-
-    _check_media_size(info, MAX_TRANSCRIBE_BYTES)
-
-    ext = _pick_audio_ext(info)
-    mime = (info or {}).get("mime", "")
-
-    with tempfile.TemporaryDirectory(prefix="tg_mcp_stt_") as tmpdir:
-        actual_path = await _download_to_temp_file(
-            client,
-            downloadable,
-            Path(tmpdir),
-            f"audio{ext}",
-            max_bytes=MAX_TRANSCRIBE_BYTES,
-        )
-        transcript = await _transcribe_local_file(ctx, label, cid, cache_id, actual_path, mime=mime)
+    transcript = await transcribe_media(ctx, client, label, cid, cache_id, downloadable, info or {})
 
     return ok_response(
         _build_transcript_payload(
@@ -1114,6 +1132,7 @@ async def _do_view(
             Path(tmpdir),
             "view.img",
             thumb=use_thumb,
+            allow_thumb_fallback=not is_video_thumb,
             max_bytes=MAX_VIEW_BYTES,
         )
         jpeg_bytes, w, h = await asyncio.to_thread(_render_jpeg, tmp_path)
@@ -1136,60 +1155,85 @@ async def _do_view(
     ]
 
 
-async def _run_ffmpeg(ffmpeg_bin: str, *args: str) -> tuple[bytes, bytes]:
-    """Run ffmpeg and kill/reap the subprocess immediately on timeout, cancel, or error."""
-    proc = await asyncio.create_subprocess_exec(
-        ffmpeg_bin,
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+async def _inspect_video(
+    ctx: AppContext,
+    client: Any,
+    label: str,
+    cid: int | None,
+    cache_id: int,
+    target_type: str,
+    tag: str,
+    downloadable: Any,
+    info: dict[str, Any],
+    caption: str,
+    *,
+    timer: CallTimer,
+    rl: RateLimitSnapshot,
+    force: bool,
+) -> str | list[TextContent | Image]:
+    cached = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
+    ready = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+    extra: dict[str, Any] = {"kind": info["type"], "ffmpeg_available": ready, "media": info}
+    if cached:
+        extra.update(transcript=cached[0], model=cached[1], cached=True)
+    if caption:
+        extra["caption"] = caption
+    if ready:
+        try:
+            _check_media_size(info, MAX_INSPECT_BYTES)
+            with tempfile.TemporaryDirectory(prefix="tg_mcp_vid_") as tmpdir:
+                path = await _download_to_temp_file(
+                    client, downloadable, Path(tmpdir), "video.bin", max_bytes=MAX_INSPECT_BYTES
+                )
+                async with ctx.video_lock:
+                    video = await motion.probe(path)
+                    extra.update(duration=video.duration, has_audio=video.has_audio)
+                    frames = await motion.extract_frames(path, video)
+                    jpeg, manifest = await asyncio.to_thread(motion.contact_sheet, frames)
+                    extra.update(manifest)
+                if video.has_audio and not cached and ctx.config.transcribe.configured:
+                    try:
+                        async with ctx.video_lock:
+                            track = await motion.extract_audio(path, video)
+                        transcript = await _transcribe_local_file(
+                            ctx, label, cid, cache_id, track, mime="audio/mpeg"
+                        )
+                        extra.update(transcript=transcript, cached=False, model=ctx.config.transcribe.model)
+                    except (TgMcpError, httpx.HTTPError, TimeoutError) as exc:
+                        if _is_rate_limit_exc(exc):
+                            raise
+                        extra["transcribe_error"] = (
+                            exc.code if isinstance(exc, TgMcpError) else "TRANSCRIBE_FAILED"
+                        )
+                elif not video.has_audio:
+                    extra["transcribe_skipped"] = "no_audio"
+                elif not cached:
+                    extra["transcribe_skipped"] = "unconfigured"
+                return [
+                    TextContent(
+                        type="text",
+                        text=ok_response(
+                            extra, timer=timer, account=label, returned=len(frames), rate_limit=rl
+                        ),
+                    ),
+                    Image(data=jpeg, format="jpeg"),
+                ]
+        except (TgMcpError, OSError, TimeoutError, ValueError) as exc:
+            if _is_rate_limit_exc(exc):
+                raise
+            extra["video_frames_skipped"] = (
+                exc.code.lower() if isinstance(exc, TgMcpError) else "video_decode_failed"
+            )
+    else:
+        extra["video_frames_skipped"] = "ffmpeg_unavailable"
     try:
-        return await proc.communicate()
-    except BaseException:
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            try:
-                await proc.wait()
-            except BaseException:
-                pass
-        raise
-
-
-async def _extract_video_frames(video_path: Path, out_dir: Path, ffmpeg_bin: str) -> list[tuple[str, Path]]:
-    """Extract up to 4 frames from a video file on disk without loading the video into RAM."""
-    out_pat = out_dir / "frame_%02d.jpg"
-    await _run_ffmpeg(
-        ffmpeg_bin,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        str(video_path),
-        "-vf",
-        "fps=1/2,scale=480:-2",
-        "-frames:v",
-        "4",
-        str(out_pat),
-    )
-    frame_files = sorted(out_dir.glob("frame_*.jpg"))
-    if not frame_files:
-        await _run_ffmpeg(
-            ffmpeg_bin,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            str(out_dir / "frame_01.jpg"),
+        return await _do_view(
+            client, label, target_type, tag, downloadable, info, caption, timer=timer, rl=rl, extra=extra
         )
-        frame_files = sorted(out_dir.glob("frame_*.jpg"))
-    return [(f"frame#{i}", p) for i, p in enumerate(frame_files, start=1)]
+    except Exception as exc:
+        if _is_rate_limit_exc(exc):
+            raise
+        return ok_response(extra, timer=timer, account=label, rate_limit=rl)
 
 
 async def _download_sheet_tile(
@@ -2182,20 +2226,7 @@ async def _handle_targets_batch(
                 info = extract_media_info(meta_src)
                 if info is None:
                     raise TgMcpError("NO_MEDIA", f"Target {tag} has no media.")
-                _check_media_size(info, MAX_TRANSCRIBE_BYTES)
-                ext = _pick_audio_ext(info)
-                mime = (info or {}).get("mime", "")
-                with tempfile.TemporaryDirectory(prefix="tg_mcp_stt_") as tmpdir:
-                    actual_path = await _download_to_temp_file(
-                        t_client,
-                        downloadable,
-                        Path(tmpdir),
-                        f"audio{ext}",
-                        max_bytes=MAX_TRANSCRIBE_BYTES,
-                    )
-                    transcript = await _transcribe_local_file(
-                        ctx, t_label, cid, cache_id, actual_path, mime=mime
-                    )
+                transcript = await transcribe_media(ctx, t_client, t_label, cid, cache_id, downloadable, info)
                 entry = _build_transcript_payload(
                     transcript=transcript,
                     cached=False,
@@ -2830,6 +2861,23 @@ async def tg_media_impl(
         fname = sanitize_name(info.get("filename"))
         ext = Path(fname).suffix.lower() if fname else ""
 
+        if kind in _MOTION_TYPES:
+            return await _inspect_video(
+                ctx,
+                client,
+                label,
+                cid,
+                cache_id,
+                target_type,
+                tag,
+                downloadable,
+                info,
+                caption,
+                timer=timer,
+                rl=rl,
+                force=force,
+            )
+
         # PDF extraction (streamed directly from disk via pypdf, never loaded into bytes)
         if mime == "application/pdf" or ext == ".pdf":
             _check_media_size(info, MAX_INSPECT_BYTES)
@@ -2922,99 +2970,6 @@ async def tg_media_impl(
                 account=label,
                 rate_limit=rl,
             )
-
-        # Video / video_note / animation -> single disk download shared by STT & ffmpeg frames, else thumbnail
-        if kind in {"video", "video_note", "animation"}:
-            ffmpeg_bin = shutil.which("ffmpeg")
-            transcript_text: str | None = None
-            if kind in {"video", "video_note"}:
-                cached_vid_stt = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
-                if cached_vid_stt is not None:
-                    transcript_text = cached_vid_stt[0]
-
-            extra: dict[str, Any] = {"kind": kind, "ffmpeg_available": bool(ffmpeg_bin)}
-            if transcript_text is not None:
-                extra["transcript"] = transcript_text
-
-            need_frames = bool(ffmpeg_bin)
-            need_live_stt = (
-                kind == "video_note" and transcript_text is None and ctx.config.transcribe.configured
-            )
-
-            if need_frames or need_live_stt:
-                try:
-                    _check_media_size(info, MAX_INSPECT_BYTES)
-                    with tempfile.TemporaryDirectory(prefix="tg_mcp_vid_") as tmpdir:
-                        tmp_path = Path(tmpdir)
-                        vid_path = await _download_to_temp_file(
-                            client,
-                            downloadable,
-                            tmp_path,
-                            "video.mp4",
-                            max_bytes=MAX_INSPECT_BYTES,
-                        )
-
-                        if need_live_stt:
-                            try:
-                                transcript_text = await _transcribe_local_file(
-                                    ctx, label, cid, cache_id, vid_path, mime=mime
-                                )
-                                extra["transcript"] = transcript_text
-                            except Exception as exc:
-                                if _is_rate_limit_exc(exc):
-                                    raise
-
-                        if need_frames and ffmpeg_bin:
-                            frames = await _extract_video_frames(vid_path, tmp_path, ffmpeg_bin)
-                            if len(frames) > 1:
-                                jpeg_bytes, w, h = await asyncio.to_thread(_build_contact_sheet, frames)
-                                extra.update({"frames": len(frames), "width": w, "height": h, "media": info})
-                                return [
-                                    TextContent(
-                                        type="text",
-                                        text=ok_response(
-                                            extra,
-                                            timer=timer,
-                                            account=label,
-                                            returned=len(frames),
-                                            rate_limit=rl,
-                                        ),
-                                    ),
-                                    Image(data=jpeg_bytes, format="jpeg"),
-                                ]
-                            if len(frames) == 1:
-                                jpeg_bytes, w, h = await asyncio.to_thread(_render_jpeg, frames[0][1])
-                                extra.update({"frames": 1, "width": w, "height": h, "media": info})
-                                return [
-                                    TextContent(
-                                        type="text",
-                                        text=ok_response(extra, timer=timer, account=label, rate_limit=rl),
-                                    ),
-                                    Image(data=jpeg_bytes, format="jpeg"),
-                                ]
-                except Exception as exc:
-                    if _is_rate_limit_exc(exc):
-                        raise
-                    if isinstance(exc, TgMcpError) and exc.code == "MEDIA_TOO_LARGE":
-                        extra["video_frames_skipped"] = "media_too_large"
-
-            try:
-                return await _do_view(
-                    client,
-                    label,
-                    target_type,
-                    tag,
-                    downloadable,
-                    info,
-                    caption,
-                    timer=timer,
-                    rl=rl,
-                    extra=extra,
-                )
-            except Exception as exc:
-                if _is_rate_limit_exc(exc):
-                    raise
-                return ok_response({**extra, "media": info}, timer=timer, account=label, rate_limit=rl)
 
         return ok_response(
             {"kind": kind or "binary", "media": info}, timer=timer, account=label, rate_limit=rl

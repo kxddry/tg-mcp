@@ -305,6 +305,8 @@ def _document_kind(doc: Any) -> str:
     if has_audio:
         return "voice" if is_voice else "audio"
     mime = (getattr(doc, "mime_type", None) or "").lower()
+    if mime == "image/gif":
+        return "animation"
     if mime.startswith("video/"):
         return "video"
     if mime.startswith("audio/"):

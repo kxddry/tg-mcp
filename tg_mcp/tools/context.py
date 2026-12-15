@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,3 +28,4 @@ class AppContext:
     webhooks: Any = None
     started_at: float = field(default_factory=time.time)
     cursors: Cursors = field(default_factory=Cursors)
+    video_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
