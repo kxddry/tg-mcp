@@ -289,7 +289,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             description=(
                 "Search messages in your chats, public chats, or global public channel posts.\n"
                 "scope: my_chats, public_chats, or public_posts (Premium quota-checked; check_only=True checks slots without spending one; paid Stars are not spent).\n"
-                "Pass cursor from meta.next_cursor to paginate public_posts."
+                "my_chats supports filters and account='all'. Pass meta.next_cursor for my_chats or public_posts."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=True,
@@ -306,6 +306,13 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             limit: int = 20,
             cursor: str | None = None,
             check_only: bool = False,
+            chat_type: Literal["user", "bot", "group", "supergroup", "channel", "private", "dm", "groups"]
+            | None = None,
+            exclude_channels: bool = False,
+            unmuted_only: bool = False,
+            folder: str | int | None = None,
+            from_date: str | None = None,
+            to_date: str | None = None,
         ) -> str:
             return await _run_tool(
                 ctx,
@@ -317,6 +324,12 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 limit=limit,
                 cursor=cursor,
                 check_only=check_only,
+                chat_type=chat_type,
+                exclude_channels=exclude_channels,
+                unmuted_only=unmuted_only,
+                folder=folder,
+                from_date=from_date,
+                to_date=to_date,
             )
 
         registered.append(search_name)

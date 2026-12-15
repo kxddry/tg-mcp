@@ -423,6 +423,12 @@ class FakeTelegramClient:
         if isinstance(req, functions.messages.SendReactionRequest):
             self.sent_reactions.append(req)
             return SimpleNamespace(updates=[])
+        if isinstance(req, functions.messages.SearchGlobalRequest):
+            hits = [msg async for msg in self.iter_messages(None, search=req.q)]
+            if req.offset_id:
+                hit = next((i for i, msg in enumerate(hits) if msg.id == req.offset_id), len(hits))
+                hits = hits[hit + 1 :]
+            return SimpleNamespace(messages=hits[: req.limit], count=len(hits), users=[], chats=[])
         if isinstance(req, functions.contacts.SearchRequest):
             chats, users = self.public_chat_results
             return SimpleNamespace(chats=chats, users=users)

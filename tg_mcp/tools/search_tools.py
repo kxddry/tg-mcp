@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 from typing import Any
 
@@ -12,12 +11,13 @@ from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
 from tg_mcp.tools.chat_tools import (
-    _get_ready_runtimes,
     _is_all_accounts,
     _msg_in_topics,
     _rethrow_if_rate_limit,
 )
 from tg_mcp.tools.context import AppContext
+from tg_mcp.tools.global_search import SearchFilters, my_chats
+from tg_mcp.tools.message_tools import _parse_date_bound
 from tg_mcp.tools.serializers import (
     acquire_client,
     chat_type_of,
@@ -37,75 +37,6 @@ from tg_mcp.tools.serializers import (
 )
 
 
-def _decode_search_cursor(cursor: str) -> dict[str, int]:
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-        return {
-            "rate": int(payload.get("rate", 0)),
-            "peer_id": int(payload.get("peer_id", 0)),
-            "access_hash": int(payload.get("access_hash", 0)),
-            "msg_id": int(payload.get("msg_id", 0)),
-        }
-    except Exception as exc:
-        raise TgMcpError("INVALID_CURSOR", "Malformed search pagination cursor.") from exc
-
-
-def _encode_search_cursor(*, rate: int, peer_id: int, access_hash: int, msg_id: int) -> str:
-    raw = json.dumps(
-        {"rate": rate, "peer_id": peer_id, "access_hash": access_hash, "msg_id": msg_id},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-async def _search_my_chats_for_account(
-    ctx: AppContext,
-    *,
-    label: str,
-    client: Any,
-    query: str,
-    limit: int,
-) -> tuple[list[dict[str, Any]], int, bool, Any]:
-    rl = await ctx.floodgate.acquire(label, "search")
-    results: list[dict[str, Any]] = []
-    scanned = 0
-    truncated = False
-    scan_cap = limit * 4 if ctx.policy.enabled else limit + 1
-    try:
-        async for m in client.iter_messages(None, search=query, limit=scan_cap):
-            scanned += 1
-            chat_obj = getattr(m, "chat", None)
-            cid = (
-                entity_id(chat_obj)
-                if chat_obj is not None
-                else entity_id(getattr(m, "chat_id", None) or getattr(m, "peer_id", None))
-            )
-            uname = entity_username(chat_obj)
-            is_forum = bool(getattr(chat_obj, "forum", False)) if chat_obj is not None else False
-            if not ctx.policy.is_chat_allowed(chat_id=cid, username=uname):
-                continue
-            scoped = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-            if scoped is not None and not _msg_in_topics(m, scoped, is_forum=is_forum):
-                continue
-            item = serialize_message(m, chat_id=cid, chat_username=uname, is_forum=is_forum)
-            if chat_obj is not None:
-                item["chat_title"] = entity_title(chat_obj)
-                item["chat_type"] = chat_type_of(chat_obj)
-            if uname:
-                item["chat_username"] = uname
-            if len(results) < limit:
-                results.append(item)
-            else:
-                truncated = True
-                break
-        if not truncated and scanned >= scan_cap:
-            truncated = True
-    except Exception as exc:
-        raise unwrap_error(exc, account=label, category="search", floodgate=ctx.floodgate) from exc
-    return results, scanned, truncated, rl
-
-
 async def tg_search_impl(
     ctx: AppContext,
     *,
@@ -116,6 +47,12 @@ async def tg_search_impl(
     limit: int = 20,
     cursor: str | None = None,
     check_only: bool = False,
+    chat_type: str | None = None,
+    exclude_channels: bool = False,
+    unmuted_only: bool = False,
+    folder: str | int | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
 ) -> str:
     if not query or not query.strip():
         raise TgMcpError("INVALID_ARGUMENT", "Search query must not be empty.")
@@ -128,83 +65,24 @@ async def tg_search_impl(
 
     limit = max(1, min(int(limit), 100))
 
-    if _is_all_accounts(account):
-        if scope_norm != "my_chats":
-            raise TgMcpError(
-                "INVALID_ARGUMENT",
-                f"account='all' is only supported for scope='my_chats', not '{scope_norm}'.",
-            )
-        runtimes = await _get_ready_runtimes(ctx)
-        outcomes = await asyncio.gather(
-            *(
-                _search_my_chats_for_account(ctx, label=lbl, client=cl, query=query, limit=limit)
-                for lbl, cl, _ in runtimes
-            ),
-            return_exceptions=True,
-        )
-        all_results: list[dict[str, Any]] = []
-        total_scanned = 0
-        any_truncated = False
-        account_errors: dict[str, str] = {}
-        first_error: Exception | None = None
-        succeeded = 0
-        for (acc_label, _, _), outcome in zip(runtimes, outcomes, strict=True):
-            if isinstance(outcome, BaseException):
-                if not isinstance(outcome, Exception):
-                    raise outcome
-                if first_error is None:
-                    first_error = outcome
-                account_errors[acc_label] = (
-                    outcome.code if isinstance(outcome, TgMcpError) else type(outcome).__name__
-                )
-                continue
-            succeeded += 1
-            part_results, part_scanned, part_trunc, _ = outcome
-            total_scanned += part_scanned
-            if part_trunc:
-                any_truncated = True
-            for hit in part_results:
-                tagged = dict(hit)
-                tagged["account"] = acc_label
-                all_results.append(tagged)
-
-        if succeeded == 0 and first_error is not None:
-            raise first_error
-
-        all_results.sort(
-            key=lambda r: (str(r.get("date") or ""), int(r.get("id") or 0)),
-            reverse=True,
-        )
-        if len(all_results) > limit:
-            any_truncated = True
-            all_results = all_results[:limit]
-
-        extra_meta = {"account_errors": account_errors} if account_errors else None
-        return ok_response(
-            {"scope": "my_chats", "results": all_results},
-            timer=timer,
-            account="all",
-            returned=len(all_results),
-            scanned=total_scanned,
-            truncated=any_truncated,
-            extra_meta=extra_meta,
-        )
-
-    label, client, _ = await acquire_client(ctx, account)
-
     if scope_norm == "my_chats":
-        results, scanned, truncated, rl = await _search_my_chats_for_account(
-            ctx, label=label, client=client, query=query, limit=limit
-        )
-        return ok_response(
-            {"scope": "my_chats", "results": results},
-            timer=timer,
-            account=label,
-            returned=len(results),
-            scanned=scanned,
-            truncated=truncated,
-            rate_limit=rl,
-        )
+        start = _parse_date_bound(from_date) if from_date else None
+        end = _parse_date_bound(to_date, end_of_day=True) if to_date else None
+        if start and end and start > end:
+            raise TgMcpError("INVALID_DATE", "from_date must precede to_date.")
+        filters = SearchFilters(query, chat_type, exclude_channels, unmuted_only, folder, start, end)
+        return await my_chats(ctx, timer, account, filters, limit, cursor)
+    if (
+        _is_all_accounts(account)
+        or chat_type
+        or exclude_channels
+        or unmuted_only
+        or folder is not None
+        or from_date
+        or to_date
+    ):
+        raise TgMcpError("INVALID_ARGUMENT", "Account fan-out and chat filters apply to my_chats only.")
+    label, client, _ = await acquire_client(ctx, account)
 
     if scope_norm == "public_chats":
         rl = await ctx.floodgate.acquire(label, "search")
@@ -302,6 +180,9 @@ async def tg_search_impl(
             rate_limit=rl,
         )
 
+    cursor_scope = ("public_posts", label, query)
+    position = ctx.cursors.load(cursor_scope, cursor) if cursor else (0, 0, types.InputPeerEmpty())
+
     # scope == "public_posts" (Telegram Premium global public post search; never spends Stars)
     rl = await ctx.floodgate.acquire(label, "public_search")
     quota: dict[str, Any] | None = None
@@ -344,16 +225,7 @@ async def tg_search_impl(
             rate_limit=rl,
         )
 
-    offset_rate = 0
-    offset_id = 0
-    offset_peer: Any = types.InputPeerEmpty()
-    if cursor:
-        cur = _decode_search_cursor(cursor)
-        offset_rate = cur["rate"]
-        offset_id = cur["msg_id"]
-        if cur["peer_id"]:
-            offset_peer = types.InputPeerChannel(channel_id=cur["peer_id"], access_hash=cur["access_hash"])
-
+    offset_rate, offset_id, offset_peer = position
     try:
         res = await client(
             functions.channels.SearchPostsRequest(
@@ -432,11 +304,13 @@ async def tg_search_impl(
         last_raw_id = getattr(last_peer, "channel_id", None)
         if last_raw_id is not None:
             last_ch = chats_by_raw_id.get(int(last_raw_id))
-            next_cursor = _encode_search_cursor(
-                rate=int(next_rate),
-                peer_id=int(last_raw_id),
-                access_hash=int(getattr(last_ch, "access_hash", 0) or 0),
-                msg_id=int(last_msg.id),
+            next_cursor = ctx.cursors.save(
+                cursor_scope,
+                (
+                    int(next_rate),
+                    int(last_msg.id),
+                    types.InputPeerChannel(int(last_raw_id), int(getattr(last_ch, "access_hash", 0) or 0)),
+                ),
             )
 
     return ok_response(

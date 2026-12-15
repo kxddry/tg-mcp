@@ -8,6 +8,7 @@ from typing import Any
 
 from tg_mcp.audit import AuditLogger
 from tg_mcp.config import AppConfig
+from tg_mcp.cursors import Cursors
 from tg_mcp.security import ChatAccessPolicy, PathSandbox
 
 
@@ -25,3 +26,4 @@ class AppContext:
     subscriptions: Any = None
     webhooks: Any = None
     started_at: float = field(default_factory=time.time)
+    cursors: Cursors = field(default_factory=Cursors)
