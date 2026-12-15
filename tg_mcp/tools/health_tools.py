@@ -56,6 +56,7 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer) -> str:
         "mirror": mirror_stats,
         "mirror_config": {
             "boot_chats": ctx.config.mirror.boot_chats,
+            "dialog_limit": ctx.config.mirror.dialog_limit,
             "boot_messages_per_chat": ctx.config.mirror.boot_messages_per_chat,
             "retention_days": ctx.config.mirror.retention_days,
             "periodic_refresh_sec": ctx.config.mirror.periodic_refresh_sec,

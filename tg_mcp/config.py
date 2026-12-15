@@ -67,6 +67,7 @@ class MirrorConfig:
     retention_days: int = 90
     boot_chats: int = 40
     boot_messages_per_chat: int = 30
+    dialog_limit: int = 1000
     sync_enabled: bool = True
     periodic_refresh_sec: int = 300
     sql_max_rows: int = 200
@@ -391,6 +392,7 @@ def load_config(
     mirror = MirrorConfig(
         db_path=db_path,
         retention_days=max(1, int(merged.get("TG_MIRROR_RETENTION_DAYS", "90"))),
+        dialog_limit=max(1, min(1000, int(merged.get("TG_MIRROR_DIALOG_LIMIT", "1000")))),
         boot_chats=max(0, int(merged.get("TG_MIRROR_BOOT_CHATS", "40"))),
         boot_messages_per_chat=max(0, int(merged.get("TG_MIRROR_BOOT_MSGS", "30"))),
         sync_enabled=_parse_bool(merged.get("TG_MIRROR_SYNC_ENABLED"), default=True),

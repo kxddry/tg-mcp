@@ -732,7 +732,9 @@ def _read_inbox_resource(db_path: Path, policy: ChatAccessPolicy) -> str:
             "unread_count, unread_mark, unread_mentions_count, last_msg_id, last_msg_at "
             "FROM chats "
             "WHERE in_dialogs=1 AND COALESCE(is_archived, 0) = 0 "
-            "AND (COALESCE(unread_count, 0) > 0 OR COALESCE(unread_mark, 0) = 1) "
+            "AND (unread_mark=1 OR (unread_count>0 AND (is_forum=0 OR EXISTS ("
+            "SELECT 1 FROM sync_state WHERE key='topics:' || chats.account || ':' || chats.chat_id "
+            "AND updated_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes') AND value='1')))) "
             "ORDER BY last_msg_at DESC, chat_id ASC"
         ),
         max_rows=100,

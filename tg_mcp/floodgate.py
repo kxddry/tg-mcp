@@ -27,7 +27,8 @@ DEFAULT_LIMITS: dict[str, RateLimitSpec] = {
     "dialogs": RateLimitSpec(max_calls=10, window_sec=60.0),
     "peer_dialogs": RateLimitSpec(30, 60.0, 10, 30.0),
     "topics": RateLimitSpec(20, 60.0),
-    "sync_dialogs": RateLimitSpec(12, 60.0),
+    "sync_dialogs": RateLimitSpec(24, 60.0),
+    "sync_pins": RateLimitSpec(8, 60.0),
     "sync_topics": RateLimitSpec(20, 60.0),
     "details": RateLimitSpec(30, 60.0, 12, 30.0),
     "history": RateLimitSpec(
@@ -59,6 +60,14 @@ DEFAULT_LIMITS: dict[str, RateLimitSpec] = {
     ),
     "default": RateLimitSpec(max_calls=30, window_sec=60.0),
 }
+
+
+# Separate local budgets still share actual Telegram RPC cooldowns.
+_RPC_GROUPS = (
+    {"dialogs", "sync_dialogs", "peer_dialogs"},
+    {"topics", "sync_topics"},
+    {"search", "sync_pins"},
+)
 
 
 class FloodGate:
@@ -279,9 +288,11 @@ class FloodGate:
             if wait_sec > 0:
                 until = now + wait_sec
                 if not is_wildcard:
-                    cat_key = (account, category)
-                    prev = self._cat_flood_until.get(cat_key, 0.0)
-                    self._cat_flood_until[cat_key] = max(prev, until)
+                    related = next((group for group in _RPC_GROUPS if category in group), {category})
+                    for name in related:
+                        cat_key = (account, name)
+                        prev = self._cat_flood_until.get(cat_key, 0.0)
+                        self._cat_flood_until[cat_key] = max(prev, until)
 
                 trip_global = (
                     global_account

@@ -531,10 +531,14 @@ class MirrorStore:
                         COALESCE(v.read_outbox_max_id, e.read_outbox_max_id),
                         COALESCE(v.raw_dialog_unread_count, e.raw_dialog_unread_count),
                         COALESCE(v.view_forum_as_messages, e.view_forum_as_messages, 0),
-                        COALESCE(v.synced_messages_count, e.synced_messages_count, 0),
-                        COALESCE(v.oldest_synced_msg_id, e.oldest_synced_msg_id),
-                        COALESCE(v.oldest_synced_date_utc, e.oldest_synced_date_utc),
-                        COALESCE(v.history_complete, e.history_complete, 0),
+                        COALESCE(v.synced_messages_count, e.synced_messages_count,
+                            (SELECT COUNT(*) FROM messages WHERE account=v.account AND chat_id=v.chat_id AND is_deleted=0)),
+                        COALESCE(v.oldest_synced_msg_id, e.oldest_synced_msg_id,
+                            (SELECT MIN(msg_id) FROM messages WHERE account=v.account AND chat_id=v.chat_id AND is_deleted=0)),
+                        COALESCE(v.oldest_synced_date_utc, e.oldest_synced_date_utc,
+                            (SELECT MIN(NULLIF(date_utc,'')) FROM messages WHERE account=v.account AND chat_id=v.chat_id AND is_deleted=0)),
+                        CASE WHEN v.last_msg_id > e.backfill_msg_id THEN 0
+                            ELSE COALESCE(v.history_complete, e.history_complete, 0) END,
                         COALESCE(v.last_backfill_at, e.last_backfill_at),
                         COALESCE(v.in_dialogs,e.in_dialogs,0),
                         COALESCE(v.is_saved_messages,e.is_saved_messages,0),
@@ -830,6 +834,7 @@ class MirrorStore:
         messages: Iterable[Mapping[str, Any]],
         *,
         chat_id: int | None = None,
+        complete_pins: bool = False,
     ) -> int:
         clean_account = sanitize_name(account)
         rows: list[dict[str, Any]] = []
@@ -879,9 +884,16 @@ class MirrorStore:
                 if key.endswith("_json"):
                     row[key] = _to_json_field(item, key, key.removesuffix("_json"))
             rows.append(row)
-        if not rows:
+        if complete_pins and (chat_id is None or any(row["chat_id"] != chat_id for row in rows)):
+            raise ValueError("A full pin list belongs to exactly one chat.")
+        if not rows and not complete_pins:
             return 0
         with self._lock, self._conn:
+            if complete_pins:
+                self._conn.execute(
+                    "UPDATE messages SET is_pinned=0 WHERE account=? AND chat_id=? AND is_pinned=1",
+                    (clean_account, chat_id),
+                )
             self._conn.executemany(UPSERT_MESSAGE_SQL, rows)
             self._conn.executemany(
                 COVERAGE_SQL + " WHERE account=? AND chat_id=?",
@@ -950,6 +962,10 @@ class MirrorStore:
                 affected.update((clean_account, r[0]) for r in rows)
                 updated += len(rows)
             self._conn.executemany(COVERAGE_SQL + " WHERE account=? AND chat_id=?", affected)
+            self._conn.executemany(
+                "UPDATE chats SET history_complete=0 WHERE account=? AND chat_id=? AND synced_messages_count=0",
+                affected,
+            )
         return updated
 
     # Alias matching SPEC.md summary wording
@@ -1534,7 +1550,7 @@ class MirrorStore:
                 topic_count = int(agg["topic_count"]) if agg is not None else 0
                 unread_sum = int(agg["unread_count"]) if agg is not None else 0
                 mentions_sum = int(agg["unread_mentions_count"]) if agg is not None else 0
-                if topics_complete and topic_count > 0:
+                if topics_complete:
                     self._conn.execute(
                         """
                         UPDATE chats

@@ -1394,10 +1394,14 @@ class TestFullTenToolWorkflowOverHttp:
                     budget = hdata["floodgate"]["main"][cat]
                     assert budget["max_calls"] > 0
                     assert 0 <= budget["remaining"] <= budget["max_calls"]
-                # Boot sync consumed dialogs + history slots
+                # Boot scans have their own budget, leaving all interactive dialog slots free.
                 assert (
                     hdata["floodgate"]["main"]["dialogs"]["remaining"]
-                    < hdata["floodgate"]["main"]["dialogs"]["max_calls"]
+                    == hdata["floodgate"]["main"]["dialogs"]["max_calls"]
+                )
+                assert (
+                    hdata["floodgate"]["main"]["sync_dialogs"]["remaining"]
+                    < hdata["floodgate"]["main"]["sync_dialogs"]["max_calls"]
                 )
 
                 # -----------------------------------------------------------

@@ -7,6 +7,7 @@ import inspect
 import logging
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +18,7 @@ from telethon.errors import FloodWaitError
 from telethon.tl import functions, types
 
 from tg_mcp.config import MirrorConfig
+from tg_mcp.forum import load_forum
 from tg_mcp.mirror import MirrorStore
 from tg_mcp.models import TgMcpError
 from tg_mcp.security import ChatAccessPolicy, sanitize_name
@@ -35,11 +37,11 @@ from tg_mcp.tools.serializers import (
     notify_category_for_chat_type,
     notify_settings_to_dict,
     resolve_is_muted,
+    response_entities,
     serialize_chat,
     serialize_draft,
     serialize_folder,
     serialize_message,
-    serialize_topic,
     topic_to_mirror_row,
 )
 
@@ -167,6 +169,17 @@ def _is_empty_draft_obj(draft_obj: Any) -> bool:
     )
 
 
+@dataclass(slots=True)
+class _Target:
+    cid: int
+    peer: Any
+    username: str | None
+    forum: bool
+    top: int | None
+    priority: int
+    settings: Any
+
+
 class MirrorSyncer:
     """Keeps MirrorStore synchronized with live Telethon updates and periodic gentle backfills."""
 
@@ -200,6 +213,8 @@ class MirrorSyncer:
         self._synced_topics: int = 0
         self._account_status: dict[str, dict[str, Any]] = {}
         self._chat_types: dict[tuple[str, int], str] = {}
+        self._last_forum_scan: dict[tuple[str, int], str] = {}
+        self._last_pin_scan: dict[tuple[str, int], str] = {}
         self._reaction_state: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
 
         # Track (account, id(client)) -> registered (client, callback, event_builder)
@@ -992,7 +1007,7 @@ class MirrorSyncer:
                 raw_count += 1
                 if required_topic is not None:
                     tid = row["topic_id"]
-                    if tid != required_topic and mid != required_topic:
+                    if tid != required_topic:
                         continue
                 if mid in seen_ids:
                     continue
@@ -1025,8 +1040,10 @@ class MirrorSyncer:
             return fetch_fn(entity, **kwargs), None
 
         if scoped_topics is not None:
-            for tid in sorted(scoped_topics):
-                src, client_min_id = _invoke(reply_to=tid)
+            for i, tid in enumerate(sorted(scoped_topics)):
+                if i:
+                    await self._acquire(account, "history", peer_key=str(chat_id))
+                src, client_min_id = _invoke(reply_to=tid if tid != 1 else None)
                 await _collect(src, required_topic=tid, filter_min_id=client_min_id)
         else:
             src, client_min_id = _invoke()
@@ -1034,30 +1051,100 @@ class MirrorSyncer:
 
         return msgs, contacts, raw_count
 
-    async def _iter_dialogs_compat(
+    async def _scan_dialogs(
         self,
+        account: str,
         client: Any,
-        limit: int,
+        consume: Any,
         *,
-        archived: bool | None,
-    ) -> tuple[list[Any], bool]:
-        """Fetch dialogs, trying Telethon's archived= kwarg first and falling back for simple mocks."""
-        iter_dialogs = getattr(client, "iter_dialogs", None)
-        get_dialogs = getattr(client, "get_dialogs", None)
-        fn = iter_dialogs if callable(iter_dialogs) else (get_dialogs if callable(get_dialogs) else None)
-        if fn is None:
-            return [], False
-        if archived is not None:
-            try:
-                src = fn(limit=limit, archived=archived)
-                items = [d async for d in _aiter_items(src)]
-                return items, True
-            except TypeError:
-                if archived is True:
-                    return [], False
-        src = fn(limit=limit)
-        items = [d async for d in _aiter_items(src)]
-        return items, False
+        archived: bool,
+    ) -> tuple[bool, bool]:
+        """Charge one slot per Telegram page and release each Dialog after serialization."""
+        fn = getattr(client, "iter_dialogs", None) or getattr(client, "get_dialogs", None)
+        if not callable(fn):
+            return False, False
+        limit = self._config.dialog_limit
+        supports_archived = True
+        await self._acquire(account, "sync_dialogs")
+        try:
+            src = fn(limit=limit, archived=archived)
+        except TypeError:
+            if archived:
+                return False, False
+            src = fn(limit=limit)
+            supports_archived = False
+        count = 0
+        async for dialog in _aiter_items(src):
+            consume(dialog, force_archived=archived)
+            count += 1
+            if count >= limit:
+                break
+            if count % 100 == 0:
+                await self._acquire(account, "sync_dialogs")
+                await asyncio.sleep(0)
+        return count < limit, supports_archived
+
+    def _watched_chats(self, account: str) -> set[int]:
+        store = getattr(self._webhooks, "store", None)
+        if store is None:
+            return set()
+        return {
+            watch["chat_id"]
+            for watch in store.active_watches()
+            if watch["account"] in ("*", account) and watch.get("chat_id") is not None
+        }
+
+    async def _sync_pins(self, account: str, client: Any, target: _Target) -> list[dict[str, Any]]:
+        """One bounded page per peer. Never clear old pins on partial or filtered results."""
+        await self._acquire(account, "sync_pins", peer_key=str(target.cid))
+        peer = target.peer
+        if not isinstance(
+            peer, (types.InputPeerChannel, types.InputPeerUser, types.InputPeerSelf, types.InputPeerChat)
+        ) and hasattr(client, "get_input_entity"):
+            peer = await client.get_input_entity(peer)
+        req = functions.messages.SearchRequest(
+            peer=peer,
+            q="",
+            filter=types.InputMessagesFilterPinned(),
+            min_date=None,
+            max_date=None,
+            offset_id=0,
+            add_offset=0,
+            limit=100,
+            max_id=0,
+            min_id=0,
+            hash=0,
+        )
+        result = await client(req)
+        batch = getattr(result, "messages", None)
+        if batch is None:
+            return []
+        rows = []
+        entities = response_entities(result)
+        scoped = self._policy.allowed_topics_for(chat_id=target.cid, username=target.username)
+        for msg in batch:
+            if isinstance(msg, types.MessageEmpty) or entity_id(getattr(msg, "peer_id", None)) != target.cid:
+                continue
+            data = serialize_message(
+                msg,
+                chat_id=target.cid,
+                chat_username=target.username,
+                is_forum=target.forum,
+                sender_map=entities,
+                include_reactions=True,
+            )
+            if scoped is None or data["topic_id"] in scoped:
+                rows.append(message_to_mirror_row(account, data, is_pinned=True))
+        total = getattr(result, "count", None)
+        complete = len(batch) == total if isinstance(total, int) else len(batch) < req.limit
+        await asyncio.to_thread(
+            self._mirror.upsert_messages,
+            account,
+            rows,
+            chat_id=target.cid,
+            complete_pins=complete and scoped is None and len(rows) == len(batch),
+        )
+        return rows
 
     def _snapshot_prev_chat_meta(
         self,
@@ -1088,8 +1175,10 @@ class MirrorSyncer:
         synced_drafts = 0
         rate_limited = False
         seen_msg_keys: set[tuple[int, int]] = set()
-        active_chats: list[tuple[int, Any, str | None, bool, int | None]] = []
-        forum_chats: list[tuple[int, Any, str | None, Any]] = []
+        active_chats: list[_Target] = []
+        forum_chats: list[_Target] = []
+        pin_chats: list[_Target] = []
+        watched = await asyncio.to_thread(self._watched_chats, account)
         prev_meta_by_chat: dict[int, dict[str, Any] | None] = {}
         snapshot_fn = getattr(self._floodgate, "snapshot", None)
 
@@ -1112,7 +1201,7 @@ class MirrorSyncer:
         folders_synced = False
         if self._config.boot_chats > 0 and callable(client):
             try:
-                await self._acquire(account, "dialogs")
+                await self._acquire(account, "sync_dialogs")
                 raw_res = client(functions.messages.GetDialogFiltersRequest())
                 resp = await raw_res if inspect.isawaitable(raw_res) else raw_res
                 raw_filters = getattr(resp, "filters", resp) if resp is not None else ()
@@ -1149,47 +1238,15 @@ class MirrorSyncer:
             except Exception as exc:
                 fw_sec = _flood_wait_seconds(exc)
                 if fw_sec is not None:
-                    self._record_flood_wait(account, "dialogs", fw_sec)
+                    self._record_flood_wait(account, "sync_dialogs", fw_sec)
                     rate_limited = True
                 else:
                     logger.warning("Skipping folder sync for account '%s': %s", account, exc)
 
-        # 3 & 4. Sync non-archived dialogs first, then optional archived metadata-only pass
+        # Scan membership independently of the ordinary history budget. An incomplete
+        # scan can add known members but can never infer that another dialog disappeared.
         if not rate_limited and self._config.boot_chats > 0:
             try:
-                await self._acquire(account, "dialogs")
-                main_dialogs, supports_archived = await self._iter_dialogs_compat(
-                    client, self._config.boot_chats, archived=False
-                )
-
-                archived_dialogs: list[Any] = []
-                archived_limit = min(15, self._config.boot_chats)
-                if supports_archived and archived_limit > 0:
-                    has_headroom = True
-                    if callable(snapshot_fn):
-                        snap = snapshot_fn(account, "dialogs")
-                        reserve = min(5, snap.max_calls // 2) if snap.max_calls >= 6 else 0
-                        if reserve > 0 and snap.remaining <= reserve:
-                            has_headroom = False
-                    if has_headroom:
-                        try:
-                            await self._acquire(account, "dialogs")
-                            archived_dialogs, _ = await self._iter_dialogs_compat(
-                                client, archived_limit, archived=True
-                            )
-                        except TgMcpError as exc:
-                            if exc.code == "RATE_LIMITED":
-                                rate_limited = True
-                            else:
-                                raise
-                        except Exception as exc:
-                            fw_sec = _flood_wait_seconds(exc)
-                            if fw_sec is not None:
-                                self._record_flood_wait(account, "dialogs", fw_sec)
-                                rate_limited = True
-                            else:
-                                logger.debug("Skipping archived dialogs pass for '%s': %s", account, exc)
-
                 chat_rows: list[dict[str, Any]] = []
                 contact_rows: list[dict[str, Any]] = []
                 dialog_msgs: list[dict[str, Any]] = []
@@ -1215,6 +1272,10 @@ class MirrorSyncer:
                         return
                     seen_chat_ids.add(cid)
                     chat_dict["in_dialogs"] = True
+                    if cid == getattr(runtime, "user_id", None):
+                        chat_dict["is_saved_messages"] = True
+                    if chat_dict.get("is_forum"):
+                        chat_dict["raw_dialog_unread_count"] = chat_dict.get("unread_count")
 
                     if folders_synced:
                         is_contact_val = (
@@ -1233,59 +1294,81 @@ class MirrorSyncer:
                         if callable(warm_peer):
                             warm_peer(account, raw_entity)
 
-                    chat_rows.append(chat_to_mirror_row(account, chat_dict))
+                    chat_row = chat_to_mirror_row(account, chat_dict)
+                    chat_rows.append(chat_row)
+                    if not chat_row["in_dialogs"]:
+                        return
                     contact_dict = _serialize_contact(
                         raw_entity, last_interaction_at=chat_dict.get("last_msg_at")
                     )
                     if contact_dict is not None:
                         contact_rows.append(contact_dict)
 
-                    is_forum = bool(chat_dict.get("is_forum", False))
-                    if not force_archived:
-                        scoped = self._policy.allowed_topics_for(chat_id=cid, username=uname)
-                        top_msg = getattr(dialog, "message", None)
-                        if top_msg is not None:
-                            msg_row = _msg_to_mirror_row(
-                                account,
-                                top_msg,
-                                chat_id=cid,
-                                chat_username=uname,
-                                is_forum=is_forum,
-                            )
-                            if msg_row is not None:
-                                if scoped is None or msg_row["topic_id"] in scoped:
-                                    key = (cid, msg_row["msg_id"])
-                                    if key not in seen_msg_keys:
-                                        seen_msg_keys.add(key)
-                                        dialog_msgs.append(msg_row)
-
-                    peer_entity = getattr(dialog, "input_entity", None) or raw_entity or cid
-                    if is_forum and not chat_dict.get("is_archived", False):
-                        raw_inner = getattr(dialog, "dialog", None)
-                        dlg_ns = (
-                            getattr(raw_inner, "notify_settings", None)
-                            if raw_inner is not None
-                            else getattr(dialog, "notify_settings", None)
-                        )
-                        forum_chats.append((cid, peer_entity, uname, dlg_ns))
-
-                    if not chat_dict.get("is_muted", False) and not chat_dict.get("is_archived", False):
-                        active_chats.append((cid, peer_entity, uname, is_forum, chat_dict.get("last_msg_id")))
-
-                for dialog in main_dialogs:
-                    _process_dialog(dialog, force_archived=False)
-                for dialog in archived_dialogs:
-                    _process_dialog(dialog, force_archived=True)
-
-                # Snapshot previous sync metadata BEFORE upsert_chats/upsert_messages overwrites last_msg_id.
-                if active_chats:
-                    prev_meta_by_chat = await asyncio.to_thread(
-                        self._snapshot_prev_chat_meta,
-                        account,
-                        [cid for cid, *_ in active_chats],
+                    is_forum = bool(chat_dict.get("is_forum"))
+                    flags = (chat_dict["is_saved_messages"], cid in watched, chat_dict["is_pinned"], is_forum)
+                    priority = next((i for i, value in enumerate(flags) if value), len(flags))
+                    inner = getattr(dialog, "dialog", None) or dialog
+                    target = _Target(
+                        cid,
+                        getattr(dialog, "input_entity", None) or raw_entity or cid,
+                        uname,
+                        is_forum,
+                        chat_dict.get("last_msg_id"),
+                        priority,
+                        getattr(inner, "notify_settings", None),
                     )
+                    pin_chats.append(target)
+                    if is_forum:
+                        forum_chats.append(target)
+                    if priority < len(flags) or (not chat_dict["is_muted"] and not chat_dict["is_archived"]):
+                        active_chats.append(target)
+                    top_msg = getattr(dialog, "message", None)
+                    if top_msg is not None and (not force_archived or priority < len(flags)):
+                        scoped = self._policy.allowed_topics_for(chat_id=cid, username=uname)
+                        row = _msg_to_mirror_row(
+                            account,
+                            top_msg,
+                            chat_id=cid,
+                            chat_username=uname,
+                            is_forum=is_forum,
+                        )
+                        if row is not None and (scoped is None or row["topic_id"] in scoped):
+                            seen_msg_keys.add((cid, row["msg_id"]))
+                            dialog_msgs.append(row)
 
-                synced_chats = await asyncio.to_thread(self._mirror.upsert_chats, account, chat_rows)
+                complete, supports_archived = await self._scan_dialogs(
+                    account, client, _process_dialog, archived=False
+                )
+                if supports_archived:
+                    archived_complete, _ = await self._scan_dialogs(
+                        account, client, _process_dialog, archived=True
+                    )
+                    complete = complete and archived_complete
+
+                # Rotate peers within a priority class. A hot dialog cannot starve the
+                # first backfill of quiet peers, even if a previous cycle hit its quota.
+                prev_meta_by_chat = await asyncio.to_thread(
+                    self._snapshot_prev_chat_meta, account, [t.cid for t in active_chats]
+                )
+                active_chats.sort(
+                    key=lambda t: (
+                        t.priority,
+                        (prev_meta_by_chat.get(t.cid) or {}).get("last_backfill_at") or "",
+                    )
+                )
+                forum_chats.sort(key=lambda t: (self._last_forum_scan.get((account, t.cid), ""), t.priority))
+                pin_chats.sort(key=lambda t: (self._last_pin_scan.get((account, t.cid), ""), t.priority))
+                if complete:
+                    for stamps in (self._last_forum_scan, self._last_pin_scan):
+                        for key in list(stamps):
+                            if key[0] == account and key[1] not in seen_chat_ids:
+                                del stamps[key]
+                synced_chats = await asyncio.to_thread(
+                    self._mirror.upsert_chats,
+                    account,
+                    chat_rows,
+                    complete_dialogs=complete and not self._policy.enabled,
+                )
                 if contact_rows:
                     await asyncio.to_thread(self._mirror.upsert_contacts, account, contact_rows)
                 if dialog_msgs:
@@ -1299,129 +1382,52 @@ class MirrorSyncer:
             except Exception as exc:
                 fw_sec = _flood_wait_seconds(exc)
                 if fw_sec is not None:
-                    self._record_flood_wait(account, "dialogs", fw_sec)
+                    self._record_flood_wait(account, "sync_dialogs", fw_sec)
                     rate_limited = True
                 else:
                     raise
 
-        # 5. Sync forum topics and reconcile forum unread counts
-        if not rate_limited and forum_chats and callable(client):
-            for cid, peer_entity, uname, dialog_ns in forum_chats:
-                if callable(snapshot_fn):
-                    snap = snapshot_fn(account, "dialogs")
-                    reserve = min(5, snap.max_calls // 2) if snap.max_calls >= 6 else 0
-                    if reserve > 0 and snap.remaining <= reserve:
-                        break
+        # Read every accessible topic, including archived and muted forums. Keep
+        # the latest message per topic even when it is outside the chat history window.
+        if not rate_limited and callable(client):
+            for target in forum_chats:
+                cid = target.cid
                 try:
-                    await self._acquire(account, "dialogs", peer_key=str(cid))
-                    input_peer = peer_entity
-                    get_input_entity = getattr(client, "get_input_entity", None)
-                    if callable(get_input_entity) and not isinstance(
-                        peer_entity,
-                        (
-                            types.InputPeerChannel,
-                            types.InputPeerChat,
-                            types.InputPeerUser,
-                            types.InputPeerSelf,
-                        ),
-                    ):
-                        try:
-                            input_peer = await get_input_entity(peer_entity)
-                        except Exception:
-                            input_peer = peer_entity
-                    raw_res = client(
-                        functions.messages.GetForumTopicsRequest(
-                            peer=input_peer,
-                            offset_date=None,
-                            offset_id=0,
-                            offset_topic=0,
-                            limit=50,
-                        )
+                    scoped = self._policy.allowed_topics_for(chat_id=cid, username=target.username)
+                    snap = await load_forum(
+                        client,
+                        target.peer,
+                        account=account,
+                        chat_id=cid,
+                        acquire=self._acquire,
+                        defaults=notify_defaults,
+                        settings=target.settings,
+                        allowed=scoped,
+                        background=True,
                     )
-                    res = await raw_res if inspect.isawaitable(raw_res) else raw_res
-                    if res is None:
-                        continue
-                    messages_map = {
-                        int(m.id): m
-                        for m in (getattr(res, "messages", None) or ())
-                        if getattr(m, "id", None) is not None
-                    }
-                    users_map: dict[int, Any] = {}
-                    for ent in (
-                        *(getattr(res, "users", None) or ()),
-                        *(getattr(res, "chats", None) or ()),
-                    ):
-                        pid = entity_id(ent)
-                        if pid is not None:
-                            users_map[pid] = ent
-
-                    raw_topics = [
-                        t
-                        for t in (getattr(res, "topics", None) or ())
-                        if not (
-                            isinstance(t, types.ForumTopicDeleted) or type(t).__name__ == "ForumTopicDeleted"
-                        )
-                    ]
-                    scoped = self._policy.allowed_topics_for(chat_id=cid, username=uname)
-                    topic_rows: list[dict[str, Any]] = []
-                    for t in raw_topics:
-                        t_dict = serialize_topic(
-                            t,
-                            messages_map=messages_map,
-                            users_map=users_map,
-                            dialog_notify_settings=dialog_ns,
-                            notify_defaults=notify_defaults,
-                        )
-                        if scoped is not None and t_dict["id"] not in scoped:
-                            continue
-                        topic_rows.append(topic_to_mirror_row(account, cid, t_dict))
-
-                    if topic_rows:
-                        synced_topics += await asyncio.to_thread(
-                            self._mirror.upsert_topics, account, topic_rows, chat_id=cid
-                        )
-
-                    res_count = getattr(res, "count", None)
-                    all_fetched = (len(raw_topics) < 50) or (
-                        isinstance(res_count, int) and len(raw_topics) >= res_count
+                    complete = snap.complete and scoped is None
+                    rows = [topic_to_mirror_row(account, cid, t) for t in snap.topics]
+                    synced_topics += await asyncio.to_thread(
+                        self._mirror.upsert_topics, account, rows, chat_id=cid, complete=complete
                     )
-                    if hasattr(self._mirror, "reconcile_forum_unread"):
-                        await asyncio.to_thread(
-                            self._mirror.reconcile_forum_unread,
-                            account,
-                            cid,
-                            topics_complete=bool(all_fetched and scoped is None),
-                        )
-                    await asyncio.sleep(0)
-                except asyncio.CancelledError:
-                    raise
-                except (TypeError, NotImplementedError):
-                    break
+                    if complete:
+                        await asyncio.to_thread(self._mirror.reconcile_forum_unread, account, cid)
+                    if snap.latest:
+                        latest = [message_to_mirror_row(account, m) for m in snap.latest]
+                        await asyncio.to_thread(self._mirror.upsert_messages, account, latest)
+                        seen_msg_keys.update((cid, m["msg_id"]) for m in latest)
+                    self._last_forum_scan[account, cid] = _utc_now()
                 except TgMcpError as exc:
                     if exc.code == "RATE_LIMITED":
-                        rate_limited = True
                         break
-                    logger.warning(
-                        "Skipping forum topic sync for chat %s on account '%s': %s",
-                        cid,
-                        account,
-                        exc,
-                    )
-                    continue
+                    raise
                 except Exception as exc:
-                    fw_sec = _flood_wait_seconds(exc)
-                    if fw_sec is not None:
-                        self._record_flood_wait(account, "dialogs", fw_sec)
+                    if (wait := _flood_wait_seconds(exc)) is not None:
+                        self._record_flood_wait(account, "sync_topics", wait)
                         rate_limited = True
                         break
-                    logger.warning(
-                        "Skipping forum topic sync for chat %s on account '%s': %s: %s",
-                        cid,
-                        account,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    continue
+                    self._last_forum_scan[account, cid] = _utc_now()
+                    logger.warning("Skipping topics in %s/%s (%s)", account, cid, type(exc).__name__)
 
         # 6. Sync drafts via GetAllDraftsRequest (+ upsert peer metadata into chats/contacts)
         get_drafts = getattr(client, "get_drafts", None)
@@ -1563,33 +1569,24 @@ class MirrorSyncer:
                 else:
                     raise
 
-        # 7. Smart incremental message backfill for active non-muted, non-archived chats
-        # Always keep interactive headroom in FloodGate so background sync never starves live tools.
+        # Only a successful history read advances the watermark. A top message
+        # learned from a dialog, an event or a pin cannot certify the intervening gap.
         if not rate_limited and self._config.boot_messages_per_chat > 0 and active_chats:
-            for cid, entity, uname, is_forum, dialog_last_msg_id in active_chats:
-                meta = prev_meta_by_chat.get(cid)
+            ordinary = 0
+            for target in active_chats:
+                cid, entity, uname, is_forum = target.cid, target.peer, target.username, target.forum
+                meta = prev_meta_by_chat.get(cid) or {}
+                previous = meta.get("backfill_msg_id")
                 min_id: int | None = None
-                is_incremental = False
-                if meta is not None and meta.get("last_backfill_at"):
-                    prev_last_id = meta.get("last_msg_id")
-                    synced_cnt = int(meta.get("synced_messages_count") or 0)
-                    if (
-                        dialog_last_msg_id is not None
-                        and prev_last_id is not None
-                        and int(dialog_last_msg_id) <= int(prev_last_id)
-                        and synced_cnt > 0
-                    ):
+                if previous is not None and target.top is not None:
+                    if target.top == previous:
                         continue
-                    if dialog_last_msg_id is None and meta.get("history_complete"):
-                        continue
-                    if (
-                        dialog_last_msg_id is not None
-                        and prev_last_id is not None
-                        and int(dialog_last_msg_id) > int(prev_last_id)
-                    ):
-                        min_id = int(prev_last_id)
-                        is_incremental = True
-
+                    if target.top > previous:
+                        min_id = previous
+                if target.priority == 4:
+                    if ordinary >= self._config.boot_chats:
+                        break
+                    ordinary += 1
                 if callable(snapshot_fn):
                     snap = snapshot_fn(account, "history")
                     reserve = min(22, snap.max_calls // 2) if snap.max_calls >= 15 else 0
@@ -1619,19 +1616,22 @@ class MirrorSyncer:
                     if contacts:
                         await asyncio.to_thread(self._mirror.upsert_contacts, account, contacts)
 
-                    if hasattr(self._mirror, "update_chat_coverage"):
-                        hc: bool | None = (
-                            (raw_count < self._config.boot_messages_per_chat)
-                            if (not is_incremental and scoped is None)
-                            else None
-                        )
-                        await asyncio.to_thread(
-                            self._mirror.update_chat_coverage,
-                            account,
-                            cid,
-                            history_complete=hc,
-                            last_backfill_at=_utc_now(),
-                        )
+                    newest = max((m["msg_id"] for m in msgs), default=None)
+                    caught_up = target.top is None or (newest is not None and newest >= target.top)
+                    complete = (
+                        caught_up
+                        and scoped is None
+                        and raw_count < self._config.boot_messages_per_chat
+                        and (min_id is None or bool(meta.get("history_complete")))
+                    )
+                    await asyncio.to_thread(
+                        self._mirror.update_chat_coverage,
+                        account,
+                        cid,
+                        history_complete=complete,
+                        last_backfill_at=_utc_now(),
+                        backfill_msg_id=newest if caught_up and scoped is None else None,
+                    )
                     # Yield cooperatively so concurrent tool requests stay responsive
                     await asyncio.sleep(0)
                 except asyncio.CancelledError:
@@ -1662,6 +1662,24 @@ class MirrorSyncer:
                     )
                     continue
 
+        if not rate_limited and callable(client) and self._config.boot_messages_per_chat > 0:
+            for target in pin_chats[:8]:
+                try:
+                    pinned = await self._sync_pins(account, client, target)
+                    seen_msg_keys.update((target.cid, m["msg_id"]) for m in pinned)
+                except TgMcpError as exc:
+                    if exc.code == "RATE_LIMITED":
+                        break
+                    raise
+                except Exception as exc:
+                    if (wait := _flood_wait_seconds(exc)) is not None:
+                        self._record_flood_wait(account, "sync_pins", wait)
+                        rate_limited = True
+                        break
+                    logger.debug("Skipping pins in %s/%s (%s)", account, target.cid, type(exc).__name__)
+                self._last_pin_scan[account, target.cid] = _utc_now()
+
+        synced_messages = len(seen_msg_keys)
         pruned = await asyncio.to_thread(self._mirror.prune_old)
         now = _utc_now()
         await asyncio.to_thread(self._mirror.set_sync_state, f"last_sync:{account}", now)
@@ -1773,7 +1791,8 @@ class MirrorSyncer:
                 self._mirror.update_chat_coverage,
                 resolved_account,
                 cid,
-                history_complete=(raw_count < effective_limit) if scoped is None else None,
+                history_complete=(raw_count < effective_limit and scoped is None),
+                backfill_msg_id=max((m["msg_id"] for m in msgs), default=None) if scoped is None else None,
                 last_backfill_at=now,
             )
 
