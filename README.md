@@ -26,7 +26,7 @@ uv run tg-mcp doctor --offline
 uv run tg-mcp config
 ```
 
-For a standalone installation use `uv tool install git+https://github.com/kxddry/tg-mcp` and call `tg-mcp` directly. For manual setup copy [.env.example](.env.example) to `.env`, restrict permissions to `0600` and configure the account and credentials. `doctor` without `--offline` can contact Telegram. Keep one process per session file.
+For a standalone installation use `uv tool install git+https://github.com/kxddry/tg-mcp` and call `tg-mcp` directly. For manual setup copy [.env.example](.env.example) to `.env`, restrict permissions to `0600` and configure the account and credentials. `doctor --offline` checks dependencies, sessions, path conflicts, SQLite integrity and database roles. Running `doctor` without `--offline` can contact Telegram. Keep one process per session file.
 
 ```bash
 uv run tg-mcp --transport http --host 127.0.0.1 --port 8765 --env-file .env

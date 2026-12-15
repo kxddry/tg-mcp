@@ -120,4 +120,4 @@ One local media decode or document preview runs at a time per server context. La
 
 ## Verification
 
-Run the checks in [Development](README.md#development). Tests use temporary SQLite files, Telethon constructors, injected clients and mock HTTP transports. Video tests use locally generated media when FFmpeg is installed. No session credentials or live Telegram writes are needed.
+Run the checks in [Development](README.md#development). The source distribution includes tests, the environment template, specifications and the dependency lockfile. `tg-mcp doctor --offline` checks file separation and SQLite store identity without migrating either database. Tests use temporary SQLite files, Telethon constructors, injected clients and mock HTTP transports. Video tests use locally generated media when FFmpeg is installed. No session credentials or live Telegram writes are needed.

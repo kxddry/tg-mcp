@@ -66,6 +66,7 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 module-name = "tg_mcp"
+source-include = [".env.example", ".python-version", "Dockerfile", "SECURITY.md", "SPEC.md", "tests/*.py", "uv.lock"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
