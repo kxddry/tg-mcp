@@ -50,13 +50,33 @@ The SDK rejects unknown top-level arguments and invalid types. Tool handlers ret
 
 For multiple peers pass `targets=[{"chat":123456789,"msg_id":31},{"chat":"@channel","story_id":9}]`. Caps are 30 items for `info`, 16 for `sheet` and 10 for `transcribe`. Same-chat `msg_ids` and `story_ids` cover these modes. Use `topic_id` on a message target or on the whole request to verify forum membership, including for cached speech.
 
-`inspect` samples videos, round video notes and animations across the timeline. It returns an inline JPEG with printed timestamps plus `grid` and `frame_manifest` containing each frame's position, actual time and pixel bounds. A configured speech service receives a separately extracted mono audio track. Silent videos still produce grids. Missing codecs or oversized videos can produce a thumbnail and a skip reason.
-
 File previews cover PDF, text and code including Markdown sent as `application/octet-stream`, cleaned HTML, DOCX paragraphs and tables, XLSX sheet names and cells, and a ZIP directory listing without extraction. Text previews are limited to 24 KiB. See [the resource limits](../SPEC.md#media-and-transcripts).
+
+### Find a moment in a video
+
+Start with `media(action="inspect",chat=123456789,msg_id=31)` for a video, round video note or animation. The first block includes the duration and a `frame_manifest`. The second block is a JPEG. Read the grid left to right, then top to bottom. Each entry has a numbered tile, pixel bounds, a short printed timecode and the more precise `time_sec` to pass to the next call.
+
+| What to inspect | Add to the same call |
+| --- | --- |
+| One frame from the manifest | `at_sec=4.233333` returns the frame on screen then, without labels, up to 2560 px on its longest edge. |
+| A few seconds around an event | `start_sec=3,end_sec=6` finds scenes in that half-open interval. Omit either boundary to use the start or end of the video. |
+| A fixed sequence of samples | `start_sec=3,end_sec=6,frames=12` keeps repeated views of the same scene. `frames` accepts 2 through 16 and also works on its own. |
+
+Use seconds from the beginning of the file. The end of a window is exclusive. Choose a window that contains at least one frame timestamp. `at_sec` stands alone and must be less than the video duration. A held frame can start before the requested instant. The result gives both `requested_at_sec` and the actual `time_sec`. All three controls work for a single message or story.
+
+The default `adaptive` grid favors scene changes and removes near duplicates while keeping the two ends. A static clip can yield only two tiles. `uniform` requests can return fewer than the requested count when the source has fewer distinct presentation times. Long or expensive clips use bounded seeks. A `sparse` overview can miss a brief flash. Narrow the window for a closer look. Missing codecs or oversized files can yield a thumbnail and a reason on a full overview. A focused request reports an error if the requested frames cannot be returned.
+
+**Any explicit video control skips external speech recognition**, even with `force=true`. If timed speech is already available, the response can include overlapping `segments`. Identical inspections reuse the derived JPEG for up to five minutes after checking the live message or story again. `video_cached` describes the JPEG. `cached` describes speech.
 
 ### Optional speech recognition
 
-Set `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY`, `TELEGRAM_TRANSCRIBE_OPENAI_URL` and `TELEGRAM_TRANSCRIBE_OPENAI_MODEL` for an OpenAI-compatible endpoint. A configured `inspect` can send audio too. Cached transcripts are returned locally. `force=true` bypasses the cache for `inspect` and `transcribe`.
+Set `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY`, `TELEGRAM_TRANSCRIBE_OPENAI_URL` and `TELEGRAM_TRANSCRIBE_OPENAI_MODEL` for an OpenAI-compatible endpoint. A full `inspect` on speech media can send audio too. Videos send a locally extracted mono track. Silent videos still produce grids.
+
+Use `media(action="transcribe",chat=123456789,msg_id=32,timestamps=true)` for one recording or add `timestamps=true` to a full video inspection. A successful response includes the transcript and a `segments` array. Each entry has `start` and `end` in seconds and `text`. For example, take the midpoint of a segment and use it as `at_sec` to see what was on screen during that phrase.
+
+- To keep the ordinary model and use a separate model only for timed calls, set `TELEGRAM_TRANSCRIBE_TIMED_MODEL=gpt-4o-transcribe-diarize` for [OpenAI diarized JSON](https://developers.openai.com/api/docs/guides/speech-to-text). For providers that support `verbose_json` with segment timestamps, specify a compatible model such as `whisper-1`. When the ordinary model is one of these two names, leaving the setting blank reuses it. Check `health().data.transcribe.timestamp_model`.
+- A cached transcript with no timings can trigger one new upload on an explicit timed request. `force=true` bypasses cached results. Invalid or missing timings leave previous speech intact. `transcribe` reports `TIMESTAMPS_UNAVAILABLE` when the selected model cannot supply segments. An otherwise successful video inspection reports speech failures separately in `transcribe_error`. The server never guesses when a phrase was spoken.
+- Timed requests work on one full message or story. For a sequence of questions, request timed speech once and then use visual controls for detail.
 
 Background speech recognition is off by default. `TG_MIRROR_AUTO_STT=personal:123456789,work:-1001234567890:42` enables it for new incoming voice messages and round video notes in the specified chats or topics. It needs sync, `media`, STT credentials and chat access. It does not process historical messages.
 
@@ -112,6 +132,7 @@ These examples change state when called with real peers. Enable only the tools a
 | Save a draft | `draft(action="save",chat=123456789,text="Thursday works.")` |
 | Reply with an exact quote | `send(chat=123456789,reply_to=41,quote="Thursday",text="Yes.",link_preview=false)` |
 | Send an album with one caption | `send(chat=123456789,file_paths=["/srv/out/a.jpg","/srv/out/b.jpg"],text="Review")` |
+| Send a voice recording | `send(chat=123456789,file_path="/srv/out/recording.ogg",voice_note=true)` for one OGG/Opus file. |
 | React or remove a reaction | `send(chat=123456789,msg_id=41,reaction="👍")` or `remove_reaction=true` |
 | Press a verified callback | `message_action(action="click_button",chat=123456789,msg_id=41,button="Next")` |
 | Vote using a returned option token | `message_action(action="vote_poll",chat=123456789,msg_id=42,options=["0"])` |

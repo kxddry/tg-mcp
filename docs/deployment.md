@@ -12,7 +12,7 @@ uv run tg-mcp init --account personal
 uv run tg-mcp doctor --offline
 ```
 
-Prefix the following commands with `uv run` inside the checkout, or use `.venv/bin/tg-mcp`. Install `ffmpeg` and `ffprobe` on the host for motion grids and speech extraction. Docker includes both.
+Prefix the following commands with `uv run` inside the checkout, or use `.venv/bin/tg-mcp`. Install `ffmpeg` and `ffprobe` on the host for video grids, single frames and speech extraction. Docker includes both. Use an FFmpeg build with the `scdet` and `metadata` filters. Voice note waveforms also use `fd:` input and `astats`. On small hosts, budget for one FFmpeg subprocess alongside the server. Check `health().data.process.rss_mb` for the server and your service manager for the full process group. The derived JPEG cache has an 8 MiB limit.
 
 For manual setup, copy [the configuration template](../.env.example) to a private `.env` file with mode `0600`. Set API credentials, one authorized session per account and private data paths. A new `tg-mcp init` stores its default data directory next to the configuration file. Relative `TG_DATA_DIR` paths resolve against the server's working directory. Supply `--env-file` when you run outside the configuration directory.
 

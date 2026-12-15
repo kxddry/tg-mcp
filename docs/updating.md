@@ -53,17 +53,23 @@ For a Git checkout, use `.venv/bin/tg-mcp` in place of `tg-mcp`. The updater acc
 
 For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It never starts or restarts services.
 
+### From 1.3 to 1.4
+
+The first startup adds two nullable columns to `transcripts`. Existing text and sync coverage stay in place. New video grids may contain fewer tiles when scenes repeat. Use `frames=2..16` if downstream code requires evenly spaced samples. Refresh discovery to see the new media arguments.
+
+Check `health().data.transcribe.timestamp_model` before requesting timed speech. For a provider that needs a separate model, set `TELEGRAM_TRANSCRIBE_TIMED_MODEL` as described in the [guide](guide.md#optional-speech-recognition). Keep existing permissions and background speech settings unless you intend to change them.
+
 ## From 1.2 or earlier
 
 The `update` subcommand first ships with 1.3. Complete the [backup steps](#before-installing) first.
 
 - Set `TELEGRAM_EXPOSED_TOOLS=read-only` for the first start. An explicit `all` now enables deletion, forwarding, bot interactions and dialog changes. Enable `watch` by name if you need existing watches to resume.
-- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.1`.
+- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.4.0`.
 - For a clean Git checkout on `main` with the official origin, run the following from the repository root.
 
 ```bash
-git fetch origin refs/tags/v1.3.1:refs/tags/v1.3.1
-git merge --ff-only --no-overwrite-ignore 'v1.3.1^{commit}'
+git fetch origin refs/tags/v1.4.0:refs/tags/v1.4.0
+git merge --ff-only --no-overwrite-ignore 'v1.4.0^{commit}'
 uv sync --locked
 .venv/bin/tg-mcp --version
 ```
@@ -72,7 +78,7 @@ Regenerate old `uvx` stdio snippets with `tg-mcp config --mode stdio --env-file 
 
 ## After installing
 
-Run `doctor --offline` with your environment file. Reconnect the stdio client or start the service, then refresh discovery and check `health()`. The first 1.3 start migrates the mirror and rebuilds full-text search in a transaction. The first complete scan establishes dialog membership. Coverage stays conservative after pruning, and missing metadata returns as messages are read again.
+Run `doctor --offline` with your environment file. Reconnect the stdio client or start the service, then refresh discovery and check `health()`. Upgrading from 1.2 or earlier migrates the mirror and rebuilds full-text search in a transaction. The first complete scan establishes dialog membership. Coverage stays conservative after pruning, and missing metadata returns as messages are read again.
 
 For rollback, stop the server. Reinstall the previous tag in a clean environment and restore its matching database backup before connecting it to Telegram. Keep the failed upgrade's database and WAL sidecars together for diagnosis.
 

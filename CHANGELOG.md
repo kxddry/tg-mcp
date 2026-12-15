@@ -2,6 +2,31 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.4.0 (2026-12-15)
+
+### Before you upgrade
+
+- Back up your SQLite mirror and refresh MCP tool discovery after restarting. Two nullable transcript columns are added in place. Existing history, text search and permissions stay intact.
+- Automatic video overviews now vary in size. Set `frames=2..16` to request evenly spaced samples. A static scene may need only two tiles in the default view.
+- Timed speech is opt-in. If the regular transcription model lacks timestamps, set `TELEGRAM_TRANSCRIBE_TIMED_MODEL` for the same provider. A request for missing timestamps can upload audio again. Ordinary and background transcription keep their current model.
+
+### Added
+
+- Open a video, round video note or animation as a scene-aware grid. Follow any tile's `time_sec` with `at_sec` for a single frame up to 2560 pixels. Use `start_sec` and `end_sec` to examine a short interval. Long clips use bounded seeks.
+- Request `timestamps=true` on a full `inspect` or `transcribe` call for speech segments. Follow-up visual requests include overlapping cached speech when available.
+- Repeat an inspection using a five-minute, 8 MiB in-memory JPEG cache. `health` reports its usage and the configured timestamp model.
+- Send one OGG/Opus recording as a Telegram voice note with `send(voice_note=true, file_path=...)` under existing file-send permissions.
+
+### Fixed
+
+- Variable frame rates and late-starting tracks keep their true positions, including the final frame. Precise manifest timestamps round-trip to the same still.
+- New transcript entries track the Telegram document so a replaced attachment cannot reuse its predecessor's speech. Empty or invalid timed responses preserve existing transcripts.
+
+### Security
+
+- A window, explicit frame count or single-frame request never sends audio to a speech provider. Every JPEG cache hit still requires a live target and topic check.
+- Voice waveform extraction uses the authorized upload descriptor and a bounded FFmpeg process. It keeps raw audio samples out of Python.
+
 ## 1.3.1 (2026-12-15)
 
 ### Fixed
@@ -53,4 +78,4 @@ This patch keeps the 1.3.0 permissions and database schema. Users upgrading from
 - Read live dialogs, messages, profiles, stories and media. Query a local SQLite FTS5 mirror, run read pipelines and subscribe to inbox changes.
 - Manage drafts, send messages and deliver signed webhook events with chat and file access controls.
 
-[Compare 1.3.0 to 1.3.1](https://github.com/kxddry/tg-mcp/compare/v1.3.0...v1.3.1) · [Compare 1.2.0 to 1.3.0](https://github.com/kxddry/tg-mcp/compare/v1.2.0...v1.3.0) · [Compare 1.1.0 to 1.2.0](https://github.com/kxddry/tg-mcp/compare/v1.1.0...v1.2.0) · [First release](https://github.com/kxddry/tg-mcp/tree/v1.1.0)
+[Compare 1.3.1 to 1.4.0](https://github.com/kxddry/tg-mcp/compare/v1.3.1...v1.4.0) · [Compare 1.3.0 to 1.3.1](https://github.com/kxddry/tg-mcp/compare/v1.3.0...v1.3.1) · [Compare 1.2.0 to 1.3.0](https://github.com/kxddry/tg-mcp/compare/v1.2.0...v1.3.0) · [Compare 1.1.0 to 1.2.0](https://github.com/kxddry/tg-mcp/compare/v1.1.0...v1.2.0) · [First release](https://github.com/kxddry/tg-mcp/tree/v1.1.0)

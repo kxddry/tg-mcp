@@ -15,14 +15,22 @@
 
 **HTTP 413 at 00:00.680.** The 124 MB upload failed. The 31 MB retry finished at 1080p.
 
-That's the actual JPEG from one `media(action="inspect")` call on a synthetic clip. The [JSON response](docs/assets/inspect.json) gives the agent a timestamp and pixel bounds for each frame. With speech recognition configured, the same call can return a transcript.
+This [recorded example](docs/assets/inspect.json) came from a synthetic clip in 1.3. **In 1.4 the agent can go straight from a grid to the frame that matters.** It can also read a short stretch of video frame by frame or line up speech with the screen.
+
+```python
+media(action="inspect", chat="me", msg_id=42)                                # Find scene changes
+media(action="inspect", chat="me", msg_id=42, start_sec=0.5, end_sec=1, frames=8)
+media(action="inspect", chat="me", msg_id=42, at_sec=0.68)                   # Open one sharp still
+```
+
+Use a tile's `time_sec` for the exact frame. A window, frame count or single timestamp keeps audio local. For [timed speech](docs/guide.md#optional-speech-recognition), add `timestamps=true` to a full inspection with a configured provider. [See what's new in 1.4.0](CHANGELOG.md#140-2026-12-15).
 
 ## Install
 
 Get [uv](https://docs.astral.sh/uv/), Git and an API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Sign in with your Telegram user account by phone or QR. Install `ffmpeg` and `ffprobe` for video grids and audio extraction.
 
 ```bash
-uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.1
+uv tool install git+https://github.com/kxddry/tg-mcp@v1.4.0
 umask 077
 mkdir -p "$HOME/.config/tg-mcp"
 cd "$HOME/.config/tg-mcp"
