@@ -64,6 +64,7 @@ class Video:
     frame_count: int | None
     has_audio: bool
     audio_duration: float
+    audio_offset: float = 0.0
 
 
 async def run_process(binary: str, *args: str) -> bytes:
@@ -100,6 +101,15 @@ def _positive_number(value: Any) -> float:
         return 0
 
 
+def _stream_offset(stream: dict[str, Any], container: dict[str, Any]) -> float:
+    """Measure from the container origin, matching FFmpeg's -copyts -start_at_zero."""
+    try:
+        offset = float(stream["start_time"]) - float(container.get("start_time", 0))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return 0.0
+    return offset if 0 < offset <= 86400 else 0.0
+
+
 async def probe(path: Path) -> Video:
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
@@ -110,7 +120,7 @@ async def probe(path: Path) -> Video:
         "error",
         *_INPUT,
         "-show_entries",
-        "stream=codec_type,width,height,duration,avg_frame_rate,nb_frames:format=duration",
+        "stream=codec_type,width,height,start_time,duration,avg_frame_rate,nb_frames:format=start_time,duration",
         "-of",
         "json",
         "-i",
@@ -121,15 +131,17 @@ async def probe(path: Path) -> Video:
     v = next((s for s in streams if s.get("codec_type") == "video"), {})
     a = next((s for s in streams if s.get("codec_type") == "audio"), {})
     width, height = int(v.get("width", 0)), int(v.get("height", 0))
-    total = _positive_number(data.get("format", {}).get("duration"))
-    duration = _positive_number(v.get("duration")) or total
+    container = data.get("format", {})
+    total = _positive_number(container.get("duration"))
+    duration = _positive_number(v.get("duration"))
     frames = int(_positive_number(v.get("nb_frames"))) or None
     try:
         fps = _positive_number(Fraction(v.get("avg_frame_rate", "0/1")))
     except (ValueError, ZeroDivisionError):
         fps = 0
-    if not duration and fps and frames:
+    if not duration and not total and fps and frames:
         duration = frames / fps
+    duration = duration + _stream_offset(v, container) if duration else total
     if not width or not height or width * height > _MAX_PIXELS or not 0 < duration <= 86400:
         raise TgMcpError("VIDEO_UNSUPPORTED", "Missing duration or unsupported video dimensions.")
     return Video(
@@ -140,6 +152,7 @@ async def probe(path: Path) -> Video:
         frames,
         bool(a),
         _positive_number(a.get("duration")) or total or duration,
+        _stream_offset(a, container),
     )
 
 

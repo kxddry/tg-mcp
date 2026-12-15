@@ -28,14 +28,14 @@ def _parse_raw_seconds(value: object) -> float | None:
     return float(value)
 
 
-def normalize_segments(raw: object) -> list[dict[str, Any]]:
+def normalize_segments(raw: object, *, offset: float = 0.0) -> list[dict[str, Any]]:
     """Normalize provider speech segments into a bounded, sorted list of {start, end, text} dicts.
 
     Invalid entries (non-mappings, missing/non-numeric/bool/NaN/Inf/negative/oversized timestamps,
     inverted end < start, missing/non-string/empty/overlong text) are dropped without fabricating
     timestamps. Output is stably sorted by (start, end) and capped by count and UTF-8 JSON byte size.
     """
-    if not isinstance(raw, (list, tuple)):
+    if not isinstance(raw, (list, tuple)) or _parse_raw_seconds(offset) is None:
         return []
 
     valid: list[dict[str, Any]] = []
@@ -47,7 +47,12 @@ def normalize_segments(raw: object) -> list[dict[str, Any]]:
 
         start_raw = _parse_raw_seconds(item.get("start"))
         end_raw = _parse_raw_seconds(item.get("end"))
-        if start_raw is None or end_raw is None or end_raw < start_raw:
+        if (
+            start_raw is None
+            or end_raw is None
+            or end_raw < start_raw
+            or end_raw + offset > MAX_TIMESTAMP_SECONDS
+        ):
             continue
 
         raw_text = item.get("text")
@@ -58,7 +63,11 @@ def normalize_segments(raw: object) -> list[dict[str, Any]]:
             continue
 
         valid.append(
-            {"start": round(start_raw, 3) or 0.0, "end": round(end_raw, 3) or 0.0, "text": clean_text}
+            {
+                "start": round(start_raw + offset, 3) or 0.0,
+                "end": round(end_raw + offset, 3) or 0.0,
+                "text": clean_text,
+            }
         )
 
     valid.sort(key=lambda seg: (seg["start"], seg["end"]))

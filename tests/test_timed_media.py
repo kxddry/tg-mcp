@@ -1,5 +1,6 @@
 """Opt-in STT, source validation and alignment with local video frames."""
 
+import subprocess
 from dataclasses import replace
 
 import httpx
@@ -167,3 +168,61 @@ async def test_video_uses_extracted_audio_and_local_overlap_only(stt, tmp_path):
         assert data["transcribe_skipped"] == "visual_only" and data["segments"] == expected
         assert data["cached"] and "transcript" not in data
     assert len(uploads) == 1
+
+
+@video_tools
+@pytest.mark.parametrize("delay_video", [False, True])
+async def test_container_offsets_align_speech_with_the_whole_video(stt, tmp_path, delay_video):
+    s, _, c, uploads, response = stt
+    path = tmp_path / "offset.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-filter_threads",
+            "1",
+            "-itsoffset",
+            "1" if delay_video else "0",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=256x144:r=10:d=3",
+            "-itsoffset",
+            "0" if delay_video else "1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=900:duration=2",
+            "-fps_mode",
+            "passthrough",
+            "-c:a",
+            "aac",
+            "-c:v",
+            "mpeg4",
+            "-threads",
+            "1",
+            str(path),
+        ],
+        check=True,
+        timeout=10,
+    )
+    c.media_bytes[20] = path.read_bytes()
+    c.messages_by_chat[101] = [
+        _make_doc_msg(
+            20,
+            101,
+            mime_type="video/mp4",
+            size=path.stat().st_size,
+            extra_attrs=[t.DocumentAttributeVideo(3, 256, 144)],
+        )
+    ]
+    response.update(text="first", segments=[FIRST])
+    full = (await call_json(s, "media", dict(TIMED, action="inspect")))["data"]
+    assert full["duration"] == (4 if delay_video else 3)
+    assert full["frame_manifest"][-1]["time_sec"] == (3.9 if delay_video else 2.9)
+    assert full["segments"][0]["start"] == pytest.approx(0 if delay_video else 1, abs=0.03)
+    assert full["segments"][0]["end"] == pytest.approx(1.5 if delay_video else 2.5, abs=0.03)
+    direct = (await call_json(s, "media", dict(TIMED, force=True)))["data"]
+    assert direct["segments"] == full["segments"] and len(uploads) == 2

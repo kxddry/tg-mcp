@@ -1032,6 +1032,7 @@ async def _transcribe_local_file(
     audio_path: Path,
     *,
     source_id: str | None,
+    audio_offset: float = 0.0,
     mime: str = "",
     automatic: bool = False,
     timestamps: bool = False,
@@ -1075,7 +1076,7 @@ async def _transcribe_local_file(
                 value = payload.get("text") if isinstance(payload, dict) else None
                 transcript = sanitize_text(value) if isinstance(value, str) else ""
                 if isinstance(payload, dict):
-                    segments = normalize_segments(payload.get("segments"))
+                    segments = normalize_segments(payload.get("segments"), offset=audio_offset)
             elif not ctype or ctype.startswith("text/plain"):
                 transcript = sanitize_text(resp.text)
             else:
@@ -1136,10 +1137,12 @@ async def transcribe_media(
             max_bytes=MAX_TRANSCRIBE_BYTES,
         )
         mime = info.get("mime", "")
+        audio_offset = 0.0
         if kind in _MOTION_TYPES:
             async with ctx.decode_lock:
                 video = await motion.probe(path)
                 path = await motion.extract_audio(path, video)
+                audio_offset = video.audio_offset
                 mime = "audio/mpeg"
         return await _transcribe_local_file(
             ctx,
@@ -1148,6 +1151,7 @@ async def transcribe_media(
             cache_id,
             path,
             source_id=media_source_id(downloadable),
+            audio_offset=audio_offset,
             mime=mime,
             automatic=automatic,
             timestamps=timestamps,
@@ -1309,6 +1313,7 @@ async def _inspect_video(
                                 track,
                                 mime="audio/mpeg",
                                 source_id=source,
+                                audio_offset=preview.video.audio_offset,
                                 timestamps=timestamps,
                             )
                             extra.update(transcript.fields(cached=False, timestamps=timestamps))
