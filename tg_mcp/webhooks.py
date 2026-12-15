@@ -869,7 +869,8 @@ def _watch_matches_event(watch: Mapping[str, Any], event: EventRecord) -> bool:
 
 
 def _serialize_event_for_webhook(event: EventRecord) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
+        "kind": event.kind,
         "msg_id": event.msg_id,
         "date_utc": event.date_utc,
         "sender_id": event.sender_id,
@@ -881,6 +882,11 @@ def _serialize_event_for_webhook(event: EventRecord) -> dict[str, Any]:
         "topic_id": event.topic_id,
         "reply_to_id": event.reply_to_id,
     }
+    if event.reactions is not None:
+        out["reactions"] = event.reactions
+    if event.recent_reactions:
+        out["recent_reactions"] = event.recent_reactions
+    return out
 
 
 def _sign_body(secret: str, body_bytes: bytes) -> str:
@@ -973,7 +979,7 @@ class WebhookDispatcher:
     async def on_event(self, event: EventRecord) -> None:
         if self._stopped:
             return
-        if event.kind != "new":
+        if event.kind not in {"new", "reaction"}:
             return
 
         if self._policy.enabled:
@@ -1179,7 +1185,10 @@ class WebhookDispatcher:
             chat_id = int(last_ev.chat_id)
             topic_id = watch["topic_id"] if watch["topic_id"] is not None else last_ev.topic_id
             coalesce_key = f"tg:{watch_id}:{account}:{chat_id}"
-            replay_key = f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}"
+            if last_ev.kind == "reaction":
+                replay_key = f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}:r:{last_ev.seq}"
+            else:
+                replay_key = f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}"
 
             payload: dict[str, Any] = {
                 "event": "telegram.messages",

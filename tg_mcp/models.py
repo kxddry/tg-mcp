@@ -39,7 +39,7 @@ class EventRecord:
 
     seq: int
     account: str
-    kind: str  # "new" | "edit" | "delete"
+    kind: str  # "new" | "edit" | "delete" | "reaction"
     chat_id: int
     chat_type: str
     chat_title: str
@@ -56,6 +56,8 @@ class EventRecord:
     reply_to_id: int | None = None
     text: str = ""
     media_type: str | None = None
+    reactions: list[dict[str, Any]] | None = None
+    recent_reactions: list[dict[str, Any]] | None = None
 
     def to_dict(self, include_text: bool = True) -> dict[str, Any]:
         d = asdict(self)

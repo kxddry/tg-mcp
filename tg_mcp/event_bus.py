@@ -66,6 +66,8 @@ class EventBus:
         reply_to_id: int | None = None,
         text: str = "",
         media_type: str | None = None,
+        reactions: list[dict[str, Any]] | None = None,
+        recent_reactions: list[dict[str, Any]] | None = None,
     ) -> EventRecord:
         """Assign the next monotonic sequence number, buffer the event, and wake waiters."""
         norm_chat_username = (
@@ -93,6 +95,8 @@ class EventBus:
                 reply_to_id=reply_to_id,
                 text=text,
                 media_type=media_type,
+                reactions=reactions,
+                recent_reactions=recent_reactions,
             )
             self._events.append(record)
             self._cond.notify_all()

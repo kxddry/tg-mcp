@@ -2144,3 +2144,278 @@ async def test_live_raw_updates_read_unread_mark_draft_and_notify(tmp_path: Path
         ]
 
         await syncer.stop()
+
+
+async def test_live_reaction_events_diff_direction_and_policy(tmp_path: Path) -> None:
+    from tg_mcp.tools.serializers import mark_channel_id
+
+    db_path = tmp_path / "mirror.sqlite3"
+    with MirrorStore(db_path) as store:
+        client = FakeClient()
+        runtime = FakeRuntime(
+            config=AccountConfig(label="main", api_id=1, api_hash="h"),
+            client=client,
+            user_id=999,
+            username="me",
+        )
+        pool = FakePool([runtime])
+        bus = FakeBus()
+
+        store.upsert_chats(
+            "main",
+            [
+                {
+                    "chat_id": 101,
+                    "chat_type": "user",
+                    "title": "Alice",
+                    "username": "alice",
+                },
+                {
+                    "chat_id": -100500,
+                    "chat_type": "channel",
+                    "title": "News",
+                    "username": "news",
+                },
+            ],
+        )
+
+        syncer = MirrorSyncer(
+            pool,
+            store,
+            bus,
+            FakeFloodGate(),
+            ChatAccessPolicy([]),
+            _make_config(db_path, sync_enabled=False),
+        )
+        await syncer.start()
+
+        t1 = datetime(2026, 12, 15, 13, 0, 0, tzinfo=UTC)
+        t2 = datetime(2026, 12, 15, 13, 0, 5, tzinfo=UTC)
+
+        # 1. Incoming reaction from Alice -> out=False, sender_id=101, sender_name="Alice"
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=55,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="😆"), count=1)],
+                    recent_reactions=[
+                        types.MessagePeerReaction(
+                            peer_id=types.PeerUser(101),
+                            date=t1,
+                            reaction=types.ReactionEmoji(emoticon="😆"),
+                            unread=True,
+                            my=False,
+                        )
+                    ],
+                ),
+            ),
+        )
+        assert len(bus.events) == 1
+        ev1 = bus.events[-1]
+        assert ev1["kind"] == "reaction"
+        assert ev1["chat_id"] == 101
+        assert ev1["msg_id"] == 55
+        assert ev1["out"] is False
+        assert ev1["sender_id"] == 101
+        assert ev1["sender_name"] == "Alice"
+        assert ev1["text"] == "[reaction 😆]"
+        assert ev1["reactions"] == [{"emoji": "😆", "count": 1}]
+        assert ev1["recent_reactions"][0]["peer_id"] == 101
+
+        # 2. Duplicate/read-receipt update (only unread flipped) -> suppressed!
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=55,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="😆"), count=1)],
+                    recent_reactions=[
+                        types.MessagePeerReaction(
+                            peer_id=types.PeerUser(101),
+                            date=t1,
+                            reaction=types.ReactionEmoji(emoticon="😆"),
+                            unread=False,
+                            my=False,
+                        )
+                    ],
+                ),
+            ),
+        )
+        assert len(bus.events) == 1
+
+        # 3. Own reaction added on the SAME message -> diff detects only my reaction -> out=True!
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=55,
+                reactions=types.MessageReactions(
+                    results=[
+                        types.ReactionCount(reaction=types.ReactionEmoji(emoticon="😆"), count=1),
+                        types.ReactionCount(
+                            reaction=types.ReactionEmoji(emoticon="👍"), count=1, chosen_order=0
+                        ),
+                    ],
+                    recent_reactions=[
+                        types.MessagePeerReaction(
+                            peer_id=types.PeerUser(999),
+                            date=t2,
+                            reaction=types.ReactionEmoji(emoticon="👍"),
+                            my=True,
+                        ),
+                        types.MessagePeerReaction(
+                            peer_id=types.PeerUser(101),
+                            date=t1,
+                            reaction=types.ReactionEmoji(emoticon="😆"),
+                            my=False,
+                        ),
+                    ],
+                ),
+            ),
+        )
+        assert len(bus.events) == 2
+        ev2 = bus.events[-1]
+        assert ev2["out"] is True
+        assert ev2["sender_id"] == 999
+        assert ev2["text"] == "[reaction 👍]"
+
+        # 4. Own reaction removed -> out=True, removed text
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=55,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="😆"), count=1)],
+                    recent_reactions=[
+                        types.MessagePeerReaction(
+                            peer_id=types.PeerUser(101),
+                            date=t1,
+                            reaction=types.ReactionEmoji(emoticon="😆"),
+                            my=False,
+                        )
+                    ],
+                ),
+            ),
+        )
+        assert len(bus.events) == 3
+        ev3 = bus.events[-1]
+        assert ev3["out"] is True
+        assert ev3["sender_id"] == 999
+        assert ev3["text"] == "[reaction removed 👍]"
+
+        # 5. Alice removes her reaction -> out=False, sender_id=101
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=55,
+                reactions=types.MessageReactions(results=[], recent_reactions=[]),
+            ),
+        )
+        assert len(bus.events) == 4
+        ev4 = bus.events[-1]
+        assert ev4["out"] is False
+        assert ev4["sender_id"] == 101
+        assert ev4["text"] == "[reaction removed 😆]"
+        assert ev4["reactions"] == []
+
+        # 6. Channel reaction without recent_reactions (counts only)
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerChannel(500),
+                msg_id=10,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="🔥"), count=3)],
+                ),
+            ),
+        )
+        assert len(bus.events) == 5
+        assert bus.events[-1]["out"] is False
+        assert bus.events[-1]["text"] == "[reaction 🔥]"
+
+        # Own reaction on same channel post flips chosen_order -> out=True
+        await client.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerChannel(500),
+                msg_id=10,
+                reactions=types.MessageReactions(
+                    results=[
+                        types.ReactionCount(
+                            reaction=types.ReactionEmoji(emoticon="🔥"), count=4, chosen_order=0
+                        )
+                    ],
+                ),
+            ),
+        )
+        assert len(bus.events) == 6
+        assert bus.events[-1]["out"] is True
+
+        await syncer.stop()
+
+    # 7. Chat & topic allowlist blocks disallowed reaction updates
+    with MirrorStore(tmp_path / "scoped.sqlite3") as store2:
+        client2 = FakeClient()
+        runtime2 = FakeRuntime(
+            config=AccountConfig(label="main", api_id=1, api_hash="h"),
+            client=client2,
+            user_id=999,
+            username="me",
+        )
+        pool2 = FakePool([runtime2])
+        bus2 = FakeBus()
+        syncer2 = MirrorSyncer(
+            pool2,
+            store2,
+            bus2,
+            FakeFloodGate(),
+            ChatAccessPolicy([f"{mark_channel_id(800)}:10"]),
+            _make_config(tmp_path / "scoped.sqlite3", sync_enabled=False),
+        )
+        await syncer2.start()
+
+        # Disallowed chat 101 -> dropped
+        await client2.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerUser(101),
+                msg_id=1,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="👍"), count=1)]
+                ),
+            ),
+        )
+        # Disallowed topic 20 in -100800 -> dropped
+        await client2.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerChannel(800),
+                msg_id=2,
+                top_msg_id=20,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="👍"), count=1)]
+                ),
+            ),
+        )
+        assert bus2.events == []
+
+        # Allowed topic 10 in -100800 -> emitted
+        await client2.emit(
+            events.Raw,
+            types.UpdateMessageReactions(
+                peer=types.PeerChannel(800),
+                msg_id=3,
+                top_msg_id=10,
+                reactions=types.MessageReactions(
+                    results=[types.ReactionCount(reaction=types.ReactionEmoji(emoticon="🤝"), count=1)]
+                ),
+            ),
+        )
+        assert len(bus2.events) == 1
+        assert bus2.events[0]["topic_id"] == 10
+        await syncer2.stop()

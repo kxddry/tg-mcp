@@ -42,7 +42,7 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
   - `execute_readonly_sql(...)`: opens `file:<path>?mode=ro`, sets `PRAGMA query_only = ON`, validates single `SELECT`/`WITH` statements, installs `set_authorizer` (allowing only `SQLITE_SELECT`, `SQLITE_READ`, `SQLITE_FUNCTION`, `SQLITE_RECURSIVE`, internal FTS5 `PRAGMA main.data_version`, and `pragma_table_info`/`pragma_table_xinfo`; denying `load_extension`, `zeroblob`, `randomblob`), enforces `SQLITE_LIMIT_LENGTH`, `SQLITE_LIMIT_LIKE_PATTERN_LENGTH`, `SQLITE_LIMIT_EXPR_DEPTH`, VM `set_progress_handler` step limits, and row/byte caps.
   - Automatically refuses execution (`SQL_DISABLED_WITH_CHAT_ALLOWLIST`) when `ChatAccessPolicy.enabled` is `True`.
 - `tg_mcp/syncer.py`:
-  - `MirrorSyncer`: initial bounded bootstrap sync, periodic refresh, forum topic reconciliation, live Telethon `NewMessage` / `MessageEdited` / `MessageDeleted` handlers forwarding into `MirrorStore`, `EventBus`, `InMemorySubscriptionBus`, and `WebhookDispatcher`.
+  - `MirrorSyncer`: initial bounded bootstrap sync, periodic refresh, forum topic reconciliation, live Telethon `NewMessage` / `MessageEdited` / `MessageDeleted` / `UpdateMessageReactions` handlers forwarding into `MirrorStore`, `EventBus`, `InMemorySubscriptionBus`, and `WebhookDispatcher`.
   - Strictly respects `FloodGate` and `ChatAccessPolicy`.
 
 ### Persistent Webhook Watches

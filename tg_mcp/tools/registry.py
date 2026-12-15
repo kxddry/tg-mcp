@@ -406,7 +406,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=wait_name,
             description=(
-                "Wait for live Telegram events (new, edit, delete) from the in-memory 2000-event bus.\n"
+                "Wait for live Telegram events (new, edit, delete, reaction) from the in-memory 2000-event bus.\n"
                 "Omit account to watch all accounts; pass after_seq=-1 for future events or last_seq + boot_id to resume without gaps.\n"
                 "Supports settle_sec burst batching and optional chat filtering."
             ),
@@ -602,7 +602,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=watch_name,
             description=(
-                "Manage persistent webhook watches that wake an agent (e.g. T3 Code schedule_task webhook) on new Telegram messages.\n"
+                "Manage persistent webhook watches that wake an agent (e.g. T3 Code schedule_task webhook) on new Telegram messages and reactions.\n"
                 "action: list, create (requires webhook_url), delete (requires watch_id), or test (requires watch_id).\n"
                 "Supports account/chat/topic/sender/direction/contains filters, settle_sec burst debounce, one_shot, ttl_sec, and HMAC secret."
             ),

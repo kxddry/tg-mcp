@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +26,8 @@ from tg_mcp.tools.serializers import (
     entity_id,
     entity_title,
     entity_username,
+    extract_reactions,
+    extract_recent_reactions,
     folder_matches_chat,
     folder_to_mirror_row,
     mark_channel_id,
@@ -42,6 +45,8 @@ from tg_mcp.tools.serializers import (
 
 logger = logging.getLogger(__name__)
 
+_MAX_REACTION_STATE_CACHE = 4096
+
 _RAW_UPDATE_TYPES: tuple[type, ...] = (
     types.UpdateReadHistoryInbox,
     types.UpdateReadChannelInbox,
@@ -49,6 +54,7 @@ _RAW_UPDATE_TYPES: tuple[type, ...] = (
     types.UpdateDialogUnreadMark,
     types.UpdateDraftMessage,
     types.UpdateNotifySettings,
+    types.UpdateMessageReactions,
 )
 
 
@@ -193,6 +199,7 @@ class MirrorSyncer:
         self._synced_topics: int = 0
         self._account_status: dict[str, dict[str, Any]] = {}
         self._chat_types: dict[tuple[str, int], str] = {}
+        self._reaction_state: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
 
         # Track (account, id(client)) -> registered (client, callback, event_builder)
         self._attached_clients: set[tuple[str, int]] = set()
@@ -692,10 +699,227 @@ class MirrorSyncer:
                     if hasattr(self._mirror, "update_chat_mute"):
                         await asyncio.to_thread(self._mirror.update_chat_mute, account, cid, muted)
                     return
+
+            if isinstance(upd, types.UpdateMessageReactions) or upd_name == "UpdateMessageReactions":
+                await self._handle_reaction_event(runtime, upd)
+                return
         except Exception as exc:
             self._last_error = f"event_raw: {exc}"
             self._record_account_error(account, f"event_raw: {exc}")
             logger.exception("Error handling live raw update for account %s", account)
+
+    async def _handle_reaction_event(self, runtime: Any, upd: Any) -> None:
+        account = runtime.config.label
+        peer = getattr(upd, "peer", None)
+        cid = entity_id(peer)
+        raw_msg_id = getattr(upd, "msg_id", None)
+        if cid is None or raw_msg_id is None:
+            return
+        cid = int(cid)
+        msg_id = int(raw_msg_id)
+
+        chat_info: dict[str, Any] | None = None
+        if hasattr(self._mirror, "get_chat_info"):
+            chat_info = await asyncio.to_thread(self._mirror.get_chat_info, account, cid)
+        elif hasattr(self._mirror, "get_chat_sync_meta"):
+            meta = await asyncio.to_thread(self._mirror.get_chat_sync_meta, account, cid)
+            if meta is not None:
+                chat_info = {"is_forum": bool(meta.get("is_forum"))}
+
+        chat_username = chat_info.get("username") if chat_info else None
+        if not self._policy.is_chat_allowed(chat_id=cid, username=chat_username):
+            return
+
+        chat_title = str(chat_info.get("title") or "") if chat_info else ""
+        chat_type = (
+            (chat_info.get("chat_type") if chat_info else None)
+            or self._chat_types.get((account, cid))
+            or (
+                "user"
+                if isinstance(peer, types.PeerUser) or type(peer).__name__ == "PeerUser"
+                else "group"
+                if isinstance(peer, types.PeerChat) or type(peer).__name__ == "PeerChat"
+                else "channel"
+                if isinstance(peer, types.PeerChannel) or type(peer).__name__ == "PeerChannel"
+                else "unknown"
+            )
+        )
+        is_forum = bool(chat_info.get("is_forum")) if chat_info else False
+
+        raw_top = getattr(upd, "top_msg_id", None)
+        topic_id: int | None
+        if raw_top is not None:
+            topic_id = int(raw_top)
+        elif is_forum:
+            mirrored_topic = (
+                await asyncio.to_thread(self._mirror.get_message_topic_id, account, cid, msg_id)
+                if hasattr(self._mirror, "get_message_topic_id")
+                else None
+            )
+            topic_id = mirrored_topic if mirrored_topic is not None else 1
+        else:
+            topic_id = None
+
+        scoped_topics = self._policy.allowed_topics_for(chat_id=cid, username=chat_username)
+        if scoped_topics is not None and topic_id not in scoped_topics:
+            return
+
+        reactions_list = extract_reactions(upd)
+        recent_list = extract_recent_reactions(upd)
+        my_uid_raw = getattr(runtime, "user_id", None)
+        my_uid = int(my_uid_raw) if isinstance(my_uid_raw, int) and not isinstance(my_uid_raw, bool) else None
+
+        cur_recent: list[tuple[int | None, str, bool]] = []
+        for entry in recent_list:
+            pid_raw = entry.get("peer_id")
+            pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
+            emo = str(entry.get("emoji") or "")
+            is_mine = bool(entry.get("my")) or (my_uid is not None and pid is not None and pid == my_uid)
+            cur_recent.append((pid, emo, is_mine))
+
+        cur_counts: dict[str, tuple[int, bool]] = {
+            str(r.get("emoji") or ""): (int(r.get("count") or 0), bool(r.get("chosen")))
+            for r in reactions_list
+        }
+
+        state_key = (account, cid, msg_id)
+        prev = self._reaction_state.get(state_key)
+        self._reaction_state[state_key] = {"recent": cur_recent, "counts": cur_counts}
+        self._reaction_state.move_to_end(state_key)
+        while len(self._reaction_state) > _MAX_REACTION_STATE_CACHE:
+            self._reaction_state.popitem(last=False)
+
+        if prev is not None and prev["recent"] == cur_recent and prev["counts"] == cur_counts:
+            return
+
+        out = False
+        sender_id: int | None = None
+        summary_emojis: list[str] = []
+        removed_only = False
+        event_date: str | None = None
+
+        if prev is not None:
+            prev_recent: list[tuple[int | None, str, bool]] = prev["recent"]
+            prev_recent_set = {(p, e) for p, e, _ in prev_recent}
+            cur_recent_set = {(p, e) for p, e, _ in cur_recent}
+            added_recent = [it for it in cur_recent if (it[0], it[1]) not in prev_recent_set]
+            removed_recent = [it for it in prev_recent if (it[0], it[1]) not in cur_recent_set]
+
+            if added_recent:
+                non_mine = [it for it in added_recent if not it[2]]
+                chosen = non_mine if non_mine else added_recent
+                out = not bool(non_mine)
+                sender_id = chosen[0][0] if chosen[0][0] is not None else (my_uid if out else None)
+                summary_emojis = [it[1] for it in chosen if it[1]]
+            elif removed_recent:
+                non_mine = [it for it in removed_recent if not it[2]]
+                chosen = non_mine if non_mine else removed_recent
+                out = not bool(non_mine)
+                sender_id = chosen[0][0] if chosen[0][0] is not None else (my_uid if out else None)
+                summary_emojis = [it[1] for it in chosen if it[1]]
+                removed_only = True
+            else:
+                prev_counts: dict[str, tuple[int, bool]] = prev["counts"]
+                all_emojis = set(prev_counts) | set(cur_counts)
+                added_emojis: list[str] = []
+                removed_emojis: list[str] = []
+                my_changed = False
+                other_changed = False
+                for emo in sorted(all_emojis):
+                    pc, p_chosen = prev_counts.get(emo, (0, False))
+                    cc, c_chosen = cur_counts.get(emo, (0, False))
+                    delta = cc - pc
+                    if delta > 0:
+                        added_emojis.append(emo)
+                    elif delta < 0:
+                        removed_emojis.append(emo)
+                    expected_my_delta = (1 if c_chosen else 0) - (1 if p_chosen else 0)
+                    if expected_my_delta != 0:
+                        my_changed = True
+                    if delta != expected_my_delta:
+                        other_changed = True
+                if my_changed and not other_changed:
+                    out = True
+                    sender_id = my_uid
+                if added_emojis:
+                    summary_emojis = added_emojis
+                else:
+                    summary_emojis = removed_emojis
+                    removed_only = True
+        else:
+            if recent_list:
+                dated = [r for r in recent_list if isinstance(r.get("date"), str) and r["date"]]
+                newest = max(dated, key=lambda r: str(r["date"])) if dated else recent_list[0]
+                pid_raw = newest.get("peer_id")
+                pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) else None
+                is_mine = bool(newest.get("my")) or (my_uid is not None and pid is not None and pid == my_uid)
+                out = is_mine
+                sender_id = pid if pid is not None else (my_uid if is_mine else None)
+                if newest.get("emoji"):
+                    summary_emojis = [str(newest["emoji"])]
+                if isinstance(newest.get("date"), str) and newest["date"]:
+                    event_date = newest["date"]
+            elif reactions_list:
+                only_mine = all(
+                    bool(r.get("chosen")) and int(r.get("count") or 0) == 1 for r in reactions_list
+                )
+                out = only_mine
+                sender_id = my_uid if only_mine else None
+                summary_emojis = [str(r["emoji"]) for r in reactions_list if r.get("emoji")]
+            else:
+                removed_only = True
+
+        if event_date is None and recent_list and not removed_only:
+            for r in recent_list:
+                if sender_id is not None and r.get("peer_id") == sender_id and r.get("date"):
+                    event_date = str(r["date"])
+                    break
+        date_utc = event_date or _utc_now()
+
+        sender_name = ""
+        sender_username: str | None = None
+        sender_bot = False
+        if sender_id is not None:
+            if sender_id == cid and chat_type in {"user", "bot"}:
+                sender_name = chat_title
+                sender_username = chat_username
+                sender_bot = chat_type == "bot"
+            elif hasattr(self._mirror, "get_contact_info"):
+                cinfo = await asyncio.to_thread(self._mirror.get_contact_info, account, sender_id)
+                if cinfo is not None:
+                    sender_name = str(cinfo.get("name") or "")
+                    sender_username = cinfo.get("username")
+                    sender_bot = bool(cinfo.get("is_bot"))
+
+        if removed_only:
+            text = (
+                f"[reaction removed {' '.join(summary_emojis)}]" if summary_emojis else "[reaction removed]"
+            )
+        else:
+            text = f"[reaction {' '.join(summary_emojis)}]" if summary_emojis else "[reaction]"
+
+        addressed = (not out) and (chat_type in {"user", "bot"})
+
+        await self._publish_event(
+            account=account,
+            kind="reaction",
+            chat_id=cid,
+            chat_type=chat_type,
+            chat_title=chat_title,
+            chat_username=chat_username,
+            msg_id=msg_id,
+            date_utc=date_utc,
+            sender_id=sender_id,
+            sender_name=sender_name,
+            sender_username=sender_username,
+            sender_bot=sender_bot,
+            out=out,
+            addressed=addressed,
+            topic_id=topic_id,
+            text=text,
+            reactions=reactions_list,
+            recent_reactions=recent_list or None,
+        )
 
     async def _acquire(self, account: str, category: str, *, peer_key: str | None = None) -> None:
         if self._floodgate is None:

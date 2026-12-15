@@ -982,3 +982,92 @@ async def test_dispatcher_account_topic_sender_direction_and_include_disabled(tm
 
     await dispatcher.stop()
     store.close()
+
+
+async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_path: Path) -> None:
+    store = WatchStore(tmp_path / "watches.sqlite3")
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    cfg = WebhookConfig(db_path=tmp_path / "watches.sqlite3")
+
+    deliveries: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        deliveries.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200)
+
+    dispatcher = WebhookDispatcher(
+        store=store,
+        config=cfg,
+        policy=ChatAccessPolicy(()),
+        audit=audit,
+        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    watch = store.create_watch(
+        webhook_url="http://127.0.0.1:3773/fedos",
+        name="fedos-chat",
+        account="personal",
+        chat_id=739175805,
+        direction="incoming",
+        settle_sec=0.0,
+        one_shot=False,
+    )
+
+    # 1. Original incoming message on msg_id=500
+    await dispatcher.on_event(
+        _make_event(seq=1, account="personal", chat_id=739175805, msg_id=500, out=False, text="ахах")
+    )
+    await _wait_for(lambda: len(deliveries) == 1)
+    assert deliveries[0]["replay_key"] == f"tg:{watch['id']}:personal:739175805:500"
+    assert deliveries[0]["messages"][0]["kind"] == "new"
+
+    # 2. Outgoing own reaction on msg_id=500 -> ignored by direction="incoming"
+    own_react = EventRecord(
+        seq=2,
+        account="personal",
+        kind="reaction",
+        chat_id=739175805,
+        chat_type="user",
+        chat_title="Fedos",
+        msg_id=500,
+        date_utc="2026-12-15T13:40:00Z",
+        sender_id=999,
+        out=True,
+        text="[reaction 👍]",
+        reactions=[{"emoji": "👍", "count": 1, "chosen": True}],
+    )
+    await dispatcher.on_event(own_react)
+    await asyncio.sleep(0.05)
+    assert len(deliveries) == 1
+
+    # 3. Incoming reaction on msg_id=500 -> delivered with unique replay_key and reaction details
+    incoming_react = EventRecord(
+        seq=3,
+        account="personal",
+        kind="reaction",
+        chat_id=739175805,
+        chat_type="user",
+        chat_title="Fedos",
+        msg_id=500,
+        date_utc="2026-12-15T13:40:05Z",
+        sender_id=739175805,
+        sender_name="Fedos",
+        out=False,
+        text="[reaction 😆]",
+        reactions=[{"emoji": "😆", "count": 1}],
+        recent_reactions=[{"peer_id": 739175805, "emoji": "😆", "date": "2026-12-15T13:40:05Z"}],
+    )
+    await dispatcher.on_event(incoming_react)
+    await _wait_for(lambda: len(deliveries) == 2)
+    assert deliveries[1]["replay_key"] == f"tg:{watch['id']}:personal:739175805:500:r:3"
+    assert deliveries[1]["replay_key"] != deliveries[0]["replay_key"]
+    msg_item = deliveries[1]["messages"][0]
+    assert msg_item["kind"] == "reaction"
+    assert msg_item["msg_id"] == 500
+    assert msg_item["text"] == "[reaction 😆]"
+    assert msg_item["reactions"] == [{"emoji": "😆", "count": 1}]
+    assert msg_item["recent_reactions"] == [
+        {"peer_id": 739175805, "emoji": "😆", "date": "2026-12-15T13:40:05Z"}
+    ]
+
+    await dispatcher.stop()
+    store.close()

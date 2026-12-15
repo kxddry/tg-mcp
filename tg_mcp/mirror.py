@@ -1552,6 +1552,83 @@ class MirrorStore:
                 "raw_dialog_unread_count": row["raw_dialog_unread_count"],
             }
 
+    def get_chat_info(self, account: str, chat_id: int) -> dict[str, Any] | None:
+        clean_account = sanitize_name(account)
+        cid = int(chat_id)
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT chat_type, title, username, is_forum
+                FROM chats
+                WHERE account = ? AND chat_id = ?
+                LIMIT 1
+                """,
+                (clean_account, cid),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "chat_type": str(row["chat_type"] or "unknown"),
+                "title": str(row["title"] or ""),
+                "username": row["username"],
+                "is_forum": bool(row["is_forum"]),
+            }
+
+    def get_contact_info(self, account: str, user_id: int) -> dict[str, Any] | None:
+        clean_account = sanitize_name(account)
+        uid = int(user_id)
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT first_name, last_name, username, is_bot
+                FROM contacts
+                WHERE account = ? AND user_id = ?
+                LIMIT 1
+                """,
+                (clean_account, uid),
+            ).fetchone()
+            if row is not None:
+                first = str(row["first_name"] or "")
+                last = str(row["last_name"] or "")
+                full = " ".join(part for part in (first, last) if part).strip()
+                return {
+                    "name": sanitize_name(full or (row["username"] or "")),
+                    "username": row["username"],
+                    "is_bot": bool(row["is_bot"]),
+                }
+            chat_row = self._conn.execute(
+                """
+                SELECT title, username, chat_type
+                FROM chats
+                WHERE account = ? AND chat_id = ?
+                LIMIT 1
+                """,
+                (clean_account, uid),
+            ).fetchone()
+            if chat_row is not None:
+                return {
+                    "name": sanitize_name(str(chat_row["title"] or chat_row["username"] or "")),
+                    "username": chat_row["username"],
+                    "is_bot": str(chat_row["chat_type"] or "") == "bot",
+                }
+            return None
+
+    def get_message_topic_id(self, account: str, chat_id: int, msg_id: int) -> int | None:
+        clean_account = sanitize_name(account)
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT topic_id
+                FROM messages
+                WHERE account = ? AND chat_id = ? AND msg_id = ?
+                LIMIT 1
+                """,
+                (clean_account, int(chat_id), int(msg_id)),
+            ).fetchone()
+            if row is None or row["topic_id"] is None:
+                return None
+            return int(row["topic_id"])
+
     def get_cached_topics(
         self,
         account: str,

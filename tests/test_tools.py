@@ -862,7 +862,16 @@ async def test_tg_messages_filters_reactions_buttons_and_around(tmp_path: Path) 
             SimpleNamespace(
                 reaction=types.ReactionCustomEmoji(document_id=987654), count=2, chosen_order=None
             ),
-        ]
+        ],
+        recent_reactions=[
+            types.MessagePeerReaction(
+                peer_id=types.PeerUser(50),
+                date=datetime(2026, 12, 14, 9, 6, tzinfo=UTC),
+                reaction=types.ReactionEmoji(emoticon="🔥"),
+                my=True,
+                big=True,
+            )
+        ],
     )
     base_dt = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     client.messages_by_chat[cid] = [
@@ -907,6 +916,9 @@ async def test_tg_messages_filters_reactions_buttons_and_around(tmp_path: Path) 
     assert m5["links"] == ["https://example.org/5"]
     assert m5["custom_emojis"][0]["document_id"] == 12345
     assert m5["reactions"][0] == {"emoji": "🔥", "count": 7, "chosen": True}
+    assert m5["recent_reactions"] == [
+        {"peer_id": 50, "emoji": "🔥", "date": "2026-12-14T09:06:00Z", "my": True, "big": True}
+    ]
     assert m5["buttons"][0][0] == {"text": "Open", "url": "https://example.com"}
     assert m5["buttons"][0][1] == {"text": "Approve", "callback_data": "ok:1"}
     assert m5["read_by"][0]["user_id"] == 77

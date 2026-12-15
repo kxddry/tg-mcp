@@ -653,9 +653,27 @@ def extract_reply_to(msg: Any, *, is_forum: bool = False) -> int | None:
 extract_reply_to_id = extract_reply_to
 
 
+def _reaction_label(reaction: Any) -> str | None:
+    if reaction is None:
+        return None
+    if isinstance(reaction, types.ReactionEmoji) or hasattr(reaction, "emoticon"):
+        return str(getattr(reaction, "emoticon", ""))
+    if isinstance(reaction, types.ReactionCustomEmoji) or hasattr(reaction, "document_id"):
+        return f"custom:{reaction.document_id}"
+    if isinstance(reaction, types.ReactionPaid) or type(reaction).__name__ == "ReactionPaid":
+        return "paid"
+    if isinstance(reaction, str):
+        return reaction
+    return None
+
+
 def extract_reactions(msg: Any) -> list[dict[str, Any]]:
-    """Extract reaction counts and emoji identifiers from a Message."""
-    reactions_obj = getattr(msg, "reactions", None)
+    """Extract reaction counts and emoji identifiers from a Message or MessageReactions."""
+    reactions_obj = (
+        msg
+        if isinstance(msg, types.MessageReactions) or hasattr(msg, "results")
+        else getattr(msg, "reactions", None)
+    )
     if reactions_obj is None:
         return []
     results = getattr(reactions_obj, "results", reactions_obj)
@@ -666,22 +684,49 @@ def extract_reactions(msg: Any) -> list[dict[str, Any]]:
         if isinstance(item, dict):
             out.append(item)
             continue
-        r = getattr(item, "reaction", None)
-        label: str | None = None
-        if isinstance(r, types.ReactionEmoji) or hasattr(r, "emoticon"):
-            label = str(getattr(r, "emoticon", ""))
-        elif isinstance(r, types.ReactionCustomEmoji) or hasattr(r, "document_id"):
-            label = f"custom:{r.document_id}"
-        elif isinstance(r, types.ReactionPaid):
-            label = "paid"
-        elif isinstance(r, str):
-            label = r
+        label = _reaction_label(getattr(item, "reaction", None))
         entry: dict[str, Any] = {
             "emoji": label or "unknown",
             "count": int(getattr(item, "count", 0) or 0),
         }
         if getattr(item, "chosen_order", None) is not None or getattr(item, "chosen", False):
             entry["chosen"] = True
+        out.append(entry)
+    return out
+
+
+def extract_recent_reactions(msg: Any) -> list[dict[str, Any]]:
+    """Extract per-peer recent reactions (who reacted and when) when provided by Telegram."""
+    reactions_obj = (
+        msg
+        if isinstance(msg, types.MessageReactions) or hasattr(msg, "recent_reactions")
+        else getattr(msg, "reactions", None)
+    )
+    if reactions_obj is None:
+        return []
+    recent = getattr(reactions_obj, "recent_reactions", None)
+    if not isinstance(recent, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in recent:
+        if isinstance(item, dict):
+            out.append(dict(item))
+            continue
+        label = _reaction_label(getattr(item, "reaction", None))
+        peer_id = entity_id(getattr(item, "peer_id", None))
+        entry: dict[str, Any] = {
+            "peer_id": peer_id,
+            "emoji": label or "unknown",
+        }
+        date_iso = utc_iso(getattr(item, "date", None))
+        if date_iso is not None:
+            entry["date"] = date_iso
+        if getattr(item, "my", False):
+            entry["my"] = True
+        if getattr(item, "big", False):
+            entry["big"] = True
+        if getattr(item, "unread", False):
+            entry["unread"] = True
         out.append(entry)
     return out
 
@@ -1341,6 +1386,9 @@ def serialize_message(
 
     if include_reactions:
         out["reactions"] = extract_reactions(msg)
+        recent_reactions = extract_recent_reactions(msg)
+        if recent_reactions:
+            out["recent_reactions"] = recent_reactions
     if include_buttons:
         out["buttons"] = extract_buttons(msg)
     return out

@@ -79,7 +79,7 @@ tg-mcp --transport stdio --env-file .env
 | `search` | Read | Search across `my_chats`, `public_chats`, or global `public_posts` (Premium quota-checked with `check_only=true`; paid Stars are never spent). |
 | `people` | Read | `resolve`, `profile`, `contacts`, `aliases` (supports `account="all"`), `common_chats`, `photos`, and `stories` (`active`, `pinned`, `archive`, `feed`). |
 | `media` | Read / Download* | `info`, inline JPEG `view`, labeled JPEG contact `sheet`, PDF/text/video `inspect`, SQLite-cached STT `transcribe`, and sandboxed `download` (*requires download permission + `TELEGRAM_ALLOWED_ROOTS`). |
-| `wait` | Read | Long-poll live `new`, `edit`, and `delete` events from the 2,000-event ring buffer with `after_seq`/`boot_id` resumption and `settle_sec` burst batching. |
+| `wait` | Read | Long-poll live `new`, `edit`, `delete`, and `reaction` events from the 2,000-event ring buffer with `after_seq`/`boot_id` resumption and `settle_sec` burst batching. |
 | `batch` | Read | Declarative multi-step read-only pipeline (up to 8 steps) with `$step.path` / `$item.field` references, `for_each`, `where`, and `select`. Zero `eval`/`exec`. |
 | `health` | Read | Diagnostics: account status, mirror coverage, syncer state, `FloodGate` budgets, STT config, webhook stats, security policy, uptime, and RSS memory. |
 | `draft` | Opt-in Write | `list` (`account="all"` supported), `save`, and `clear` message drafts with optional `parse_mode`, `reply_to`, and `topic_id`. |
