@@ -238,3 +238,90 @@ async def test_folder_larger_than_one_supplement_page(tmp_path):
     assert not b["meta"]["truncated"]
     assert [row["id"] for response in [a, b] for row in response["data"]["chats"]] == list(range(2, 36))
     ctx.mirror.close()
+
+
+async def test_ranked_search_replays_partial_page_until_server_rate_is_consumed(tmp_path):
+    srv, ctx, _ = make_env(tmp_path)
+    seen = []
+    users = [t.User(1, access_hash=100), t.User(2, access_hash=200)]
+    page = [(1, 9), (2, 9), (1, 8)]
+
+    async def hook(req, default):
+        if not isinstance(req, fn.messages.SearchGlobalRequest):
+            return await default(req)
+        seen.append((req.offset_rate, req.offset_id, req.limit))
+        if req.offset_rate == 0:
+            rows = page[: req.limit]
+            rate = 555
+        else:
+            assert req.offset_rate == 555 and req.offset_id == 8 and req.offset_peer.user_id == 1
+            rows = [(2, 7)]
+            rate = None
+        return NS(
+            messages=[t.Message(mid, t.PeerUser(uid), NOW, message="hit") for uid, mid in rows],
+            users=users,
+            count=4,
+            next_rate=rate,
+        )
+
+    _install_hooked_client(ctx, hook)
+    args = dict(query="hit", limit=1, chat_type="user")
+    ids = []
+    cursors = []
+    for limit in [1, 1, 2]:
+        args["limit"] = limit
+        r = await call_json(srv, "search", args)
+        assert r["ok"], r
+        ids.extend((m["chat_id"], m["id"]) for m in r["data"]["results"])
+        args["cursor"] = r["meta"].get("next_cursor")
+        cursors.append(args["cursor"])
+    assert ids == [*page, (2, 7)]
+    assert seen == [(0, 0, 30)] * 3 + [(555, 8, 30)]
+    assert not r["meta"]["truncated"]
+    del page[0]
+    r = await call_json(srv, "search", dict(args, cursor=cursors[0]))
+    assert r["error"]["code"] == "INVALID_CURSOR"
+    ctx.mirror.close()
+
+
+@pytest.mark.parametrize("failure", ["disconnect", "timeout", "flood"])
+async def test_fanout_cursor_preserves_unavailable_account_position(tmp_path, failure):
+    srv, ctx, _ = make_env(tmp_path)
+    ready = [True, True]
+    problem = False
+
+    class Client(FakeTelegramClient):
+        async def __call__(self, req):
+            if isinstance(req, fn.messages.SearchGlobalRequest) and problem and self.index == 0:
+                if failure == "timeout":
+                    raise TimeoutError
+                raise TgMcpError("FLOOD_WAIT", "later", retry_after_sec=60)
+            return await super().__call__(req)
+
+    clients = [Client(), Client()]
+    for idx, cl in enumerate(clients):
+        cl.index = idx
+        peer = t.User(idx + 10, access_hash=1)
+        cl.messages_by_chat[idx + 10] = [
+            NS(chat=peer, chat_id=peer.id, id=i, date=NOW + timedelta(seconds=i * 2 + idx), raw_text="hit")
+            for i in [3, 2, 1]
+        ]
+    ctx.pool.iter_ready_runtimes = lambda: [
+        NS(client=cl, label=f"acc{i}", user_id=50 + i) for i, cl in enumerate(clients) if ready[i]
+    ]
+    args = dict(query="hit", account="all", limit=2)
+    a = await call_json(srv, "search", args)
+    problem = True
+    if failure == "disconnect":
+        ready[0] = False
+    b = await call_json(srv, "search", dict(args, cursor=a["meta"]["next_cursor"]))
+    assert b["meta"]["truncated"] and "acc0" in b["meta"]["account_errors"]
+    if failure == "flood":
+        assert b["meta"]["account_retry_after_sec"] == {"acc0": 60}
+    ready[0] = True
+    problem = False
+    c = await call_json(srv, "search", dict(args, cursor=b["meta"]["next_cursor"]))
+    assert not c["meta"]["truncated"]
+    hits = [(r["account"], r["id"]) for page in [a, b, c] for r in page["data"]["results"]]
+    assert sorted(hits) == [(acc, mid) for acc in ("acc0", "acc1") for mid in (1, 2, 3)]
+    ctx.mirror.close()

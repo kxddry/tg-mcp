@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -28,6 +28,7 @@ from tg_mcp.tools.serializers import (
     entity_title,
     entity_username,
     folder_matches_chat,
+    message_peer_id,
     response_entities,
     serialize_chat,
     serialize_message,
@@ -51,6 +52,10 @@ class Offset:
     rate: int = 0
     peer: Any = field(default_factory=types.InputPeerEmpty)
     mid: int = 0
+    seen: int = field(default=0, compare=False)
+    # next_rate is valid only at the end of the Telegram page. To resume within
+    # a ranked page, replay it and skip through the last emitted (peer, id).
+    after: tuple[int, int, int] | None = None
 
 
 @dataclass
@@ -122,8 +127,9 @@ async def _account_page(
     filtered = (
         ctx.policy.enabled or filters.chat_type or filters.exclude_channels or folder or filters.unmuted_only
     )
-    size = min(100, max(30, limit * 3) if filtered else limit + 1)
+    default_size = min(100, max(30, limit * 3) if filtered else limit + 1)
     for _ in range(3):
+        size = offset.after[2] if offset.after else default_size
         page.budget = await ctx.floodgate.acquire(label, "search")
         res = await client(
             functions.messages.SearchGlobalRequest(
@@ -139,6 +145,16 @@ async def _account_page(
         )
         entities = response_entities(res)
         raw = list(res.messages)
+        page.scanned += len(raw)
+        start = 0
+        if offset.after:
+            anchor_cid, anchor_mid, _ = offset.after
+            for index, row in enumerate(raw):
+                if row.id == anchor_mid and message_peer_id(row) == anchor_cid:
+                    start = index + 1
+                    break
+            else:
+                raise TgMcpError("INVALID_CURSOR", "Search results changed. Restart without cursor.")
         if not raw:
             page.resume = None
             break
@@ -147,16 +163,17 @@ async def _account_page(
         tail = offset
         next_rate = getattr(res, "next_rate", None)
         for i, msg in enumerate(raw):
-            page.scanned += 1
             if isinstance(msg, types.MessageEmpty):
                 continue
-            cid = entity_id(getattr(msg, "peer_id", None) or getattr(msg, "chat_id", None))
+            cid = message_peer_id(msg)
             if cid is None:
                 continue
             obj = entities.get(cid) or getattr(msg, "chat", None)
             date = msg.date
             rate = next_rate if i == len(raw) - 1 and next_rate is not None else int(date.timestamp())
-            tail = Offset(rate, _input_peer(obj), int(msg.id))
+            tail = Offset(rate, _input_peer(obj), int(msg.id), offset.seen + i + 1)
+            if i < start:
+                continue
             if (filters.start and date < filters.start) or (filters.end and date > filters.end):
                 continue
             uname = entity_username(obj)
@@ -177,7 +194,12 @@ async def _account_page(
             ):
                 continue
             candidates[cid] = obj
-            matches.append((msg, cid, tail))
+            position = (
+                replace(offset, after=(cid, msg.id, size))
+                if next_rate is not None and i != len(raw) - 1
+                else tail
+            )
+            matches.append((msg, cid, position))
         allowed = await _eligible_dialogs(
             ctx, client, label, candidates, defaults, filters.unmuted_only, folder
         )
@@ -200,7 +222,7 @@ async def _account_page(
         count = getattr(res, "count", None)
         more = (
             next_rate is not None
-            or (count is not None and count > page.scanned)
+            or (count is not None and count > offset.seen + len(raw))
             or (count is None and len(raw) == size)
         )
         page.resume = tail if more and tail != offset else None
@@ -236,7 +258,10 @@ async def my_chats(
         return_exceptions=True,
     )
     pages = {}
-    errors = {}
+    unavailable = offsets.keys() - {label for label, _, _ in active}
+    errors = {label: "ACCOUNT_UNAVAILABLE" for label in unavailable}
+    remaining = {label: offsets[label] for label in unavailable}
+    retries = {}
     first_error = None
     hits = []
     for (label, _, _), result in zip(active, outcomes, strict=True):
@@ -246,6 +271,22 @@ async def my_chats(
             error = unwrap_error(result, account=label, category="search", floodgate=ctx.floodgate)
             first_error = first_error or error
             errors[label] = error.code
+            if error.retry_after_sec is not None:
+                retries[label] = error.retry_after_sec
+            if (
+                error.retry_after_sec is not None
+                or error.code
+                in {
+                    "ACCOUNT_UNAVAILABLE",
+                    "TIMEOUT",
+                    "DIALOG_STATE_UNAVAILABLE",
+                    "RATE_LIMITED",
+                    "FLOOD_WAIT",
+                }
+                or isinstance(result, OSError)
+                or (error.detail.get("rpc_code") or 0) >= 500
+            ):
+                remaining[label] = offsets[label]
             continue
         pages[label] = result
         for item, position in result.hits:
@@ -258,7 +299,6 @@ async def my_chats(
         hits.sort(key=lambda hit: (hit[1].get("date") or "", hit[1]["id"]), reverse=True)
     selected = hits[:limit]
     # A merged page may consume only a prefix of each account's page.
-    remaining = {}
     for label, page in pages.items():
         consumed = [pos for acc, _, pos in selected if acc == label]
         if len(consumed) < len(page.hits):
@@ -273,6 +313,6 @@ async def my_chats(
         scanned=sum(p.scanned for p in pages.values()),
         truncated=bool(remaining or errors),
         next_cursor=ctx.cursors.save(scope, remaining) if remaining else None,
-        extra_meta={"account_errors": errors or None},
+        extra_meta={"account_errors": errors or None, "account_retry_after_sec": retries or None},
         rate_limit=None if multi else pages[owner].budget,
     )
