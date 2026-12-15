@@ -42,3 +42,9 @@ jobs:
 
       - name: Run tests (pytest)
         run: uv run pytest
+
+      - name: Verify installed release notes
+        run: |
+          set -euo pipefail
+          uv build
+          uv tool run --isolated --from dist/*.whl tg-mcp update --changelog | cmp CHANGELOG.md -

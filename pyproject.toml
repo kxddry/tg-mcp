@@ -45,6 +45,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/kxddry/tg-mcp"
+Changelog = "https://github.com/kxddry/tg-mcp/blob/main/CHANGELOG.md"
 Repository = "https://github.com/kxddry/tg-mcp"
 Issues = "https://github.com/kxddry/tg-mcp/issues"
 Security = "https://github.com/kxddry/tg-mcp/blob/main/SECURITY.md"
