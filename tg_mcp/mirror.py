@@ -341,6 +341,7 @@ class MirrorStore:
             check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("casefold", 1, lambda s: s.casefold() if s else s, deterministic=True)
         self._configure_and_init()
 
     def _configure_and_init(self) -> None:
@@ -1157,6 +1158,7 @@ class MirrorStore:
         username: str | None = None,
         first_name: str | None = None,
         last_name: str | None = None,
+        replace_existing: bool = True,
     ) -> None:
         clean_account = sanitize_name(account)
         clean_alias = sanitize_name(alias)
@@ -1166,15 +1168,17 @@ class MirrorStore:
         uid = int(user_id)
         with self._lock:
             with self._conn:
-                # Keep alias unique per account (case-insensitive)
-                self._conn.execute(
+                # The transaction rolls back on conflict, including the tentative UPDATE.
+                matches = self._conn.execute(
                     """
                     UPDATE contacts
                     SET alias = NULL, updated_at = ?
-                    WHERE account = ? AND user_id != ? AND alias IS NOT NULL AND LOWER(alias) = LOWER(?)
+                    WHERE account = ? AND user_id != ? AND alias IS NOT NULL AND casefold(alias) = casefold(?)
                     """,
                     (now, clean_account, uid, clean_alias),
                 )
+                if matches.rowcount and not replace_existing:
+                    raise ValueError("Alias already assigned.")
                 self._conn.execute(
                     """
                     INSERT INTO contacts (
@@ -1234,7 +1238,7 @@ class MirrorStore:
                         """
                         UPDATE contacts
                         SET alias = NULL, updated_at = ?
-                        WHERE account = ? AND alias IS NOT NULL AND LOWER(alias) = LOWER(?)
+                        WHERE account = ? AND alias IS NOT NULL AND casefold(alias) = casefold(?)
                         """,
                         (now, clean_account, clean_alias),
                     )
@@ -1251,7 +1255,7 @@ class MirrorStore:
                 """
                 SELECT user_id
                 FROM contacts
-                WHERE account = ? AND alias IS NOT NULL AND LOWER(alias) = LOWER(?)
+                WHERE account = ? AND alias IS NOT NULL AND casefold(alias) = casefold(?)
                 LIMIT 1
                 """,
                 (clean_account, clean_alias),
@@ -1386,6 +1390,8 @@ class MirrorStore:
         self,
         account: str,
         folders: Iterable[Mapping[str, Any]],
+        *,
+        membership: tuple[int, int | None, bool] | None = None,
     ) -> int:
         clean_account = sanitize_name(account)
         now = _utc_now()
@@ -1423,6 +1429,23 @@ class MirrorStore:
                             updated_at = excluded.updated_at
                         """,
                         rows,
+                    )
+                if membership is not None:
+                    # Only a deleted folder changes membership for every chat.
+                    folder_id, cid, include = membership
+                    self._conn.execute(
+                        """
+                        UPDATE chats SET folder_ids_json=(
+                            SELECT json_group_array(value) FROM (
+                                SELECT value FROM json_each(
+                                    CASE WHEN json_valid(folder_ids_json) THEN folder_ids_json ELSE '[]' END
+                                ) WHERE value != ?
+                                UNION ALL SELECT ? WHERE ?
+                            )
+                        )
+                        WHERE account=? AND (? IS NULL OR chat_id=?)
+                        """,
+                        (folder_id, folder_id, include, clean_account, cid, cid),
                     )
         return len(rows)
 
@@ -1541,7 +1564,8 @@ class MirrorStore:
                     SELECT
                         COUNT(*) AS topic_count,
                         COALESCE(SUM(COALESCE(unread_count, 0)), 0) AS unread_count,
-                        COALESCE(SUM(COALESCE(unread_mentions_count, 0)), 0) AS unread_mentions_count
+                        COALESCE(SUM(COALESCE(unread_mentions_count, 0)), 0) AS unread_mentions_count,
+                        COALESCE(SUM(unread_reactions_count), 0) AS unread_reactions_count
                     FROM topics
                     WHERE account = ? AND chat_id = ?
                     """,
@@ -1557,10 +1581,18 @@ class MirrorStore:
                         SET raw_dialog_unread_count = COALESCE(raw_dialog_unread_count, unread_count),
                             unread_count = ?,
                             unread_mentions_count = ?,
+                            unread_reactions_count = ?,
                             updated_at = ?
                         WHERE account = ? AND chat_id = ?
                         """,
-                        (unread_sum, mentions_sum, now, clean_account, cid),
+                        (
+                            unread_sum,
+                            mentions_sum,
+                            int(agg["unread_reactions_count"]),
+                            now,
+                            clean_account,
+                            cid,
+                        ),
                     )
                 return {
                     "unread_count": unread_sum,
@@ -1770,6 +1802,15 @@ class MirrorStore:
                     (new_read_max_id, new_unread, now, clean_account, cid),
                 )
 
+                self._conn.execute(
+                    """
+                    UPDATE topics SET read_inbox_max_id = MAX(COALESCE(read_inbox_max_id, 0), ?),
+                        unread_count = CASE WHEN top_message_id <= ? THEN 0 ELSE unread_count END
+                    WHERE account = ? AND chat_id = ?
+                    """,
+                    (new_read_max_id, new_read_max_id, clean_account, cid),
+                )
+
     def mark_topic_read(self, account: str, chat_id: int, topic_id: int, max_id: int) -> None:
         clean_account = sanitize_name(account)
         cid = int(chat_id)
@@ -1802,7 +1843,49 @@ class MirrorStore:
                     """,
                     (new_read_max_id, new_read_max_id, clean_account, cid, tid),
                 )
-            self.reconcile_forum_unread(clean_account, cid, topics_complete=True)
+            if self.get_sync_state(f"topics:{clean_account}:{cid}"):
+                self.reconcile_forum_unread(clean_account, cid)
+
+    def apply_triage(
+        self, account: str, chat_id: int, topic_id: int | None, action: str, value: str | bool | int
+    ) -> None:
+        """Apply an acknowledged change only to rows that already exist in the mirror."""
+        account = sanitize_name(account)
+        key = f"topics:{account}:{chat_id}"
+        with self._lock, self._conn:
+            if action == "create_topic":
+                self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
+                return
+            column = {
+                "mute": "is_muted",
+                "unread_mark": "unread_mark",
+                "archive": "is_archived",
+                "pin_dialog": "is_pinned",
+                "pin_topic": "is_pinned",
+                "close_topic": "is_closed",
+                "rename_topic": "title",
+                "mentions": "unread_mentions_count",
+                "reactions": "unread_reactions_count",
+            }[action]
+            if topic_id is None:
+                self._conn.execute(
+                    f"UPDATE chats SET {column}=?,updated_at=? WHERE account=? AND chat_id=?",
+                    (value, _utc_now(), account, chat_id),
+                )
+                if action in {"mentions", "reactions"}:
+                    self._conn.execute(
+                        f"UPDATE topics SET {column}=? WHERE account=? AND chat_id=?",
+                        (value, account, chat_id),
+                    )
+            else:
+                changed = self._conn.execute(
+                    f"UPDATE topics SET {column}=? WHERE account=? AND chat_id=? AND topic_id=?",
+                    (value, account, chat_id, topic_id),
+                )
+                if not changed.rowcount:
+                    self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
+                elif action in {"mentions", "reactions"} and self.get_sync_state(key):
+                    self.reconcile_forum_unread(account, chat_id)
 
     def set_chat_unread_mark(self, account: str, chat_id: int, unread_mark: bool) -> None:
         clean_account = sanitize_name(account)

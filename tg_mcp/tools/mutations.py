@@ -109,6 +109,7 @@ class Mutation:
     entity: Any
     cid: int | None
     topic_id: int | None
+    self_id: int | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     rate: RateLimitSnapshot | None = None
     started: bool = False
@@ -155,13 +156,14 @@ async def mutation(
     cid = None
     detail: dict[str, Any] = {"topic_id": topic_id}
     try:
-        label, client, _ = await acquire_client(ctx, account)
+        label, client, runtime = await acquire_client(ctx, account)
         entity = None
         if chat is not None:
             entity = await resolve_chat_peer(ctx, client, label, chat)
             cid = entity_id(entity)
             check_peer(ctx, entity, topic_id)
-        op = Mutation(ctx, tool, action, label, client, entity, cid, topic_id, detail)
+        self_id = getattr(runtime, "user_id", None) or getattr(getattr(client, "me", None), "id", None)
+        op = Mutation(ctx, tool, action, label, client, entity, cid, topic_id, self_id, detail)
         yield op
     except (Exception, asyncio.CancelledError) as exc:
         err = (

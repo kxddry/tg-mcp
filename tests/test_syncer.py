@@ -1981,7 +1981,7 @@ async def test_incremental_backfill_skips_unchanged_and_tracks_history_complete(
 
 async def test_live_raw_updates_read_unread_mark_draft_and_notify(tmp_path: Path) -> None:
     db_path = tmp_path / "raw_events.sqlite3"
-    now = datetime(2026, 12, 14, 18, 0, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
     future_dt = now + timedelta(days=30)
 
     class NotifyTrackingPool(FakePool):
@@ -2024,6 +2024,7 @@ async def test_live_raw_updates_read_unread_mark_draft_and_notify(tmp_path: Path
                 {"topic_id": 10, "title": "Bugs", "unread_count": 3, "top_message_id": 300},
             ],
             chat_id=forum_cid,
+            complete=True,
         )
 
         syncer = MirrorSyncer(

@@ -1096,6 +1096,7 @@ def test_folders_coverage_forum_reconcile_read_state_and_find_message_chats(
                 },
             ],
             chat_id=-1009998887776,
+            complete=True,
         )
         # Cache hit within max_age_sec
         cached = store.get_cached_topics("personal", -1009998887776, max_age_sec=60.0)

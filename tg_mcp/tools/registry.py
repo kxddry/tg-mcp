@@ -27,6 +27,7 @@ from tg_mcp.tools.message_tools import tg_messages_impl
 from tg_mcp.tools.search_tools import tg_people_impl, tg_search_impl
 from tg_mcp.tools.serializers import unwrap_error
 from tg_mcp.tools.sql_tools import tg_sql_impl
+from tg_mcp.tools.triage import tg_triage_impl
 from tg_mcp.tools.wait_tools import tg_wait_impl
 from tg_mcp.tools.watch_tools import tg_watch_impl
 from tg_mcp.tools.write_tools import tg_draft_impl, tg_send_impl
@@ -718,6 +719,70 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             )
 
         registered.append(action_name)
+
+    if "triage" in exposed:
+        triage_name = ctx.config.tool_name("triage")
+
+        @server.tool(
+            name=triage_name,
+            description=(
+                "Manage chat state. enabled=false reverses toggles. mark_read defaults to history through latest, "
+                "max_id limits history only. mute accepts ISO until. create_folder starts with chat. "
+                "rename_folder/delete_folder take folder_id without chat. Aliases are local."
+            ),
+            annotations=ToolAnnotations(
+                read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
+            ),
+            structured_output=False,
+        )
+        async def triage_tool(
+            action: Literal[
+                "mark_read",
+                "unread_mark",
+                "mute",
+                "archive",
+                "pin_dialog",
+                "create_topic",
+                "rename_topic",
+                "close_topic",
+                "pin_topic",
+                "create_folder",
+                "folder_add",
+                "folder_remove",
+                "rename_folder",
+                "delete_folder",
+                "set_alias",
+                "clear_alias",
+            ],
+            chat: OptionalArg[StrictInt | str] = None,
+            account: OptionalArg[str] = None,
+            topic_id: OptionalArg[StrictInt] = None,
+            max_id: OptionalArg[StrictInt] = None,
+            what: OptionalArg[list[Literal["history", "mentions", "reactions"]]] = None,
+            enabled: OptionalArg[StrictBool] = None,
+            until: OptionalArg[str] = None,
+            folder_id: OptionalArg[StrictInt] = None,
+            title: OptionalArg[str] = None,
+            alias: OptionalArg[str] = None,
+        ) -> str:
+            return await _run_tool(
+                ctx,
+                tg_triage_impl,
+                _category="write",
+                action=action,
+                chat=chat,
+                account=account,
+                topic_id=topic_id,
+                max_id=max_id,
+                what=what,
+                enabled=enabled,
+                until=until,
+                folder_id=folder_id,
+                title=title,
+                alias=alias,
+            )
+
+        registered.append(triage_name)
 
     if "watch" in exposed:
         watch_name = ctx.config.tool_name("watch")

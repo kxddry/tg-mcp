@@ -1230,6 +1230,12 @@ class TestLifespanAuthAndHandshake:
                         "idempotentHint": False,
                         "openWorldHint": True,
                     },
+                    "triage": {
+                        "readOnlyHint": False,
+                        "destructiveHint": True,
+                        "idempotentHint": False,
+                        "openWorldHint": True,
+                    },
                     "watch": {
                         "readOnlyHint": False,
                         "destructiveHint": False,
