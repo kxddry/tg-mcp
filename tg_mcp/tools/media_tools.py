@@ -26,6 +26,7 @@ from pypdf import PdfReader
 from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
+from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
 from tg_mcp.security import sanitize_name, sanitize_text
 from tg_mcp.tools.context import AppContext
@@ -55,8 +56,7 @@ MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
 MAX_SHEET_ITEM_BYTES = 15 * 1024 * 1024
 MAX_SHEET_ITEMS = 16
 
-_MAX_INSPECT_TEXT_BYTES = 24 * 1024
-_MAX_INSPECT_TEXT_READ_BYTES = 64 * 1024
+_MAX_INSPECT_TEXT_BYTES = TEXT_LIMIT
 _MAX_VIEW_DIM = 1280
 _MAX_SHEET_ITEMS = MAX_SHEET_ITEMS
 _MAX_FEED_INFO_ITEMS = 50
@@ -100,6 +100,10 @@ _TEXT_MIMES = {
 _TEXT_EXTS = {
     ".txt",
     ".md",
+    ".markdown",
+    ".mdx",
+    ".rst",
+    ".jsonl",
     ".json",
     ".csv",
     ".tsv",
@@ -682,14 +686,6 @@ def _build_contact_sheet(
         sheet.close()
 
 
-def _truncate_utf8(text: str, max_bytes: int = _MAX_INSPECT_TEXT_BYTES) -> tuple[str, bool]:
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text, False
-    cut = encoded[:max_bytes].decode("utf-8", errors="ignore")
-    return cut, True
-
-
 def _extract_pdf_text(source: Path | bytes) -> tuple[str, int, bool]:
     reader = PdfReader(str(source) if isinstance(source, Path) else io.BytesIO(source))
     num_pages = len(reader.pages)
@@ -711,17 +707,6 @@ def _extract_pdf_text(source: Path | bytes) -> tuple[str, int, bool]:
         chunks.append(piece)
         byte_count += piece_bytes
     return "".join(chunks).strip(), num_pages, truncated
-
-
-def _read_text_excerpt(path: Path, max_bytes: int = _MAX_INSPECT_TEXT_BYTES) -> tuple[str, bool]:
-    """Read a bounded prefix from disk so huge text files are never loaded into RAM."""
-    read_limit = max(_MAX_INSPECT_TEXT_READ_BYTES, max_bytes + 4096)
-    file_size = path.stat().st_size
-    with path.open("rb") as fh:
-        raw = fh.read(read_limit)
-    decoded = sanitize_text(raw.decode("utf-8", errors="replace"))
-    excerpt, truncated = _truncate_utf8(decoded, max_bytes)
-    return excerpt, (truncated or file_size > len(raw))
 
 
 async def _download_to_temp_file(
@@ -2841,7 +2826,7 @@ async def tg_media_impl(
         if info is None:
             raise TgMcpError("NO_MEDIA", f"Target {tag} has no media.")
         kind = (info.get("type") or "").lower()
-        mime = (info.get("mime") or "").lower()
+        mime = (info.get("mime") or "").partition(";")[0].strip().lower()
         fname = sanitize_name(info.get("filename"))
         ext = Path(fname).suffix.lower() if fname else ""
 
@@ -2865,23 +2850,26 @@ async def tg_media_impl(
                 rate_limit=rl,
             )
 
-        # Plain UTF-8 text / code / JSON / CSV / Markdown (bounded disk read)
-        if mime.startswith("text/") or mime in _TEXT_MIMES or ext in _TEXT_EXTS:
+        doc_kind = document_kind(ext, mime)
+        if (
+            doc_kind
+            or mime.startswith("text/")
+            or mime in _TEXT_MIMES
+            or ext in _TEXT_EXTS
+            or (mime == "application/octet-stream" and not ext)
+        ):
             _check_media_size(info, MAX_INSPECT_BYTES)
-            safe_txt_ext = _safe_ext(ext) or ".txt"
-            with tempfile.TemporaryDirectory(prefix="tg_mcp_txt_") as tmpdir:
-                txt_path = await _download_to_temp_file(
-                    client,
-                    downloadable,
-                    Path(tmpdir),
-                    f"document{safe_txt_ext}",
-                    max_bytes=MAX_INSPECT_BYTES,
+            with tempfile.TemporaryDirectory(prefix="tg_mcp_doc_") as tmpdir:
+                doc_path = await _download_to_temp_file(
+                    client, downloadable, Path(tmpdir), "document.bin", max_bytes=MAX_INSPECT_BYTES
                 )
-                excerpt, truncated = await asyncio.to_thread(
-                    _read_text_excerpt, txt_path, _MAX_INSPECT_TEXT_BYTES
-                )
+                if doc_kind in {"docx", "xlsx", "zip"}:
+                    details, truncated = await asyncio.to_thread(inspect_archive, doc_path, doc_kind)
+                else:
+                    excerpt, truncated = await asyncio.to_thread(read_text, doc_path, html=doc_kind == "html")
+                    details = {"text": excerpt}
             return ok_response(
-                {"kind": "text", "text": excerpt, "media": info},
+                {"kind": doc_kind or "text", **details, "media": info},
                 timer=timer,
                 account=label,
                 truncated=truncated,

@@ -39,6 +39,7 @@ dependencies = [
     "python-dotenv>=1.2.0",
     "pillow>=13.0.0",
     "pypdf>=7.0.0",
+    "defusedxml>=0.7.1",
 ]
 
 [project.urls]
