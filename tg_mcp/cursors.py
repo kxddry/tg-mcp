@@ -30,6 +30,6 @@ class Cursors:
         entry = self._states.get(token)
         if entry is None or entry[0] < time.monotonic() or entry[1] != self._key(scope):
             raise TgMcpError(
-                "INVALID_CURSOR", "Cursor expired or search parameters changed. Restart without cursor."
+                "INVALID_CURSOR", "Cursor expired or query parameters changed. Restart without cursor."
             )
         return entry[2]

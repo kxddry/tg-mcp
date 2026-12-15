@@ -138,3 +138,103 @@ def test_bounded_cursors_expire(monkeypatch):
     now = 901
     with pytest.raises(TgMcpError):
         state.load(("scope",), last)
+
+
+async def test_dialog_continuation_does_not_depend_on_hidden_top_message(tmp_path):
+    cid = -1000000000210
+    srv, ctx, client = make_env(tmp_path, allowed_chats=(f"{cid}:42", "301", "302"))
+    forum = t.Channel(210, "Team", t.ChatPhotoEmpty(), NOW, megagroup=True, forum=True, access_hash=110011)
+    requests = []
+    dialogs = [
+        NS(
+            id=301,
+            entity=t.User(301, first_name="Old Pin"),
+            pinned=True,
+            message=t.Message(1, t.PeerUser(301), NOW - timedelta(days=20), message="pin"),
+        ),
+        NS(
+            id=cid,
+            entity=forum,
+            input_entity=t.InputPeerChannel(210, 110011),
+            message=t.Message(
+                8833,
+                t.PeerChannel(210),
+                NOW,
+                message="private topic",
+                reply_to=t.MessageReplyHeader(forum_topic=True, reply_to_msg_id=43),
+            ),
+        ),
+        NS(
+            id=302,
+            entity=t.User(302, first_name="Another"),
+            message=t.Message(8833, t.PeerUser(302), NOW, message="last"),
+        ),
+    ]
+
+    async def iterate(**kwargs):
+        requests.append(kwargs)
+        if kwargs.get("offset_id"):
+            assert kwargs["ignore_pinned"] and kwargs["offset_peer"].channel_id == 210
+            assert kwargs["offset_id"] == 8833 and kwargs["offset_date"] == NOW
+            yield dialogs[2]
+            return
+        for d in dialogs:
+            yield d
+
+    client.iter_dialogs = iterate
+    args = {"limit": 1, "include_last_message": True}
+    first = await call_json(srv, "chats", args)
+    assert first["data"]["chats"][0]["id"] == 301
+    second = await call_json(srv, "chats", dict(args, cursor=first["meta"]["next_cursor"]))
+    (card,) = second["data"]["chats"]
+    assert card["id"] == cid and "last_message" not in card and "last_msg_id" not in card
+    assert "private topic" not in str(second)
+    token = second["meta"]["next_cursor"]
+    assert "110011" not in token
+    changed = await call_json(srv, "chats", dict(args, cursor=token, archived=True))
+    assert changed["error"]["code"] == "INVALID_CURSOR"
+    last = await call_json(srv, "chats", dict(args, cursor=token))
+    assert last["data"]["chats"][0]["id"] == 302 and not last["meta"]["truncated"]
+    assert len(requests) == 3
+    ctx.mirror.close()
+
+
+async def test_folder_supplements_paginate_without_cross_channel_previews(tmp_path):
+    srv, ctx, client = make_env(tmp_path)
+    peers = [t.InputPeerChannel(i, 10) for i in [31, 32, 33]]
+    client.folders = [t.DialogFilter(4, t.TextWithEntities("Team", []), [], peers, [])]
+    for p in peers:
+        cid = utils.get_peer_id(p)
+        client.entities[cid] = t.Channel(
+            p.channel_id, "News", t.ChatPhotoEmpty(), NOW, access_hash=10, broadcast=True
+        )
+        client.peer_dialogs[cid] = NS(peer=t.PeerChannel(p.channel_id), top_message=99)
+    client.peer_dialog_messages = [t.Message(99, t.PeerChannel(32), NOW, message="only in 32")]
+    args = {"limit": 1, "folder": "Team", "include_last_message": True}
+    for i, peer in enumerate(peers):
+        result = await call_json(srv, "chats", args)
+        assert result["ok"], result
+        (item,) = result["data"]["chats"]
+        assert item["id"] == utils.get_peer_id(peer)
+        assert ("last_message" in item) == (i == 1)
+        if i < 2:
+            args["cursor"] = result["meta"]["next_cursor"]
+        else:
+            assert not result["meta"]["truncated"]
+    ctx.mirror.close()
+
+
+async def test_folder_larger_than_one_supplement_page(tmp_path):
+    srv, ctx, client = make_env(tmp_path)
+    peers = [t.InputPeerUser(i, 20) for i in range(1, 36)]
+    client.folders = [t.DialogFilter(4, t.TextWithEntities("Team", []), [], peers, [])]
+    for p in peers[1:]:
+        client.entities[p.user_id] = t.User(p.user_id, first_name="Member", access_hash=p.access_hash)
+        client.peer_dialogs[p.user_id] = NS(peer=t.PeerUser(p.user_id), top_message=p.user_id)
+    args = {"limit": 60, "folder": 4}
+    a = await call_json(srv, "chats", args)
+    assert a["meta"]["truncated"]
+    b = await call_json(srv, "chats", dict(args, cursor=a["meta"]["next_cursor"]))
+    assert not b["meta"]["truncated"]
+    assert [row["id"] for response in [a, b] for row in response["data"]["chats"]] == list(range(2, 36))
+    ctx.mirror.close()

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import inspect
-import json
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,7 +38,6 @@ from tg_mcp.tools.serializers import (
     serialize_user,
     topic_to_mirror_row,
     unwrap_error,
-    utc_iso,
 )
 
 _VALID_CHATS_INCLUDES: frozenset[str] = frozenset(
@@ -211,6 +209,7 @@ def _open_dialogs_iter(
     archived: bool | None,
     offset_date: datetime | None = None,
     offset_id: int = 0,
+    offset_peer: Any = None,
 ) -> Any:
     kwargs: dict[str, Any] = {"limit": limit}
     if archived is not None:
@@ -219,10 +218,14 @@ def _open_dialogs_iter(
         kwargs["offset_date"] = offset_date
     if offset_id:
         kwargs["offset_id"] = int(offset_id)
+    if offset_peer is not None:
+        kwargs["offset_peer"] = offset_peer
+    if offset_id or offset_date or offset_peer is not None:
+        kwargs["ignore_pinned"] = True
     try:
         return client.iter_dialogs(**kwargs)
     except TypeError:
-        for drop_keys in (("offset_date", "offset_id"), ("archived",)):
+        for drop_keys in (("offset_peer", "ignore_pinned"), ("offset_date", "offset_id"), ("archived",)):
             for k in drop_keys:
                 kwargs.pop(k, None)
             try:
@@ -300,32 +303,17 @@ async def _fetch_folders(
     return out, raw_by_id
 
 
-def _encode_chats_cursor(*, offset_date: str | None, offset_id: int) -> str:
-    raw = json.dumps(
-        {"offset_date": offset_date, "offset_id": int(offset_id)},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _decode_chats_cursor(cursor: str) -> tuple[datetime | None, int]:
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("Cursor payload must be an object")
-        raw_date = payload.get("offset_date")
-        offset_dt: datetime | None = None
-        if raw_date is not None and raw_date != "":
-            if isinstance(raw_date, (int, float)) and not isinstance(raw_date, bool):
-                offset_dt = datetime.fromtimestamp(float(raw_date), tz=UTC)
-            else:
-                dt = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
-                offset_dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-        offset_id = int(payload.get("offset_id", 0) or 0)
-        return offset_dt, offset_id
-    except Exception as exc:
-        raise TgMcpError("INVALID_CURSOR", "Malformed chats pagination cursor.") from exc
+@dataclass(frozen=True, slots=True)
+class _DialogPosition:
+    # Preserve the Telegram offset independently of redaction in the public card.
+    # A pinned dialog can be much older than the next unpinned result. Replay
+    # only a partial pinned prefix, then resume by the full date/peer/ID tuple.
+    date: datetime | None = None
+    mid: int = 0
+    peer: Any = None
+    skipped: frozenset[int] = frozenset()
+    folder_seen: frozenset[int] = frozenset()
+    extras_only: bool = False
 
 
 async def _reconcile_forum_unread(
@@ -442,7 +430,7 @@ def _extract_missing_folder_peers(
             continue
         added_ids.add(pid)
         missing.append(peer)
-        if len(missing) >= _FOLDER_EXTRA_PEERS_CAP:
+        if len(missing) > _FOLDER_EXTRA_PEERS_CAP:
             break
     return missing
 
@@ -464,10 +452,11 @@ async def _list_dialogs_for_account(
     cursor: str | None,
     sync_to_db: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None, int, bool, str | None, Any, list[int]]:
-    offset_date: datetime | None = None
-    offset_id = 0
-    if cursor:
-        offset_date, offset_id = _decode_chats_cursor(cursor)
+    scope = ("chats", label, chat_type, unread_only, unmuted_only, archived, folder, "migrated" in includes)
+    position = ctx.cursors.load(scope, cursor) if cursor else _DialogPosition()
+    offset_date, offset_id, offset_peer = position.date, position.mid, position.peer
+    skipped = set(position.skipped)
+    extras_only = position.extras_only
 
     rl = await ctx.floodgate.acquire(label, "dialogs")
     notify_defaults = await _get_notify_defaults(ctx, label)
@@ -510,24 +499,19 @@ async def _list_dialogs_for_account(
         scan_limit = max(limit * 8, 250)
         results: list[dict[str, Any]] = []
         seen_usernames: dict[int, str | None] = {}
-        seen_dialog_ids: set[int] = set()
+        seen_dialog_ids: set[int] = set(position.folder_seen)
         warm_fn = getattr(ctx.pool, "warm_peer", None)
         scanned = 0
         truncated = False
-        truncated_by_limit = False
         unverified: list[int] = []
         live_topic_budget_exhausted = False
-        last_scanned_date: str | None = None
-        last_scanned_msg_id: int = 0
 
         async def _evaluate_dialog(dlg: Any, *, dialog_override: Any = None) -> bool:
             """Process one dialog; returns True if loop should stop due to limit overflow."""
-            nonlocal truncated, truncated_by_limit, live_topic_budget_exhausted
+            nonlocal truncated, live_topic_budget_exhausted
             ent = getattr(dlg, "entity", dlg)
             cid = entity_id(dlg)
             uname = entity_username(ent)
-            if cid is not None:
-                seen_dialog_ids.add(cid)
             if not ctx.policy.is_chat_allowed(chat_id=cid, username=uname):
                 return False
             if cid is not None:
@@ -544,6 +528,9 @@ async def _list_dialogs_for_account(
                 or getattr(dlg, "is_forum", False)
             )
             scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
+            last = getattr(dlg, "message", None)
+            if last is not None and message_peer_id(last) not in (None, cid):
+                return False
             effective_include_last = include_last_message
             if scoped_topics is not None and effective_include_last:
                 dlg_msg = getattr(dlg, "message", None)
@@ -625,50 +612,42 @@ async def _list_dialogs_for_account(
                 results.append(item)
                 return False
             truncated = True
-            truncated_by_limit = True
             return True
 
-        dialog_iter = _open_dialogs_iter(
-            client,
-            limit=scan_limit,
-            archived=archived,
-            offset_date=offset_date,
-            offset_id=offset_id,
-        )
-        async for dlg in dialog_iter:
-            scanned += 1
-            dlg_msg = getattr(dlg, "message", None)
-            if dlg_msg is not None:
-                d_iso = utc_iso(getattr(dlg_msg, "date", None))
-                if d_iso is not None:
-                    last_scanned_date = d_iso
-                mid_val = getattr(dlg_msg, "id", None)
-                if isinstance(mid_val, int):
-                    last_scanned_msg_id = mid_val
-            else:
-                d_iso = utc_iso(getattr(dlg, "date", None) or getattr(dlg, "last_msg_at", None))
-                if d_iso is not None:
-                    last_scanned_date = d_iso
+        if not extras_only:
+            dialog_iter = _open_dialogs_iter(
+                client,
+                limit=scan_limit,
+                archived=archived,
+                offset_date=offset_date,
+                offset_id=offset_id,
+                offset_peer=offset_peer,
+            )
+            async for dlg in dialog_iter:
+                scanned += 1
+                cid = entity_id(dlg)
+                if cid is None or cid in skipped:
+                    continue
+                if await _evaluate_dialog(dlg):
+                    break
+                seen_dialog_ids.add(cid)
+                msg = getattr(dlg, "message", None)
                 inner = getattr(dlg, "dialog", None)
-                top_mid = (
-                    getattr(inner, "top_message", None)
-                    if inner is not None
-                    else getattr(dlg, "last_msg_id", None)
-                )
-                if isinstance(top_mid, int):
-                    last_scanned_msg_id = top_mid
+                date = getattr(msg, "date", None) or getattr(dlg, "date", None)
+                mid = getattr(msg, "id", None) or getattr(inner, "top_message", None)
+                if getattr(dlg, "pinned", False) or getattr(inner, "pinned", False) or not (date or mid):
+                    skipped.add(cid)
+                    continue
+                offset_date, offset_id = date, mid or 0
+                offset_peer = getattr(dlg, "input_entity", None)
+                skipped.clear()
+            if scanned >= scan_limit:
+                truncated = True
 
-            if await _evaluate_dialog(dlg):
-                break
-
-        # Folder completeness: fetch explicit pinned/included folder peers missed by iter_dialogs.
-        if (
-            active_folder is not None
-            and cursor is None
-            and not truncated
-            and len(results) < limit
-            and callable(client)
-        ):
+        # Explicit folder peers may be missing from iter_dialogs. Continue them
+        # on a separate page when the dialog list fills the response.
+        if active_folder is not None and not truncated and callable(client):
+            extras_only = True
             missing_peers = _extract_missing_folder_peers(
                 active_raw_filter,
                 active_folder,
@@ -676,10 +655,9 @@ async def _list_dialogs_for_account(
                 self_user_id=self_uid,
             )
             if missing_peers:
+                page = missing_peers[:_FOLDER_EXTRA_PEERS_CAP]
                 await ctx.floodgate.acquire(label, "peer_dialogs")
-                peer_res = await _fetch_peer_dialogs(
-                    client, missing_peers, account=label, floodgate=ctx.floodgate
-                )
+                peer_res = await _fetch_peer_dialogs(client, page, account=label, floodgate=ctx.floodgate)
                 if peer_res is not None:
                     ent_map: dict[int, Any] = {}
                     for obj in list(getattr(peer_res, "chats", None) or []) + list(
@@ -711,9 +689,18 @@ async def _list_dialogs_for_account(
                         synth = SimpleNamespace(id=d_cid, entity=ent, dialog=tl_dlg, message=top_msg)
                         if await _evaluate_dialog(synth, dialog_override=tl_dlg):
                             break
-
-        if not truncated and scanned >= scan_limit:
-            truncated = True
+                        seen_dialog_ids.add(d_cid)
+                    if not truncated and len(missing_peers) > len(page):
+                        # Telegram may omit unavailable peers. Skip those as well on the next page.
+                        for requested in page:
+                            pid = (
+                                self_uid
+                                if isinstance(requested, types.InputPeerSelf)
+                                else entity_id(requested)
+                            )
+                            if pid is not None:
+                                seen_dialog_ids.add(pid)
+                        truncated = True
     except Exception as exc:
         raise unwrap_error(exc, account=label, category="dialogs", floodgate=ctx.floodgate) from exc
 
@@ -722,14 +709,21 @@ async def _list_dialogs_for_account(
 
     next_cursor: str | None = None
     if truncated:
-        if truncated_by_limit and results:
-            tail = results[-1]
-            c_date = tail.get("last_msg_at")
-            c_id = int(tail.get("last_msg_id") or 0)
-            if c_date is not None or c_id:
-                next_cursor = _encode_chats_cursor(offset_date=c_date, offset_id=c_id)
-        elif last_scanned_date is not None or last_scanned_msg_id:
-            next_cursor = _encode_chats_cursor(offset_date=last_scanned_date, offset_id=last_scanned_msg_id)
+        explicit: set[int] = set()
+        if active_folder:
+            explicit.update(active_folder.get("include_peer_ids") or ())
+            explicit.update(active_folder.get("pinned_peer_ids") or ())
+        next_cursor = ctx.cursors.save(
+            scope,
+            _DialogPosition(
+                offset_date,
+                offset_id,
+                offset_peer,
+                frozenset(skipped),
+                frozenset(explicit & seen_dialog_ids),
+                extras_only,
+            ),
+        )
 
     folders_out: list[dict[str, Any]] | None = None
     if "folders" in includes and folders_list is not None:
