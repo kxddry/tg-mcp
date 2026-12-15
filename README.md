@@ -83,7 +83,7 @@ tg-mcp --transport stdio --env-file .env
 | `batch` | Read | Declarative multi-step read-only pipeline (up to 8 steps) with `$step.path` / `$item.field` references, `for_each`, `where`, and `select`. Zero `eval`/`exec`. |
 | `health` | Read | Diagnostics: account status, mirror coverage, syncer state, `FloodGate` budgets, STT config, webhook stats, security policy, uptime, and RSS memory. |
 | `draft` | Opt-in Write | `list` (`account="all"` supported), `save`, and `clear` message drafts with optional `parse_mode`, `reply_to`, and `topic_id`. |
-| `send` | Opt-in Write | Send text or sandboxed local files (`file_path`) with `parse_mode`, `reply_to`, `topic_id`, `silent`, ISO-8601 `schedule_at`, and `clear_draft`. |
+| `send` | Opt-in Write | Send text, sandboxed local files (`file_path`) with `parse_mode`, `reply_to`, `topic_id`, `silent`, ISO-8601 `schedule_at`, `clear_draft`, or message reactions (`msg_id`, `reaction`, `big`, `remove_reaction`). |
 | `watch` | Opt-in Push | `list`, `create`, `delete`, and `test` persistent SSRF-hardened webhook watches (`TG_WEBHOOK_ENABLED=true` or explicit exposure in `TELEGRAM_EXPOSED_TOOLS`). |
 
 > Tool names omit redundant prefixes because modern MCP clients already namespace tools by server name (for example `telegram -> chats`). For legacy flat-namespace clients, set `TG_TOOL_PREFIX=tg_` to expose `tg_chats`, `tg_messages`, etc.

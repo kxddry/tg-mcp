@@ -64,7 +64,7 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 - `tg_mcp/tools/wait_tools.py`: `wait` (in-memory event bus long-poll with `settle_sec`).
 - `tg_mcp/tools/batch_tools.py`: `batch` (declarative read-only pipeline up to 8 steps, `$step.path` / `$item.field`, `for_each`, `where`, `select`, hard `max_bytes` trimming, FloodGate partial stops, zero `eval`/`exec`).
 - `tg_mcp/tools/health_tools.py`: `health`.
-- `tg_mcp/tools/write_tools.py`: `draft` (`list`, `save`, `clear`) and `send` (text/file/reply/topic/silent/schedule/clear_draft).
+- `tg_mcp/tools/write_tools.py`: `draft` (`list`, `save`, `clear`) and `send` (text/file/reply/topic/silent/schedule/clear_draft, plus message reactions via `SendReactionRequest` with `msg_id`, `reaction`, `big`, and `remove_reaction`).
 - `tg_mcp/tools/watch_tools.py`: `watch` (`list`, `create`, `delete`, `test`).
 - `tg_mcp/tools/registry.py`: `build_server_instructions`, `register_tools` (policy-filtered registration honoring `TG_TOOL_PREFIX` and `ToolAnnotations`), and `register_resources` (`telegram://health`, `telegram://schema`, `telegram://inbox`).
 

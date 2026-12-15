@@ -12,7 +12,7 @@ from telethon.extensions import markdown as tl_markdown
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
-from tg_mcp.security import require_tool_enabled
+from tg_mcp.security import require_tool_enabled, sanitize_text
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -243,6 +243,61 @@ async def _audit_log(
     )
 
 
+async def _verify_message_in_topic(
+    ctx: AppContext,
+    client: Any,
+    entity: Any,
+    cid: int | None,
+    uname: str | None,
+    *,
+    topic_id: int | None,
+    message_id: int | None,
+    is_forum: bool = False,
+    target_label: str = "Reply target",
+    detail_key: str = "reply_to",
+) -> None:
+    """Verify a target message belongs to topic_id so writes cannot cross forum topics or bypass topic allowlists."""
+    if message_id is None:
+        return
+    scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
+    if scoped_topics is None and topic_id is None:
+        return
+
+    rid = int(message_id)
+    tid = int(topic_id) if topic_id is not None else None
+    if tid is not None and rid == tid:
+        # Targeting the topic starter message itself is always within topic `tid`.
+        return
+
+    target_msg = await client.get_messages(entity, ids=rid)
+    if isinstance(target_msg, list):
+        target_msg = target_msg[0] if target_msg else None
+    if target_msg is None:
+        raise TgMcpError(
+            "TOPIC_ACCESS_DENIED",
+            f"{target_label} message {rid} was not found and cannot be verified for topic {tid}.",
+            detail={"topic_id": tid, detail_key: rid},
+        )
+
+    target_topic = extract_topic_id(target_msg, is_forum=is_forum)
+    if tid is not None and target_topic != tid:
+        raise TgMcpError(
+            "TOPIC_ACCESS_DENIED",
+            f"{target_label} message {rid} belongs to topic {target_topic}, not topic {tid}.",
+            detail={"topic_id": tid, detail_key: rid, "target_topic_id": target_topic},
+        )
+    if scoped_topics is not None and (target_topic is None or target_topic not in scoped_topics):
+        raise TgMcpError(
+            "TOPIC_ACCESS_DENIED",
+            f"{target_label} message {rid} is outside allowed topics {sorted(scoped_topics)}.",
+            detail={
+                "allowed_topics": sorted(scoped_topics),
+                detail_key: rid,
+                "target_topic_id": target_topic,
+            },
+        )
+
+
 async def _verify_reply_in_topic(
     ctx: AppContext,
     client: Any,
@@ -255,45 +310,126 @@ async def _verify_reply_in_topic(
     is_forum: bool = False,
 ) -> None:
     """Verify reply_to belongs to topic_id so replies cannot cross forum topics or bypass topic allowlists."""
-    if reply_to is None:
-        return
-    scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-    if scoped_topics is None and topic_id is None:
-        return
+    await _verify_message_in_topic(
+        ctx,
+        client,
+        entity,
+        cid,
+        uname,
+        topic_id=topic_id,
+        message_id=reply_to,
+        is_forum=is_forum,
+        target_label="Reply target",
+        detail_key="reply_to",
+    )
 
-    rid = int(reply_to)
-    tid = int(topic_id) if topic_id is not None else None
-    if tid is not None and rid == tid:
-        # Replying directly to the topic starter message itself is always within topic `tid`.
-        return
 
-    target_msg = await client.get_messages(entity, ids=rid)
-    if isinstance(target_msg, list):
-        target_msg = target_msg[0] if target_msg else None
-    if target_msg is None:
+_MAX_REACTIONS_PER_REQUEST = 10
+
+
+def _parse_reactions(
+    reaction: str | list[str] | None,
+    *,
+    remove_reaction: bool = False,
+) -> tuple[list[Any], list[str], bool]:
+    """Parse reaction argument(s) into `(tl_reactions, normalized_labels, is_remove)`."""
+    if remove_reaction:
+        if reaction is not None:
+            has_non_empty = (
+                bool(reaction.strip())
+                if isinstance(reaction, str)
+                else bool(reaction)
+                if isinstance(reaction, list)
+                else True
+            )
+            if has_non_empty:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Do not pass a non-empty reaction together with remove_reaction=True.",
+                )
+        return [], [], True
+
+    if reaction is None:
         raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"Reply target message {rid} was not found and cannot be verified for topic {tid}.",
-            detail={"topic_id": tid, "reply_to": rid},
+            "INVALID_ARGUMENT",
+            "Provide reaction (emoji string or list) or remove_reaction=True.",
         )
 
-    target_topic = extract_topic_id(target_msg, is_forum=is_forum)
-    if tid is not None and target_topic != tid:
+    raw_items: list[str]
+    if isinstance(reaction, str):
+        cleaned = sanitize_text(reaction).strip()
+        raw_items = [cleaned] if cleaned else []
+    elif isinstance(reaction, list):
+        raw_items = []
+        for entry in reaction:
+            if not isinstance(entry, str):
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Each item in reaction must be a non-empty emoji string.",
+                )
+            cleaned = sanitize_text(entry).strip()
+            if not cleaned:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Each item in reaction must be a non-empty emoji string.",
+                )
+            raw_items.append(cleaned)
+    else:
         raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"Reply target message {rid} belongs to topic {target_topic}, not topic {tid}.",
-            detail={"topic_id": tid, "reply_to": rid, "target_topic_id": target_topic},
+            "INVALID_ARGUMENT",
+            "reaction must be an emoji string or a list of emoji strings.",
         )
-    if scoped_topics is not None and (target_topic is None or target_topic not in scoped_topics):
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if item not in seen:
+            seen.add(item)
+            deduped.append(item)
+
+    if len(deduped) > _MAX_REACTIONS_PER_REQUEST:
         raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"Reply target message {rid} is outside allowed topics {sorted(scoped_topics)}.",
-            detail={
-                "allowed_topics": sorted(scoped_topics),
-                "reply_to": rid,
-                "target_topic_id": target_topic,
-            },
+            "INVALID_ARGUMENT",
+            f"Too many reactions in one request (maximum {_MAX_REACTIONS_PER_REQUEST}).",
         )
+
+    tl_reactions: list[Any] = []
+    labels: list[str] = []
+    for item in deduped:
+        if item.startswith("custom:"):
+            doc_id_raw = item[len("custom:") :].strip()
+            if not doc_id_raw.isdigit() or int(doc_id_raw) <= 0:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    f"Invalid custom emoji reaction '{item}'. Expected 'custom:<positive_document_id>'.",
+                )
+            doc_id = int(doc_id_raw)
+            tl_reactions.append(types.ReactionCustomEmoji(document_id=doc_id))
+            labels.append(f"custom:{doc_id}")
+        else:
+            tl_reactions.append(types.ReactionEmoji(emoticon=item))
+            labels.append(item)
+
+    return tl_reactions, labels, len(tl_reactions) == 0
+
+
+async def _send_reaction_request(
+    client: Any,
+    entity: Any,
+    *,
+    msg_id: int,
+    reactions: list[Any],
+    big: bool = False,
+) -> Any:
+    get_input = getattr(client, "get_input_entity", None)
+    peer = await get_input(entity) if callable(get_input) else entity
+    request = functions.messages.SendReactionRequest(
+        peer=peer,
+        msg_id=int(msg_id),
+        big=True if big else None,
+        reaction=reactions,
+    )
+    return await client(request)
 
 
 async def _parse_text_for_tl(client: Any, text: str, parse_mode: str | None) -> tuple[str, list[Any] | None]:
@@ -766,13 +902,144 @@ async def tg_send_impl(
     silent: bool = False,
     schedule_at: str | None = None,
     clear_draft: bool = False,
+    msg_id: int | None = None,
+    reaction: str | list[str] | None = None,
+    big: bool = False,
+    remove_reaction: bool = False,
 ) -> str:
     require_tool_enabled(ctx.config.security, "send")
-    action_name = "send_file" if file_path else "send_message"
+    is_reaction = (reaction is not None) or bool(remove_reaction)
+    if is_reaction:
+        is_empty_react = (
+            bool(remove_reaction)
+            or (isinstance(reaction, str) and not reaction.strip())
+            or (isinstance(reaction, list) and len(reaction) == 0)
+        )
+        action_name = "remove_reaction" if is_empty_react else "send_reaction"
+    else:
+        action_name = "send_file" if file_path else "send_message"
     label = account or ctx.config.default_account
     cid: int | None = None
 
     try:
+        if is_reaction:
+            if (text is not None and text != "") or file_path:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Cannot combine reaction/remove_reaction with text or file_path in one send call.",
+                )
+            if (
+                parse_mode is not None
+                or reply_to is not None
+                or silent
+                or schedule_at is not None
+                or clear_draft
+            ):
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "parse_mode, reply_to, silent, schedule_at, and clear_draft cannot be used with reactions.",
+                )
+            if msg_id is None or isinstance(msg_id, bool) or not isinstance(msg_id, int) or msg_id <= 0:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Positive integer msg_id is required when setting or removing a reaction.",
+                )
+            tl_reactions, reaction_labels, is_remove = _parse_reactions(
+                reaction,
+                remove_reaction=bool(remove_reaction),
+            )
+            action_name = "remove_reaction" if is_remove else "send_reaction"
+            if is_remove and big:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "big=True cannot be used when removing a reaction.",
+                )
+
+            label, client, _ = await acquire_client(ctx, account)
+            entity = await resolve_chat_peer(ctx, client, label, chat)
+            cid = entity_id(entity)
+            uname = entity_username(entity)
+            is_forum = _is_forum_entity(entity)
+            ctx.policy.check_access(chat_id=cid, username=uname, topic_id=topic_id)
+            await _verify_message_in_topic(
+                ctx,
+                client,
+                entity,
+                cid,
+                uname,
+                topic_id=topic_id,
+                message_id=msg_id,
+                is_forum=is_forum,
+                target_label="Reaction target",
+                detail_key="msg_id",
+            )
+
+            rl = await ctx.floodgate.acquire(label, "write", peer_key=str(cid))
+            await _send_reaction_request(
+                client,
+                entity,
+                msg_id=msg_id,
+                reactions=tl_reactions,
+                big=bool(big),
+            )
+
+            await _audit_log(
+                ctx,
+                tool="send",
+                action=action_name,
+                account=label,
+                chat_id=cid,
+                ok=True,
+                detail={
+                    "message_id": msg_id,
+                    "reactions": reaction_labels,
+                    "removed": is_remove,
+                    "big": bool(big),
+                    "topic_id": topic_id,
+                },
+            )
+
+            ctype = chat_type_of(entity)
+            is_channel_or_supergroup = ctype in {"channel", "supergroup"} or (
+                cid is not None and int(cid) < -1_000_000_000_000
+            )
+            link = build_message_link(
+                chat_id=cid,
+                msg_id=msg_id,
+                chat_username=uname if is_channel_or_supergroup else None,
+                topic_id=topic_id,
+                is_forum=is_forum,
+            )
+            resp_data: dict[str, Any] = {
+                "reacted": not is_remove,
+                "removed": is_remove,
+                "account": label,
+                "chat_id": cid,
+                "message_id": msg_id,
+                "reactions": reaction_labels,
+                "big": bool(big),
+                "topic_id": topic_id,
+            }
+            if link is not None:
+                resp_data["link"] = link
+
+            return ok_response(
+                resp_data,
+                timer=timer,
+                account=label,
+                rate_limit=rl,
+            )
+
+        if msg_id is not None:
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                "msg_id is only used for reactions; pass reaction/remove_reaction=True, or use reply_to when sending a message.",
+            )
+        if big:
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                "big=True is only supported when setting a reaction.",
+            )
         if (text is None or text == "") and not file_path:
             raise TgMcpError("INVALID_ARGUMENT", "Provide text or file_path to send.")
 
@@ -914,6 +1181,9 @@ async def tg_send_impl(
         )
     except Exception as exc:
         err = unwrap_error(exc, account=label, category="write", floodgate=ctx.floodgate)
+        err_detail: dict[str, Any] = {"error": err.code, "topic_id": topic_id}
+        if is_reaction:
+            err_detail["message_id"] = msg_id
         await _audit_log(
             ctx,
             tool="send",
@@ -921,6 +1191,6 @@ async def tg_send_impl(
             account=label,
             chat_id=cid if cid is not None else chat,
             ok=False,
-            detail={"error": err.code, "topic_id": topic_id},
+            detail=err_detail,
         )
         raise err from exc

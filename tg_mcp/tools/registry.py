@@ -546,9 +546,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=send_name,
             description=(
-                "Send a text message or local file to a Telegram chat or forum topic.\n"
-                "Supports parse_mode (plain, html, md), reply_to, topic_id, silent, ISO-8601 schedule_at, and clear_draft.\n"
-                "Local file_path requires file sending enabled and must stay inside configured allowed roots."
+                "Send a text message, local file, or reaction to a Telegram chat or forum topic.\n"
+                "Message/file: text and/or file_path (sandboxed roots) with parse_mode, reply_to, topic_id, silent, schedule_at, clear_draft.\n"
+                "Reaction: msg_id + reaction (emoji, list, or 'custom:<id>'; optional big=True), or remove_reaction=True / reaction='' / []."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=False,
@@ -569,6 +569,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             silent: bool = False,
             schedule_at: str | None = None,
             clear_draft: bool = False,
+            msg_id: int | None = None,
+            reaction: str | list[str] | None = None,
+            big: bool = False,
+            remove_reaction: bool = False,
         ) -> str:
             return await _run_tool(
                 ctx,
@@ -584,6 +588,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 silent=silent,
                 schedule_at=schedule_at,
                 clear_draft=clear_draft,
+                msg_id=msg_id,
+                reaction=reaction,
+                big=big,
+                remove_reaction=remove_reaction,
             )
 
         registered.append(send_name)

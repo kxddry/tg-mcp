@@ -911,6 +911,9 @@ class RealisticFakeTelegramClient:
                 seq=1,
             )
 
+        if isinstance(request, functions.messages.SendReactionRequest):
+            return types.Updates(updates=[], users=[], chats=[], date=datetime.now(UTC), seq=1)
+
         raise NotImplementedError(f"Unexpected Telethon RPC request in E2E test: {type(request).__name__}")
 
 
@@ -2028,6 +2031,39 @@ class TestFullTenToolWorkflowOverHttp:
                 assert s_bad_file["error"]["code"] == "PATH_OUTSIDE_ROOTS"
                 assert len(fake_client.sent_files) == 1  # Not sent!
 
+                # Reactions over HTTP: set big reaction and clear it
+                s_react = await call_tool_json(
+                    http,
+                    "send",
+                    {
+                        "chat": fake_client.alice_id,
+                        "msg_id": s_text["data"]["message_id"],
+                        "reaction": "😆",
+                        "big": True,
+                    },
+                    req_id=next_id(),
+                )
+                assert s_react["ok"] is True
+                assert s_react["data"]["reacted"] is True
+                assert s_react["data"]["removed"] is False
+                assert s_react["data"]["reactions"] == ["😆"]
+                assert s_react["data"]["big"] is True
+
+                s_unreact = await call_tool_json(
+                    http,
+                    "send",
+                    {
+                        "chat": fake_client.alice_id,
+                        "msg_id": s_text["data"]["message_id"],
+                        "remove_reaction": True,
+                    },
+                    req_id=next_id(),
+                )
+                assert s_unreact["ok"] is True
+                assert s_unreact["data"]["reacted"] is False
+                assert s_unreact["data"]["removed"] is True
+                assert s_unreact["data"]["reactions"] == []
+
                 # Verify audit.jsonl records all write actions & never logs raw message bodies
                 audit_raw = audit_path.read_text(encoding="utf-8")
                 assert draft_secret_text not in audit_raw
@@ -2040,11 +2076,16 @@ class TestFullTenToolWorkflowOverHttp:
                     ("send", "send_message", True),
                     ("send", "send_file", True),
                     ("send", "send_file", False),
+                    ("send", "send_reaction", True),
+                    ("send", "remove_reaction", True),
                 ]
                 assert entries[0]["detail"]["chars"] == len(draft_secret_text)
                 assert entries[2]["detail"]["message_id"] == s_text["data"]["message_id"]
                 assert entries[3]["detail"]["filename"] == "weekly_report.txt"
                 assert entries[4]["detail"]["error"] == "PATH_OUTSIDE_ROOTS"
+                assert entries[5]["detail"]["reactions"] == ["😆"]
+                assert entries[5]["detail"]["big"] is True
+                assert entries[6]["detail"]["removed"] is True
 
 
 # ---------------------------------------------------------------------------

@@ -140,6 +140,7 @@ class FakeTelegramClient:
         self.calls: list[tuple[str, Any]] = []
         self.sent_messages: list[dict[str, Any]] = []
         self.sent_files: list[dict[str, Any]] = []
+        self.sent_reactions: list[Any] = []
         self.saved_drafts: list[Any] = []
         self._next_msg_id = 5000
 
@@ -419,6 +420,9 @@ class FakeTelegramClient:
         if isinstance(req, functions.messages.SaveDraftRequest):
             self.saved_drafts.append(req)
             return True
+        if isinstance(req, functions.messages.SendReactionRequest):
+            self.sent_reactions.append(req)
+            return SimpleNamespace(updates=[])
         if isinstance(req, functions.contacts.SearchRequest):
             chats, users = self.public_chat_results
             return SimpleNamespace(chats=chats, users=users)
@@ -1706,3 +1710,232 @@ async def test_media_and_file_send_disabled_boundaries(tmp_path: Path) -> None:
     assert blocked["ok"] is False
     assert blocked["error"]["code"] == "FILE_SEND_DISABLED"
     ctx_txt.mirror.close()
+
+
+async def test_send_reactions_set_big_multi_custom_and_remove(tmp_path: Path) -> None:
+    from telethon import utils as tl_utils
+
+    srv, ctx, client = make_env(tmp_path)
+    alice = types.User(id=101, first_name="Alice", username="alice")
+    chan = types.Channel(
+        id=200,
+        title="Dev Group",
+        photo=types.ChatPhotoEmpty(),
+        date=None,
+        username="dev_group",
+        megagroup=True,
+    )
+    chan_id = int(tl_utils.get_peer_id(chan))
+    client.entities[101] = alice
+    client.entities["@alice"] = alice
+    client.entities[chan_id] = chan
+    client.entities["@dev_group"] = chan
+
+    # 1. Single standard emoji reaction
+    r1 = await call_json(srv, "send", {"chat": 101, "msg_id": 42, "reaction": "😆"})
+    assert r1["ok"] is True
+    assert r1["data"]["reacted"] is True
+    assert r1["data"]["removed"] is False
+    assert r1["data"]["chat_id"] == 101
+    assert r1["data"]["message_id"] == 42
+    assert r1["data"]["reactions"] == ["😆"]
+    assert r1["data"]["big"] is False
+    req1 = client.sent_reactions[-1]
+    assert isinstance(req1, functions.messages.SendReactionRequest)
+    assert req1.msg_id == 42
+    assert req1.big is None
+    assert len(req1.reaction) == 1
+    assert isinstance(req1.reaction[0], types.ReactionEmoji)
+    assert req1.reaction[0].emoticon == "😆"
+
+    # 2. Big reaction on supergroup returns t.me link
+    r2 = await call_json(srv, "send", {"chat": "@dev_group", "msg_id": 77, "reaction": "😈", "big": True})
+    assert r2["ok"] is True
+    assert r2["data"]["big"] is True
+    assert r2["data"]["link"] == "https://t.me/dev_group/77"
+    req2 = client.sent_reactions[-1]
+    assert req2.big is True
+    assert req2.msg_id == 77
+    assert req2.reaction == [types.ReactionEmoji(emoticon="😈")]
+
+    # 3. Multiple reactions with deduplication + custom emoji
+    r3 = await call_json(
+        srv,
+        "send",
+        {"chat": 101, "msg_id": 43, "reaction": ["👍", "👍", "custom:5368324170671202286"]},
+    )
+    assert r3["ok"] is True
+    assert r3["data"]["reactions"] == ["👍", "custom:5368324170671202286"]
+    req3 = client.sent_reactions[-1]
+    assert req3.reaction == [
+        types.ReactionEmoji(emoticon="👍"),
+        types.ReactionCustomEmoji(document_id=5368324170671202286),
+    ]
+
+    # 4. Remove reactions via remove_reaction=True, reaction="", and reaction=[]
+    for payload in (
+        {"chat": 101, "msg_id": 42, "remove_reaction": True},
+        {"chat": 101, "msg_id": 42, "reaction": ""},
+        {"chat": 101, "msg_id": 42, "reaction": []},
+    ):
+        rm = await call_json(srv, "send", payload)
+        assert rm["ok"] is True
+        assert rm["data"]["reacted"] is False
+        assert rm["data"]["removed"] is True
+        assert rm["data"]["reactions"] == []
+        req_rm = client.sent_reactions[-1]
+        assert req_rm.msg_id == 42
+        assert req_rm.big is None
+        assert req_rm.reaction == []
+
+    # 5. Audit log captured all 6 reaction writes with expected actions
+    audit_lines = [
+        json.loads(line)
+        for line in ctx.config.security.audit_log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(audit_lines) == 6
+    assert [a["action"] for a in audit_lines] == [
+        "send_reaction",
+        "send_reaction",
+        "send_reaction",
+        "remove_reaction",
+        "remove_reaction",
+        "remove_reaction",
+    ]
+    assert all(a["tool"] == "send" and a["ok"] is True for a in audit_lines)
+    assert audit_lines[0]["detail"]["message_id"] == 42
+    assert audit_lines[0]["detail"]["reactions"] == ["😆"]
+    assert audit_lines[3]["detail"]["removed"] is True
+    ctx.mirror.close()
+
+
+async def test_send_reactions_security_topic_allowlist_and_floodgate(tmp_path: Path) -> None:
+    from telethon import utils as tl_utils
+
+    from tg_mcp.models import CallTimer, TgMcpError
+    from tg_mcp.tools.write_tools import tg_send_impl
+
+    # 1. Disabled when exposed_tools excludes send (read-only+draft)
+    srv_ro, ctx_ro, _ = make_env(tmp_path / "ro", exposed_spec="read-only+draft")
+    tools_ro = {t.name for t in await srv_ro.list_tools()}
+    assert "send" not in tools_ro
+    with pytest.raises(TgMcpError) as exc_disabled:
+        await tg_send_impl(ctx_ro, timer=CallTimer(None), chat=101, msg_id=10, reaction="👍")
+    assert exc_disabled.value.code == "TOOL_DISABLED"
+    ctx_ro.mirror.close()
+
+    # 2. Chat and topic allowlist enforcement
+    forum = types.Channel(
+        id=300,
+        title="Forum",
+        photo=types.ChatPhotoEmpty(),
+        date=None,
+        username="my_forum",
+        megagroup=True,
+        forum=True,
+    )
+    forum_id = int(tl_utils.get_peer_id(forum))
+    other_user = types.User(id=202, first_name="Bob")
+
+    srv, ctx, client = make_env(
+        tmp_path / "scoped",
+        allowed_chats=(f"{forum_id}:10",),
+    )
+    client.entities[forum_id] = forum
+    client.entities[202] = other_user
+    client.messages_by_chat[forum_id] = [
+        SimpleNamespace(
+            id=501,
+            chat_id=forum_id,
+            reply_to=types.MessageReplyHeader(reply_to_msg_id=10, forum_topic=True),
+        ),
+        SimpleNamespace(
+            id=601,
+            chat_id=forum_id,
+            reply_to=types.MessageReplyHeader(reply_to_msg_id=20, forum_topic=True),
+        ),
+    ]
+
+    # Disallowed chat
+    denied_chat = await call_json(srv, "send", {"chat": 202, "msg_id": 1, "reaction": "👍"})
+    assert denied_chat["ok"] is False
+    assert denied_chat["error"]["code"] == "CHAT_ACCESS_DENIED"
+    assert client.sent_reactions == []
+
+    # Missing topic_id on topic-scoped chat
+    denied_missing_topic = await call_json(srv, "send", {"chat": forum_id, "msg_id": 501, "reaction": "👍"})
+    assert denied_missing_topic["ok"] is False
+    assert denied_missing_topic["error"]["code"] == "TOPIC_ACCESS_DENIED"
+
+    # Cross-topic reaction (claiming topic 10, targeting msg 601 in topic 20)
+    denied_cross = await call_json(
+        srv,
+        "send",
+        {"chat": forum_id, "topic_id": 10, "msg_id": 601, "reaction": "👍"},
+    )
+    assert denied_cross["ok"] is False
+    assert denied_cross["error"]["code"] == "TOPIC_ACCESS_DENIED"
+    assert client.sent_reactions == []
+
+    # Allowed topic + message in that topic succeeds
+    ok_res = await call_json(
+        srv,
+        "send",
+        {"chat": forum_id, "topic_id": 10, "msg_id": 501, "reaction": "🤝"},
+    )
+    assert ok_res["ok"] is True
+    assert ok_res["data"]["topic_id"] == 10
+    assert ok_res["data"]["link"] == "https://t.me/my_forum/10/501"
+    assert len(client.sent_reactions) == 1
+
+    # 3. FloodGate write category rate limit applies (default write peer_max_calls=5 / 20s)
+    for _ in range(4):
+        res_ok = await call_json(
+            srv,
+            "send",
+            {"chat": forum_id, "topic_id": 10, "msg_id": 501, "reaction": "👍"},
+        )
+        assert res_ok["ok"] is True
+
+    rate_limited = await call_json(
+        srv,
+        "send",
+        {"chat": forum_id, "topic_id": 10, "msg_id": 501, "reaction": "😂"},
+    )
+    assert rate_limited["ok"] is False
+    assert rate_limited["error"]["code"] == "RATE_LIMITED"
+    assert rate_limited["error"]["detail"]["category"] == "write"
+    ctx.mirror.close()
+
+
+async def test_send_reactions_argument_validation(tmp_path: Path) -> None:
+    srv, ctx, client = make_env(tmp_path)
+    alice = types.User(id=101, first_name="Alice")
+    client.entities[101] = alice
+
+    bad_payloads = [
+        {"chat": 101, "msg_id": 10, "reaction": "👍", "text": "hi"},
+        {"chat": 101, "msg_id": 10, "reaction": "👍", "reply_to": 5},
+        {"chat": 101, "msg_id": 10, "reaction": "👍", "silent": True},
+        {"chat": 101, "msg_id": 10, "reaction": "👍", "parse_mode": "md"},
+        {"chat": 101, "msg_id": 10, "reaction": "👍", "clear_draft": True},
+        {"chat": 101, "reaction": "👍"},
+        {"chat": 101, "msg_id": 0, "reaction": "👍"},
+        {"chat": 101, "msg_id": -5, "reaction": "👍"},
+        {"chat": 101, "msg_id": 10, "remove_reaction": True, "reaction": "👍"},
+        {"chat": 101, "msg_id": 10, "remove_reaction": True, "big": True},
+        {"chat": 101, "msg_id": 10, "reaction": [], "big": True},
+        {"chat": 101, "msg_id": 10, "reaction": [""]},
+        {"chat": 101, "msg_id": 10, "reaction": "custom:notanumber"},
+        {"chat": 101, "msg_id": 10},
+        {"chat": 101, "msg_id": 10, "text": "hi"},
+        {"chat": 101, "text": "hi", "big": True},
+    ]
+    for payload in bad_payloads:
+        res = await call_json(srv, "send", payload)
+        assert res["ok"] is False, f"Expected INVALID_ARGUMENT for {payload}"
+        assert res["error"]["code"] == "INVALID_ARGUMENT", f"Unexpected error for {payload}: {res}"
+
+    assert client.sent_reactions == []
+    assert client.sent_messages == []
+    ctx.mirror.close()
