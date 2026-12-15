@@ -9,7 +9,7 @@ from typing import Any
 from telethon import utils
 from telethon.tl import functions, types
 
-from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.models import CallTimer, TgMcpError, ok_response, positive_id
 from tg_mcp.security import sanitize_name
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.folder_actions import FOLDER_FIELDS, change_folder
@@ -18,7 +18,6 @@ from tg_mcp.tools.mutations import (
     check_context_args,
     input_peer,
     mutation,
-    positive_id,
     verified_messages,
 )
 from tg_mcp.tools.serializers import entity_id, entity_username, safe_mirror_call, unwrap_error

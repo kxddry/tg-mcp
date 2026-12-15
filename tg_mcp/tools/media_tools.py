@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 from mcp.server.mcpserver import Image
@@ -28,7 +28,7 @@ from telethon.tl import functions, types
 
 from tg_mcp import motion
 from tg_mcp.documents import TEXT_LIMIT, document_kind, inspect_archive, read_text
-from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
+from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response, positive_id
 from tg_mcp.security import require_tool_enabled, sanitize_name, sanitize_text
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
@@ -873,6 +873,7 @@ def _message_target(
     entity: Any,
     cid: int | None,
     uname: str | None,
+    topic_id: int | None,
 ) -> tuple[str, Any, Any, str, str, int]:
     # MTProto getMessages for private peers is account-wide. Confirm the result's peer.
     actual = message_peer_id(msg)
@@ -884,7 +885,10 @@ def _message_target(
     ):
         raise TgMcpError("MESSAGE_NOT_FOUND", f"Message {msg_id} not found in this chat.")
     forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
-    ctx.policy.check_access(chat_id=cid, username=uname, topic_id=extract_topic_id(msg, is_forum=forum))
+    actual_topic = extract_topic_id(msg, is_forum=forum)
+    ctx.policy.check_access(chat_id=cid, username=uname, topic_id=actual_topic)
+    if topic_id is not None and (not forum or actual_topic != topic_id):
+        raise TgMcpError("TOPIC_ACCESS_DENIED", "The message does not belong to the requested topic.")
     caption = sanitize_text(getattr(msg, "raw_text", None) or getattr(msg, "message", None) or "")
     return "message", msg, msg, f"msg_{msg_id}", caption, msg_id
 
@@ -899,6 +903,7 @@ async def _fetch_single_target(
     msg_id: int | None,
     story_id: int | None,
     profile_photo_index: int | None,
+    topic_id: int | None = None,
 ) -> tuple[str, Any, Any, str, str, int]:
     """Return (target_type, downloadable_obj, meta_source, tag, caption, cache_id)."""
     chosen = sum(x is not None for x in (msg_id, story_id, profile_photo_index))
@@ -912,13 +917,13 @@ async def _fetch_single_target(
         msg = await client.get_messages(entity, ids=int(msg_id))
         if isinstance(msg, list):
             msg = msg[0] if msg else None
-        return _message_target(ctx, msg, msg_id, entity, cid, uname)
+        return _message_target(ctx, msg, msg_id, entity, cid, uname, topic_id)
 
     ctx.policy.check_access(chat_id=cid, username=uname)
     if story_id is not None:
         res = await client(functions.stories.GetStoriesByIDRequest(peer=entity, id=[int(story_id)]))
         stories = getattr(res, "stories", res) or []
-        story = stories[0] if stories else None
+        story = next((item for item in stories if getattr(item, "id", None) == story_id), None)
         if _is_unavailable_story(story):
             reason = type(story).__name__ if story is not None else "missing"
             raise TgMcpError("STORY_NOT_FOUND", f"Story {story_id} not found or unavailable ({reason}).")
@@ -1863,15 +1868,27 @@ async def _handle_chat_photos_sheet(
         raise unwrap_error(exc, account=label, category="media", floodgate=ctx.floodgate) from exc
 
 
+class _MediaTarget(NamedTuple):
+    chat: int | str
+    account: str | None
+    msg_id: int | None
+    story_id: int | None
+    profile_photo_index: int | None
+    topic_id: int | None
+
+
 def _parse_batch_target(
     raw: Any,
     *,
     idx: int,
     default_chat: int | str | None,
     default_account: str | None,
-) -> tuple[int | str, str | None, int | None, int | None, int | None]:
+    default_topic: int | None,
+) -> _MediaTarget:
     if not isinstance(raw, Mapping):
         raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}] must be an object.")
+    if raw.keys() - {"chat", "account", "msg_id", "story_id", "profile_photo_index", "topic_id"}:
+        raise TgMcpError("INVALID_ARGUMENT", f"Unknown field in targets[{idx}].")
     t_chat = raw.get("chat")
     if t_chat is None or (isinstance(t_chat, str) and not t_chat.strip()):
         if (
@@ -1883,6 +1900,8 @@ def _parse_batch_target(
         else:
             raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}] is missing 'chat'.")
     t_account = raw.get("account") if raw.get("account") is not None else default_account
+    if type(t_chat) not in (int, str) or (t_account is not None and not isinstance(t_account, str)):
+        raise TgMcpError("INVALID_ARGUMENT", f"Invalid chat or account in targets[{idx}].")
     if _is_all_accounts(t_account):
         raise TgMcpError(
             "INVALID_ARGUMENT",
@@ -1897,14 +1916,21 @@ def _parse_batch_target(
             "INVALID_ARGUMENT",
             f"targets[{idx}] must specify exactly one of msg_id, story_id, or profile_photo_index.",
         )
-    msg_id_val = int(raw_msg_id) if raw_msg_id is not None else None
-    story_id_val = int(raw_story_id) if raw_story_id is not None else None
-    avatar_val = int(raw_avatar) if raw_avatar is not None else None
-    if any(n is not None and n <= 0 for n in (msg_id_val, story_id_val)):
-        raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}] requires positive IDs.")
-    if avatar_val is not None and avatar_val < 0:
-        raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}].profile_photo_index must be >= 0.")
-    return t_chat, t_account, msg_id_val, story_id_val, avatar_val
+    msg_id_val = positive_id(raw_msg_id, "msg_id") if raw_msg_id is not None else None
+    story_id_val = positive_id(raw_story_id, "story_id") if raw_story_id is not None else None
+    avatar_val = raw_avatar
+    if avatar_val is not None and (type(avatar_val) is not int or avatar_val < 0):
+        raise TgMcpError(
+            "INVALID_ARGUMENT", f"targets[{idx}].profile_photo_index must be a nonnegative integer."
+        )
+    topic = raw.get("topic_id")
+    if topic is None:
+        topic = default_topic
+    if topic is not None:
+        positive_id(topic, "topic_id")
+        if msg_id_val is None or (default_topic is not None and default_topic != topic):
+            raise TgMcpError("INVALID_ARGUMENT", f"Incompatible topic for targets[{idx}].")
+    return _MediaTarget(t_chat, t_account, msg_id_val, story_id_val, avatar_val, topic)
 
 
 async def _handle_targets_batch(
@@ -1915,6 +1941,7 @@ async def _handle_targets_batch(
     action: str,
     default_chat: int | str | None,
     default_account: str | None,
+    default_topic: int | None,
     force: bool = False,
 ) -> str | list[TextContent | Image]:
     """Handle multi-peer target batching for action='sheet', 'transcribe', or 'info'."""
@@ -1939,6 +1966,7 @@ async def _handle_targets_batch(
             idx=idx,
             default_chat=default_chat,
             default_account=default_account,
+            default_topic=default_topic,
         )
         for idx, raw_t in enumerate(targets[:max_batch])
     ]
@@ -2012,7 +2040,7 @@ async def _handle_targets_batch(
         last_rl: RateLimitSnapshot | None = None
 
         try:
-            for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx) in enumerate(parsed_batch):
+            for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx, t_topic) in enumerate(parsed_batch):
                 t_label, t_client = await _get_client(t_acc)
                 try:
                     entity, cid, uname, _ = await _get_peer(t_label, t_client, t_chat)
@@ -2042,6 +2070,7 @@ async def _handle_targets_batch(
                         msg_id=t_msg_id,
                         story_id=t_story_id,
                         profile_photo_index=t_avatar_idx,
+                        topic_id=t_topic,
                     )
                     minfo = extract_media_info(meta_src)
                     if minfo is None:
@@ -2164,7 +2193,7 @@ async def _handle_targets_batch(
         rate_limit_error: dict[str, Any] | None = None
         last_rl = None
 
-        for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx) in enumerate(parsed_batch):
+        for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx, t_topic) in enumerate(parsed_batch):
             t_label, t_client = await _get_client(t_acc)
             try:
                 entity, cid, uname, _ = await _get_peer(t_label, t_client, t_chat)
@@ -2191,13 +2220,19 @@ async def _handle_targets_batch(
                 prelim_cache_id = t_msg_id
             elif t_story_id is not None:
                 prelim_cache_id = -t_story_id
-            elif t_avatar_idx is not None:
-                prelim_cache_id = -(1_000_000 + t_avatar_idx)
             else:
-                raise TgMcpError(
-                    "INVALID_ARGUMENT",
-                    f"targets[{idx}] must specify msg_id, story_id, or profile_photo_index.",
+                errors.append(
+                    _target_error_entry(
+                        idx,
+                        t_label,
+                        cid,
+                        None,
+                        None,
+                        t_avatar_idx,
+                        TgMcpError("NO_AUDIO", "Profile photos cannot be transcribed."),
+                    )
                 )
+                continue
 
             # Check SQLite transcript cache FIRST before consuming any FloodGate slot.
             cached_stt = None if force else await _get_cached_transcript(ctx, t_label, cid, prelim_cache_id)
@@ -2205,7 +2240,7 @@ async def _handle_targets_batch(
                 text_val, model_val = cached_stt
                 cached_info: dict[str, Any] | None = None
                 scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-                if scoped_topics is not None and t_msg_id is not None:
+                if (scoped_topics is not None or t_topic is not None) and t_msg_id is not None:
                     try:
                         await ctx.floodgate.acquire(t_label, "media", peer_key=str(cid))
                         _, _, meta_src, _, _, _ = await _fetch_single_target(
@@ -2217,6 +2252,7 @@ async def _handle_targets_batch(
                             msg_id=t_msg_id,
                             story_id=None,
                             profile_photo_index=None,
+                            topic_id=t_topic,
                         )
                         cached_info = extract_media_info(meta_src)
                     except Exception as exc:
@@ -2283,6 +2319,7 @@ async def _handle_targets_batch(
                     msg_id=t_msg_id,
                     story_id=t_story_id,
                     profile_photo_index=t_avatar_idx,
+                    topic_id=t_topic,
                 )
                 info = extract_media_info(meta_src)
                 if info is None:
@@ -2359,7 +2396,7 @@ async def _handle_targets_batch(
     messages_by_peer: dict[tuple[str | None, int | str], dict[int, Any]] = {}
     last_rl = None
 
-    for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx) in enumerate(parsed_batch):
+    for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx, t_topic) in enumerate(parsed_batch):
         t_label, t_client = await _get_client(t_acc)
         try:
             entity, cid, uname, is_forum = await _get_peer(t_label, t_client, t_chat)
@@ -2386,9 +2423,9 @@ async def _handle_targets_batch(
                 if key not in messages_by_peer:
                     ids = list(
                         dict.fromkeys(
-                            mid
-                            for chat, acc, mid, _, _ in parsed_batch
-                            if (acc, chat) == key and mid is not None
+                            target.msg_id
+                            for target in parsed_batch
+                            if (target.account, target.chat) == key and target.msg_id is not None
                         )
                     )
                     fetched = await t_client.get_messages(entity, ids=ids)
@@ -2396,7 +2433,7 @@ async def _handle_targets_batch(
                         fetched = [fetched]
                     messages_by_peer[key] = {m.id: m for m in fetched if m is not None}
                 target_type, _, meta_src, tag, caption, _ = _message_target(
-                    ctx, messages_by_peer[key].get(t_msg_id), t_msg_id, entity, cid, uname
+                    ctx, messages_by_peer[key].get(t_msg_id), t_msg_id, entity, cid, uname, t_topic
                 )
             else:
                 target_type, _, meta_src, tag, caption, _ = await _fetch_single_target(
@@ -2408,6 +2445,7 @@ async def _handle_targets_batch(
                     msg_id=None,
                     story_id=t_story_id,
                     profile_photo_index=t_avatar_idx,
+                    topic_id=t_topic,
                 )
             info = extract_media_info(meta_src)
             if info is None:
@@ -2501,10 +2539,22 @@ async def tg_media_impl(
             "Media downloads are disabled by TELEGRAM_EXPOSED_TOOLS.",
         )
 
+    if type(force) is not bool:
+        raise TgMcpError("INVALID_ARGUMENT", "force must be a boolean.")
     if force and act not in {"inspect", "transcribe"}:
         raise TgMcpError("INVALID_ARGUMENT", "force applies to inspect and transcribe only.")
-    if any(n is not None and n <= 0 for n in (msg_id, story_id)):
-        raise TgMcpError("INVALID_ARGUMENT", "Message and story IDs must be positive.")
+    for key, value in (("msg_id", msg_id), ("story_id", story_id), ("topic_id", topic_id)):
+        if value is not None:
+            positive_id(value, key)
+    if profile_photo_index is not None and (type(profile_photo_index) is not int or profile_photo_index < 0):
+        raise TgMcpError("INVALID_ARGUMENT", "profile_photo_index must be a nonnegative integer.")
+    if act == "sheet":
+        for key, ids in (("msg_ids", msg_ids), ("story_ids", story_ids)):
+            if ids is not None:
+                if not isinstance(ids, list) or not ids:
+                    raise TgMcpError("INVALID_ARGUMENT", f"{key} must be a nonempty list.")
+                for value in ids[:_MAX_SHEET_ITEMS]:
+                    positive_id(value, key)
     if sum(x is not None for x in (targets, msg_ids, story_ids, msg_id, story_id, profile_photo_index)) > 1:
         raise TgMcpError("INVALID_ARGUMENT", "Specify a single media selector.")
     if act in {"info", "transcribe"}:
@@ -2524,8 +2574,17 @@ async def tg_media_impl(
             action=act,
             default_chat=chat,
             default_account=account,
+            default_topic=topic_id,
             force=force,
         )
+
+    if topic_id is not None and (
+        _is_stories_feed_chat(chat)
+        or story_id is not None
+        or story_ids is not None
+        or profile_photo_index is not None
+    ):
+        raise TgMcpError("INVALID_ARGUMENT", "topic_id only applies to forum messages.")
 
     # 2. Stories feed mode (chat in {"feed", "stories_feed"})
     if _is_stories_feed_chat(chat):
@@ -2557,8 +2616,15 @@ async def tg_media_impl(
     if not ctx.policy.is_chat_allowed(chat_id=cid, username=uname):
         ctx.policy.check_access(chat_id=cid, username=uname)
 
-    if story_id is not None or story_ids is not None or profile_photo_index is not None:
-        ctx.policy.check_access(chat_id=cid, username=uname)
+    if (
+        story_id is not None
+        or story_ids is not None
+        or profile_photo_index is not None
+        or topic_id is not None
+    ):
+        ctx.policy.check_access(chat_id=cid, username=uname, topic_id=topic_id)
+    if topic_id is not None and not is_forum:
+        raise TgMcpError("INVALID_ARGUMENT", "topic_id requires a forum.")
 
     # Validate explicit target on action="sheet" (or route to chat photos-by-date sheet)
     # before consuming a FloodGate slot.
@@ -2592,8 +2658,6 @@ async def tg_media_impl(
                 "INVALID_ARGUMENT",
                 "action='sheet' requires msg_ids, story_ids, profile_photo_index, targets, from_date/to_date, or chat='feed'.",
             )
-        if profile_photo_index is not None and int(profile_photo_index) < 0:
-            raise TgMcpError("INVALID_ARGUMENT", "profile_photo_index must be >= 0.")
 
     # For action="transcribe", check cache FIRST and fail fast if STT is unconfigured
     # BEFORE consuming a FloodGate media slot.
@@ -2609,16 +2673,8 @@ async def tg_media_impl(
             prelim_cache_id = int(msg_id)
         elif story_id is not None:
             prelim_cache_id = -int(story_id)
-        elif profile_photo_index is not None:
-            idx_val = int(profile_photo_index)
-            if idx_val < 0:
-                raise TgMcpError("INVALID_ARGUMENT", "profile_photo_index must be >= 0.")
-            prelim_cache_id = -(1_000_000 + idx_val)
         else:
-            raise TgMcpError(
-                "INVALID_ARGUMENT",
-                "Specify exactly one of msg_id, story_id, or profile_photo_index.",
-            )
+            raise TgMcpError("NO_AUDIO", "Profile photos cannot be transcribed.")
 
         cached_stt = None if force else await _get_cached_transcript(ctx, label, cid, prelim_cache_id)
         transcribe_cache_checked = True
@@ -2626,7 +2682,7 @@ async def tg_media_impl(
             text_val, model_val = cached_stt
             cached_info: dict[str, Any] | None = None
             scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-            if scoped_topics is not None and msg_id is not None:
+            if (scoped_topics is not None or topic_id is not None) and msg_id is not None:
                 try:
                     await ctx.floodgate.acquire(label, "media", peer_key=str(cid))
                     _, _, meta_src, _, _, _ = await _fetch_single_target(
@@ -2638,6 +2694,7 @@ async def tg_media_impl(
                         msg_id=msg_id,
                         story_id=None,
                         profile_photo_index=None,
+                        topic_id=topic_id,
                     )
                     cached_info = extract_media_info(meta_src)
                 except Exception as exc:
@@ -2682,10 +2739,10 @@ async def tg_media_impl(
                     if not isinstance(fetched, list):
                         fetched = [fetched] if fetched is not None else []
                     for m in fetched:
-                        if m is None:
+                        if m is None or m.id not in msg_ids[:_MAX_SHEET_ITEMS]:
                             skipped += 1
                             continue
-                        _message_target(ctx, m, m.id, entity, cid, uname)
+                        _message_target(ctx, m, m.id, entity, cid, uname, topic_id)
                         minfo = extract_media_info(m) or {}
                         thumb = (
                             -1
@@ -2708,7 +2765,7 @@ async def tg_media_impl(
                         )
                     )
                     for st in (getattr(res, "stories", res) or [])[:_MAX_SHEET_ITEMS]:
-                        if _is_unavailable_story(st):
+                        if _is_unavailable_story(st) or st.id not in story_ids[:_MAX_SHEET_ITEMS]:
                             unavailable_stories += 1
                             skipped += 1
                             continue
@@ -2757,6 +2814,7 @@ async def tg_media_impl(
                         msg_id=msg_id,
                         story_id=story_id,
                         profile_photo_index=profile_photo_index,
+                        topic_id=topic_id,
                     )
                     minfo = extract_media_info(meta_src) or {}
                     thumb = (
@@ -2801,7 +2859,14 @@ async def tg_media_impl(
             return [
                 TextContent(
                     type="text",
-                    text=ok_response(payload, timer=timer, account=label, returned=count, rate_limit=rl),
+                    text=ok_response(
+                        payload,
+                        timer=timer,
+                        account=label,
+                        returned=count,
+                        rate_limit=rl,
+                        truncated=len(msg_ids or story_ids or []) > _MAX_SHEET_ITEMS,
+                    ),
                 ),
                 Image(data=jpeg_bytes, format="jpeg"),
             ]
@@ -2815,6 +2880,7 @@ async def tg_media_impl(
             msg_id=msg_id,
             story_id=story_id,
             profile_photo_index=profile_photo_index,
+            topic_id=topic_id,
         )
         info = extract_media_info(meta_src)
 

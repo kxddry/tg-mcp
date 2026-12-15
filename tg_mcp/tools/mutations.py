@@ -11,7 +11,7 @@ from typing import Any
 from telethon import utils
 from telethon.tl import types
 
-from tg_mcp.models import RateLimitSnapshot, TgMcpError
+from tg_mcp.models import RateLimitSnapshot, TgMcpError, positive_id
 from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
@@ -23,12 +23,6 @@ from tg_mcp.tools.serializers import (
     resolve_chat_peer,
     unwrap_error,
 )
-
-
-def positive_id(value: Any, name: str) -> int:
-    if type(value) is not int or not 1 <= value <= 2**31 - 1:
-        raise TgMcpError("INVALID_ARGUMENT", f"{name} must be a positive 32-bit integer.")
-    return value
 
 
 def check_peer(ctx: AppContext, entity: Any, topic_id: int | None) -> int:

@@ -1,5 +1,8 @@
+from datetime import UTC, datetime
+
 import httpx
 import pytest
+from telethon import utils
 from telethon.tl import types as t
 
 from tests.test_audit_fixes_media_write import _make_doc_msg
@@ -126,3 +129,87 @@ async def test_media_preflight_requires_audit_and_transport_errors_are_redacted(
         result = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": act})
         assert result["error"]["code"] == "AUDIT_UNAVAILABLE"
     assert len(requests) == 1 and not (ctx.sandbox.roots[0] / "downloads").exists()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"msg_id": True},
+        {"msg_id": 1.99},
+        {"msg_id": "1"},
+        {"msg_id": 1, "acount": "second"},
+        {"msg_id": 1, "chat": True},
+        {"msg_id": 1, "account": []},
+        {"story_id": 2**31},
+    ],
+)
+async def test_malformed_media_target_cannot_reach_stt(env, target):
+    srv, ctx, client = env
+    result = await call_json(srv, "media", {"action": "transcribe", "chat": 101, "targets": [target]})
+    assert result["error"]["code"] == "INVALID_ARGUMENT"
+    assert not client.calls and not ctx.audit.path.exists()
+
+
+async def test_avatar_index_cannot_read_a_story_transcript(env):
+    srv, ctx, client = env
+    ctx.mirror.save_transcript("main", 101, -1_000_000, "model", "private story")
+    for selector in [
+        {"profile_photo_index": 0},
+        {"targets": [{"chat": 101, "profile_photo_index": 0}]},
+    ]:
+        result = await call_json(srv, "media", {"action": "transcribe", "chat": 101, **selector})
+        assert "private story" not in str(result) and "NO_AUDIO" in str(result)
+    assert not any(c[0] == "download_media" for c in client.calls)
+
+
+async def test_story_result_must_match_requested_id(env):
+    from types import SimpleNamespace
+
+    from tests.test_audit_fixes_read import _install_hooked_client
+
+    srv, ctx, _ = env
+
+    async def wrong_story(request, default):
+        return SimpleNamespace(stories=[SimpleNamespace(id=201, caption="wrong story")])
+
+    client = _install_hooked_client(ctx, wrong_story)
+    r = await call_json(srv, "media", {"chat": 101, "story_id": 202, "action": "transcribe"})
+    assert r["error"]["code"] == "STORY_NOT_FOUND"
+    assert "wrong story" not in str(r) and not any(c[0] == "download_media" for c in client.calls)
+
+
+@pytest.mark.parametrize("action", ["info", "sheet", "transcribe"])
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"msg_id": 8, "topic_id": 9},
+        {"msg_ids": [8], "topic_id": 9},
+        {"targets": [{"msg_id": 8, "topic_id": 9}]},
+        {"targets": [{"msg_id": 8}], "topic_id": 9},
+    ],
+)
+async def test_explicit_topic_checked_for_direct_grouped_and_cached_media(env, action, selector):
+    srv, ctx, client = env
+    forum = t.Channel(
+        22, "Team", t.ChatPhotoEmpty(), datetime.now(UTC), forum=True, megagroup=True, access_hash=1
+    )
+    cid = utils.get_peer_id(forum)
+    client.entities[cid] = forum
+    client.messages_by_chat[cid] = [
+        _make_doc_msg(
+            8,
+            cid,
+            filename="audio.ogg",
+            mime_type="audio/ogg",
+            size=5,
+            topic_id=7,
+            extra_attrs=[t.DocumentAttributeAudio(5, voice=True)],
+        )
+    ]
+    ctx.mirror.save_transcript("main", cid, 8, "model", "cached speech")
+    result = await call_json(srv, "media", {"action": action, "chat": cid, **selector})
+    assert "TOPIC_ACCESS_DENIED" in str(result) and "cached speech" not in str(result)
+    if action == "transcribe":
+        result = await call_json(srv, "media", {"action": action, "chat": cid, "msg_id": 8, "topic_id": 7})
+        assert result["data"]["cached"] and result["data"]["transcript"] == "cached speech"
+    assert not any(c[0] == "download_media" for c in client.calls)

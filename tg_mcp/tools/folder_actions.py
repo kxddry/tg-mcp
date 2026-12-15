@@ -8,8 +8,8 @@ from typing import Any
 
 from telethon.tl import functions, types
 
-from tg_mcp.models import TgMcpError
-from tg_mcp.tools.mutations import Mutation, input_peer, positive_id
+from tg_mcp.models import TgMcpError, positive_id
+from tg_mcp.tools.mutations import Mutation, input_peer
 from tg_mcp.tools.serializers import (
     entity_id,
     entity_username,

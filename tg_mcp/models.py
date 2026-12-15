@@ -92,6 +92,12 @@ class TgMcpError(Exception):
         return out
 
 
+def positive_id(value: Any, name: str) -> int:
+    if type(value) is not int or not 1 <= value <= 2**31 - 1:
+        raise TgMcpError("INVALID_ARGUMENT", f"{name} must be a positive 32-bit integer.")
+    return value
+
+
 @dataclass(slots=True)
 class CallTimer:
     """Tracks elapsed time against the tool timeout so agents see real time budgets."""

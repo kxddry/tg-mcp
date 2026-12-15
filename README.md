@@ -80,7 +80,7 @@ The SDK rejects unknown top-level arguments and invalid types. Tool handlers ret
 | `media(action="inspect",chat=123456789,msg_id=31)` | A document preview, photo, audio transcript or video grid according to media type. |
 | `media(action="transcribe",chat=123456789,msg_id=32,force=true)` | Request fresh speech recognition. Empty results never replace a good cache entry. |
 
-For multiple peers pass `targets=[{"chat":123456789,"msg_id":31},{"chat":"@channel","story_id":9}]`. Caps are 30 items for `info`, 16 for `sheet` and 10 for `transcribe`. Same-chat `msg_ids` and `story_ids` cover these modes.
+For multiple peers pass `targets=[{"chat":123456789,"msg_id":31},{"chat":"@channel","story_id":9}]`. Caps are 30 items for `info`, 16 for `sheet` and 10 for `transcribe`. Same-chat `msg_ids` and `story_ids` cover these modes. Use `topic_id` on a message target or on the whole request to verify forum membership, including for cached speech.
 
 `inspect` samples videos, round video notes and animations across the timeline. It returns an inline JPEG with printed timestamps plus `grid` and `frame_manifest` containing each frame's position, actual time and pixel bounds. A configured speech service receives a separately extracted mono audio track. Silent videos still produce grids. Missing codecs or oversized videos can produce a thumbnail and a skip reason.
 

@@ -89,7 +89,7 @@ Five independent optional tools cover `draft`, `send`, `message_action`, `triage
 
 ## Media and transcripts
 
-`tools/media_tools.py` checks the media peer and allowed topic before returning data. `info`, `sheet` and `transcribe` support same-chat `msg_ids` or `story_ids` and multi-peer `targets` with limits of 30, 16 and 10 respectively. Grouped lookups preserve item identity and errors. `sheet` also supports the story feed, profile photos and chat photo date ranges. `view` returns an inline JPEG. `download` is an independently authorized persistent transfer.
+`tools/media_tools.py` checks the media peer and allowed topic before returning data. `info`, `sheet` and `transcribe` support same-chat `msg_ids` or `story_ids` and multi-peer `targets` with limits of 30, 16 and 10 respectively. Grouped lookups preserve item identity and errors. Message, story and topic IDs are positive signed 32-bit integers. An explicit `topic_id` applies to every message in the request. Individual targets can also specify a topic. Any requested or policy-scoped topic is checked against the live message before returning a cached transcript. `sheet` also supports the story feed, profile photos and chat photo date ranges. `view` returns an inline JPEG. `download` is an independently authorized persistent transfer.
 
 | Operation | Default bounds |
 | --- | --- |
