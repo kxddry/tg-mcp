@@ -86,6 +86,7 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer, check_updates: bo
             "auto_stt_scope_count": len(ctx.config.transcribe.auto_chats),
             "engine": ctx.config.transcribe.engine,
             "model": ctx.config.transcribe.model,
+            "timestamp_model": ctx.config.transcribe.timestamp_model,
         },
         "security": {
             "exposed_tools": sorted(ctx.config.tool_name(t) for t in ctx.config.security.registered_tools),

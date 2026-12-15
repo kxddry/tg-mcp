@@ -368,6 +368,14 @@ def poll_option_token(option: bytes) -> str:
     return "hex:" + option.hex()
 
 
+def media_source_id(obj: Any) -> str | None:
+    """Identify an immutable Telegram document, including media on a story."""
+    media = getattr(obj, "media", obj)
+    doc = media if isinstance(media, types.Document) else getattr(media, "document", None)
+    doc_id = getattr(doc, "id", None)
+    return f"document:{doc_id}" if type(doc_id) is int and doc_id else None
+
+
 def extract_media_info(obj: Any) -> dict[str, Any] | None:
     """Extract normalized media metadata from a Message, StoryItem, Photo, or MessageMedia."""
     if obj is None:

@@ -56,6 +56,13 @@ class TranscribeConfig:
     api_key: str = ""
     model: str = "whisper-1"
     auto_chats: frozenset[tuple[str, int, int | None]] = frozenset()
+    timed_model: str = ""
+
+    @property
+    def timestamp_model(self) -> str | None:
+        if self.timed_model:
+            return self.timed_model
+        return self.model if self.model in {"whisper-1", "gpt-4o-transcribe-diarize"} else None
 
     @property
     def configured(self) -> bool:
@@ -452,6 +459,7 @@ def load_config(
         api_url=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_URL", "https://api.openai.com/v1").strip().rstrip("/"),
         api_key=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_API_KEY", "").strip(),
         model=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_MODEL", "whisper-1").strip() or "whisper-1",
+        timed_model=merged.get("TELEGRAM_TRANSCRIBE_TIMED_MODEL", "").strip(),
     )
 
     mirror = MirrorConfig(

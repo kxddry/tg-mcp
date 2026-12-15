@@ -38,6 +38,7 @@ from tg_mcp.tools.serializers import (
     extract_links,
     extract_topic_id,
     media_kind,
+    media_source_id,
     message_peer_id,
     message_to_mirror_row,
     resolve_chat_peer,
@@ -870,22 +871,26 @@ async def _fetch_single_chat_messages(
             and serialized
         ):
             audio_items = [
-                item
-                for item in serialized
+                (item, media_source_id(message))
+                for item, message in zip(serialized, raw_messages, strict=True)
                 if isinstance(item.get("media"), dict) and item["media"].get("type") in _AUDIO_MEDIA_TYPES
             ]
             if audio_items:
 
                 def _load_cached_transcripts() -> dict[int, str]:
                     found: dict[int, str] = {}
-                    for item in audio_items:
+                    for item, source in audio_items:
                         cached = safe_mirror_call(ctx.mirror, "get_transcript", label, cid, item["id"])
-                        if isinstance(cached, dict) and cached.get("text"):
+                        if (
+                            isinstance(cached, dict)
+                            and cached.get("text")
+                            and cached.get("source_id") in (None, source)
+                        ):
                             found[item["id"]] = str(cached["text"])
                     return found
 
                 transcript_map = await asyncio.to_thread(_load_cached_transcripts)
-                for item in audio_items:
+                for item, _ in audio_items:
                     if item["id"] in transcript_map:
                         item["transcript"] = transcript_map[item["id"]]
 

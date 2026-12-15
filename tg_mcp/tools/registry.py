@@ -121,7 +121,8 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         lines.append(
             f"`{prefix}media` view/sheet/inspect can return JPEGs. Inspect documents or timed video grids. "
             "For video, inspect at_sec for one sharp frame or start_sec/end_sec for a window. "
-            f"Set frames=2..16 for uniform sampling. Focused requests skip audio uploads. {stt}"
+            f"Set frames=2..16 for uniform sampling. Focused requests skip audio uploads. "
+            f"Use timestamps=true on one full inspect or transcribe for speech segments. {stt}"
         )
     if "batch" in enabled:
         lines.append(
@@ -448,7 +449,8 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             name=media_name,
             description=(
                 "Inspect documents or video scenes. at_sec picks one frame, start_sec/end_sec a range, "
-                "frames=2..16 uniform samples. force bypasses caches. Batch info/sheet/transcribe via "
+                "frames=2..16 uniform samples. timestamps requests timed speech. force bypasses caches. "
+                "Batch info/sheet/transcribe via "
                 "msg_ids, story_ids or targets. Use sheet for chat='feed' or photos by date."
             ),
             annotations=ToolAnnotations(
@@ -470,6 +472,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             end_sec: OptionalArg[StrictFloat] = None,
             frames: OptionalArg[StrictInt] = None,
             at_sec: OptionalArg[StrictFloat] = None,
+            timestamps: StrictBool = False,
             msg_ids: OptionalArg[list[StrictInt]] = None,
             story_id: OptionalArg[StrictInt] = None,
             story_ids: OptionalArg[list[StrictInt]] = None,
@@ -495,6 +498,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 end_sec=end_sec,
                 frames=frames,
                 at_sec=at_sec,
+                timestamps=timestamps,
                 msg_ids=msg_ids,
                 story_id=story_id,
                 story_ids=story_ids,
@@ -951,7 +955,7 @@ def _read_schema_resource(db_path: Path, policy: ChatAccessPolicy) -> str:
                     "comments_count",
                     "discussion_chat_id",
                 ],
-                "transcripts": "Join on account, chat_id and msg_id. Story IDs are stored as negative values.",
+                "transcripts": "Join on account, chat_id and msg_id. Story IDs are negative. segments_json stores provider start/end seconds and text when available. source_id identifies the Telegram document.",
             },
             "fts_columns": list(FTS_COLUMNS),
             "fts_join": "Join messages_fts.rowid=messages.rowid or transcripts_fts.rowid=transcripts.rowid. Filter m.is_deleted=0.",

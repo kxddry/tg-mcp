@@ -32,6 +32,7 @@ from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response,
 from tg_mcp.motion_cache import Preview
 from tg_mcp.motion_selection import Inspection
 from tg_mcp.security import PathSandbox, require_tool_enabled, sanitize_name, sanitize_text
+from tg_mcp.speech import normalize_segments
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -41,6 +42,7 @@ from tg_mcp.tools.serializers import (
     extract_media_info,
     extract_topic_id,
     media_kind,
+    media_source_id,
     message_peer_id,
     resolve_chat_peer,
     safe_mirror_call,
@@ -951,49 +953,75 @@ async def _fetch_single_target(
     return "profile_photo", photo, photo, f"avatar_{idx}", "", -(1_000_000 + idx)
 
 
+class _Transcript(NamedTuple):
+    text: str
+    model: str
+    segments: list[dict[str, Any]]
+    source_id: str | None
+
+    def matches(self, source: str | None) -> bool:
+        # Legacy cache rows predate Telegram document IDs.
+        return self.source_id is None or self.source_id == source
+
+    def fields(self, *, cached: bool, timestamps: bool) -> dict[str, Any]:
+        data: dict[str, Any] = {"transcript": self.text, "cached": cached, "model": self.model}
+        if timestamps:
+            data["segments"] = self.segments
+        return data
+
+
 async def _get_cached_transcript(
     ctx: AppContext,
     label: str,
     cid: int | None,
     cache_id: int,
-) -> tuple[str, str] | None:
-    """Return `(transcript_text, model)` from mirror cache if available, else None."""
+    *,
+    timestamps: bool = False,
+) -> _Transcript | None:
     if cid is None or ctx.mirror is None:
         return None
     cached = await asyncio.to_thread(safe_mirror_call, ctx.mirror, "get_transcript", label, cid, cache_id)
     if cached is None:
         return None
-    if isinstance(cached, dict):
-        text_val = sanitize_text(str(cached.get("text") or ""))
-        model_val = str(cached.get("model") or ctx.config.transcribe.model)
-    else:
-        text_val = sanitize_text(str(cached))
-        model_val = ctx.config.transcribe.model
-    return (text_val, model_val) if text_val.strip() else None
+    row = cached if isinstance(cached, dict) else {"text": cached}
+    text = sanitize_text(str(row.get("text") or ""))
+    segments = row.get("segments") or []
+    if not text.strip() or (timestamps and not segments):
+        return None
+    return _Transcript(text, row.get("model") or ctx.config.transcribe.model, segments, row.get("source_id"))
 
 
 def _build_transcript_payload(
     *,
-    transcript: str,
+    transcript: _Transcript,
     cached: bool,
-    model: str,
     cid: int | None,
     msg_id: int | None,
     story_id: int | None,
     info: dict[str, Any] | None,
+    timestamps: bool = False,
 ) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "transcript": transcript,
-        "cached": cached,
-        "model": model,
-        "chat_id": cid,
-        "duration": (info or {}).get("duration"),
-    }
+    data = transcript.fields(cached=cached, timestamps=timestamps)
+    data.update(chat_id=cid, duration=(info or {}).get("duration"))
     if msg_id is not None:
         data["msg_id"] = int(msg_id)
     elif story_id is not None:
         data["story_id"] = int(story_id)
     return data
+
+
+def _speech_params(ctx: AppContext, timestamps: bool) -> dict[str, str]:
+    cfg = ctx.config.transcribe
+    if not timestamps:
+        return {"model": cfg.model}
+    model = cfg.timestamp_model
+    if not model:
+        raise TgMcpError(
+            "TIMESTAMPS_UNAVAILABLE", "Configure TELEGRAM_TRANSCRIBE_TIMED_MODEL for timed speech."
+        )
+    if model == "gpt-4o-transcribe-diarize":
+        return {"model": model, "response_format": "diarized_json", "chunking_strategy": "auto"}
+    return {"model": model, "response_format": "verbose_json", "timestamp_granularities[]": "segment"}
 
 
 async def _transcribe_local_file(
@@ -1003,14 +1031,15 @@ async def _transcribe_local_file(
     cache_id: int,
     audio_path: Path,
     *,
+    source_id: str | None,
     mime: str = "",
     automatic: bool = False,
-) -> str:
-    """Transcribe an already-downloaded local media file via configured STT endpoint and cache it."""
+    timestamps: bool = False,
+) -> _Transcript:
+    """One audited provider request. Never retry a missing timestamp with a second upload."""
     url = f"{ctx.config.transcribe.api_url.rstrip('/')}/audio/transcriptions"
     headers = {"Authorization": f"Bearer {ctx.config.transcribe.api_key}"}
-    data = {"model": ctx.config.transcribe.model}
-
+    data = _speech_params(ctx, timestamps)
     timeout_sec = max(10.0, min(ctx.config.tool_timeout_sec - 3.0, 120.0))
     require_tool_enabled(ctx.config.security, "media")
     async with ctx.audit.operation(
@@ -1018,10 +1047,9 @@ async def _transcribe_local_file(
         action="auto_transcribe" if automatic else "transcribe",
         account=label,
         chat_id=cid,
-        detail={"msg_id": cache_id},
+        detail={"msg_id": cache_id, "timestamps": timestamps},
     ):
         async with httpx.AsyncClient(timeout=timeout_sec) as http:
-            # Stream audio file directly from disk instead of reading full file into RAM.
             with audio_path.open("rb") as audio_fp:
                 files = {"file": (audio_path.name, audio_fp, mime or "application/octet-stream")}
                 try:
@@ -1035,16 +1063,19 @@ async def _transcribe_local_file(
                     "TRANSCRIBE_HTTP_ERROR",
                     f"Transcription endpoint returned HTTP {resp.status_code}.",
                 )
+            segments = []
             ctype = resp.headers.get("content-type", "")
             if "json" in ctype:
                 try:
                     payload = resp.json()
-                except ValueError as exc:
+                except (ValueError, RecursionError) as exc:
                     raise TgMcpError(
                         "TRANSCRIBE_INVALID_RESPONSE", "Invalid JSON from STT endpoint."
                     ) from exc
                 value = payload.get("text") if isinstance(payload, dict) else None
                 transcript = sanitize_text(value) if isinstance(value, str) else ""
+                if isinstance(payload, dict):
+                    segments = normalize_segments(payload.get("segments"))
             elif not ctype or ctype.startswith("text/plain"):
                 transcript = sanitize_text(resp.text)
             else:
@@ -1056,7 +1087,8 @@ async def _transcribe_local_file(
                 raise TgMcpError(
                     "EMPTY_TRANSCRIPT", "STT returned no speech. The previous cache entry was preserved."
                 )
-
+            if timestamps and not segments:
+                raise TgMcpError("TIMESTAMPS_UNAVAILABLE", "STT did not supply valid timed speech segments.")
     if cid is not None and ctx.mirror is not None:
         await asyncio.to_thread(
             safe_mirror_call,
@@ -1065,10 +1097,12 @@ async def _transcribe_local_file(
             label,
             cid,
             cache_id,
-            ctx.config.transcribe.model,
+            data["model"],
             transcript,
+            segments=segments,
+            source_id=source_id,
         )
-    return transcript
+    return _Transcript(transcript, data["model"], segments, source_id)
 
 
 async def transcribe_media(
@@ -1081,7 +1115,8 @@ async def transcribe_media(
     info: dict[str, Any],
     *,
     automatic: bool = False,
-) -> str:
+    timestamps: bool = False,
+) -> _Transcript:
     """Only voice/audio media or a locally extracted track may cross the STT boundary."""
     kind = info.get("type")
     if kind not in {"voice", "audio", *_MOTION_TYPES}:
@@ -1090,6 +1125,7 @@ async def transcribe_media(
         raise TgMcpError(
             "TRANSCRIBE_UNCONFIGURED", "Audio transcription requires TELEGRAM_TRANSCRIBE_OPENAI_API_KEY."
         )
+    _speech_params(ctx, timestamps)
     _check_media_size(info, MAX_TRANSCRIBE_BYTES)
     with tempfile.TemporaryDirectory(prefix="tg_mcp_stt_") as tmpdir:
         path = await _download_to_temp_file(
@@ -1105,7 +1141,17 @@ async def transcribe_media(
                 video = await motion.probe(path)
                 path = await motion.extract_audio(path, video)
                 mime = "audio/mpeg"
-        return await _transcribe_local_file(ctx, label, cid, cache_id, path, mime=mime, automatic=automatic)
+        return await _transcribe_local_file(
+            ctx,
+            label,
+            cid,
+            cache_id,
+            path,
+            source_id=media_source_id(downloadable),
+            mime=mime,
+            automatic=automatic,
+            timestamps=timestamps,
+        )
 
 
 async def _do_transcribe(
@@ -1115,44 +1161,29 @@ async def _do_transcribe(
     cid: int | None,
     cache_id: int,
     downloadable: Any,
-    info: dict[str, Any] | None,
+    info: dict[str, Any],
     *,
     timer: CallTimer,
     rl: RateLimitSnapshot | None,
-    msg_id: int | None = None,
-    story_id: int | None = None,
-    check_cache: bool = True,
+    msg_id: int | None,
+    story_id: int | None,
+    cached: _Transcript | None,
+    timestamps: bool,
 ) -> str:
-    if check_cache:
-        cached = await _get_cached_transcript(ctx, label, cid, cache_id)
-        if cached is not None:
-            text_val, model_val = cached
-            return ok_response(
-                _build_transcript_payload(
-                    transcript=text_val,
-                    cached=True,
-                    model=model_val,
-                    cid=cid,
-                    msg_id=msg_id,
-                    story_id=story_id,
-                    info=info,
-                ),
-                timer=timer,
-                account=label,
-                rate_limit=rl,
-            )
-
-    transcript = await transcribe_media(ctx, client, label, cid, cache_id, downloadable, info or {})
-
+    if cached and not cached.matches(media_source_id(downloadable)):
+        cached = None
+    transcript = cached or await transcribe_media(
+        ctx, client, label, cid, cache_id, downloadable, info, timestamps=timestamps
+    )
     return ok_response(
         _build_transcript_payload(
             transcript=transcript,
-            cached=False,
-            model=ctx.config.transcribe.model,
+            cached=cached is not None,
             cid=cid,
             msg_id=msg_id,
             story_id=story_id,
             info=info,
+            timestamps=timestamps,
         ),
         timer=timer,
         account=label,
@@ -1212,12 +1243,6 @@ async def _do_view(
     ]
 
 
-def _source_id(downloadable: Any) -> str | None:
-    document = _extract_document_obj(downloadable)
-    doc_id = getattr(document, "id", None)
-    return f"document:{doc_id}" if type(doc_id) is int and doc_id else None
-
-
 async def _inspect_video(
     ctx: AppContext,
     client: Any,
@@ -1234,10 +1259,11 @@ async def _inspect_video(
     rl: RateLimitSnapshot,
     force: bool,
     request: Inspection,
+    timestamps: bool,
 ) -> str | list[TextContent | Image]:
     # The caller already fetched this exact message/story and verified its peer and topic.
     # Cache only the derived image, never the download, caption or authorization decision.
-    source = _source_id(downloadable)
+    source = media_source_id(downloadable)
     key = (label, cid, cache_id, source) if cid is not None and source else None
     ready = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
     extra: dict[str, Any] = {"kind": info["type"], "ffmpeg_available": ready, "media": info}
@@ -1245,9 +1271,13 @@ async def _inspect_video(
         extra["caption"] = caption
 
     async with ctx.video_cache.lock(key):
-        cached = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
+        cached = (
+            None if force else await _get_cached_transcript(ctx, label, cid, cache_id, timestamps=timestamps)
+        )
+        if cached and not cached.matches(source):
+            cached = None
         if cached and not request.targeted:
-            extra.update(transcript=cached[0], model=cached[1], cached=True)
+            extra.update(cached.fields(cached=True, timestamps=timestamps))
         try:
             if not ready:
                 raise TgMcpError("FFMPEG_UNAVAILABLE", "Video inspection requires ffmpeg and ffprobe.")
@@ -1272,11 +1302,16 @@ async def _inspect_video(
                             async with ctx.decode_lock:
                                 track = await motion.extract_audio(path, preview.video)
                             transcript = await _transcribe_local_file(
-                                ctx, label, cid, cache_id, track, mime="audio/mpeg"
+                                ctx,
+                                label,
+                                cid,
+                                cache_id,
+                                track,
+                                mime="audio/mpeg",
+                                source_id=source,
+                                timestamps=timestamps,
                             )
-                            extra.update(
-                                transcript=transcript, cached=False, model=ctx.config.transcribe.model
-                            )
+                            extra.update(transcript.fields(cached=False, timestamps=timestamps))
                         except (TgMcpError, httpx.HTTPError, TimeoutError) as exc:
                             if _is_rate_limit_exc(exc):
                                 raise
@@ -1291,6 +1326,18 @@ async def _inspect_video(
                 extra.update(start_sec=request.start_sec or 0, end_sec=request.end_sec or video.duration)
             if request.targeted:
                 extra["transcribe_skipped"] = "visual_only"
+                if cached and cached.segments:
+                    if request.at_sec is not None:
+                        extra["segments"] = [
+                            s for s in cached.segments if s["start"] <= request.at_sec < s["end"]
+                        ]
+                    else:
+                        extra["segments"] = [
+                            s
+                            for s in cached.segments
+                            if s["start"] < extra["end_sec"] and s["end"] > extra["start_sec"]
+                        ]
+                    extra.update(cached=True, model=cached.model)
             elif not video.has_audio:
                 extra["transcribe_skipped"] = "no_audio"
             elif not cached and not ctx.config.transcribe.configured:
@@ -2267,58 +2314,23 @@ async def _handle_targets_batch(
                 )
                 continue
 
-            # Check SQLite transcript cache FIRST before consuming any FloodGate slot.
             cached_stt = None if force else await _get_cached_transcript(ctx, t_label, cid, prelim_cache_id)
-            if cached_stt is not None:
-                text_val, model_val = cached_stt
-                cached_info: dict[str, Any] | None = None
-                scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-                if (scoped_topics is not None or t_topic is not None) and t_msg_id is not None:
-                    try:
-                        await ctx.floodgate.acquire(t_label, "media", peer_key=str(cid))
-                        _, _, meta_src, _, _, _ = await _fetch_single_target(
-                            ctx,
-                            t_client,
-                            entity,
-                            cid,
-                            uname,
-                            msg_id=t_msg_id,
-                            story_id=None,
-                            profile_photo_index=None,
-                            topic_id=t_topic,
-                        )
-                        cached_info = extract_media_info(meta_src)
-                    except Exception as exc:
-                        if isinstance(exc, TgMcpError) and exc.code in {
-                            "CHAT_ACCESS_DENIED",
-                            "TOPIC_ACCESS_DENIED",
-                        }:
-                            raise
-                        err = unwrap_error(exc, account=t_label, category="media", floodgate=ctx.floodgate)
-                        if _is_rate_limit_exc(err):
-                            rate_limited_remaining = len(parsed_batch) - idx
-                            rate_limit_error = err.to_dict()
-                            snap_fn = getattr(ctx.floodgate, "snapshot", None)
-                            last_rl = snap_fn(t_label, "media") if callable(snap_fn) else last_rl
-                            break
-                        errors.append(
-                            _target_error_entry(idx, t_label, cid, t_msg_id, t_story_id, t_avatar_idx, err)
-                        )
-                        continue
+            # Old rows without a document ID can still answer unscoped queries locally.
+            scoped = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
+            if cached_stt and not cached_stt.source_id and scoped is None and t_topic is None:
                 entry = _build_transcript_payload(
-                    transcript=text_val,
+                    transcript=cached_stt,
                     cached=True,
-                    model=model_val,
                     cid=cid,
                     msg_id=t_msg_id,
                     story_id=t_story_id,
-                    info=cached_info,
+                    info=None,
                 )
                 entry["account"] = t_label
                 results.append(entry)
                 continue
 
-            if not ctx.config.transcribe.configured:
+            if cached_stt is None and not ctx.config.transcribe.configured:
                 err_unconf = TgMcpError(
                     "TRANSCRIBE_UNCONFIGURED",
                     "Audio transcription requires TELEGRAM_TRANSCRIBE_OPENAI_API_KEY.",
@@ -2357,11 +2369,14 @@ async def _handle_targets_batch(
                 info = extract_media_info(meta_src)
                 if info is None:
                     raise TgMcpError("NO_MEDIA", f"Target {tag} has no media.")
-                transcript = await transcribe_media(ctx, t_client, t_label, cid, cache_id, downloadable, info)
+                if cached_stt and not cached_stt.matches(media_source_id(downloadable)):
+                    cached_stt = None
+                transcript = cached_stt or await transcribe_media(
+                    ctx, t_client, t_label, cid, cache_id, downloadable, info
+                )
                 entry = _build_transcript_payload(
                     transcript=transcript,
-                    cached=False,
-                    model=ctx.config.transcribe.model,
+                    cached=cached_stt is not None,
                     cid=cid,
                     msg_id=t_msg_id,
                     story_id=t_story_id,
@@ -2557,6 +2572,7 @@ async def tg_media_impl(
     end_sec: float | None = None,
     frames: int | None = None,
     at_sec: float | None = None,
+    timestamps: bool = False,
 ) -> str | list[TextContent | Image]:
     if timer is None:
         timeout = ctx.config.tool_timeout_sec
@@ -2577,6 +2593,15 @@ async def tg_media_impl(
         )
 
     request = Inspection(start_sec, end_sec, frames, at_sec)
+    if type(timestamps) is not bool or (
+        timestamps
+        and (
+            act not in {"inspect", "transcribe"} or request.targeted or (msg_id is None and story_id is None)
+        )
+    ):
+        raise TgMcpError(
+            "INVALID_ARGUMENT", "Use timestamps=true with one full inspect or transcribe request."
+        )
     if request.targeted and (
         act != "inspect"
         or (msg_id is None and story_id is None)
@@ -2706,7 +2731,7 @@ async def tg_media_impl(
 
     # For action="transcribe", check cache FIRST and fail fast if STT is unconfigured
     # BEFORE consuming a FloodGate media slot.
-    transcribe_cache_checked = False
+    cached_stt = None
     if act == "transcribe":
         chosen = sum(x is not None for x in (msg_id, story_id, profile_photo_index))
         if chosen != 1:
@@ -2721,47 +2746,29 @@ async def tg_media_impl(
         else:
             raise TgMcpError("NO_AUDIO", "Profile photos cannot be transcribed.")
 
-        cached_stt = None if force else await _get_cached_transcript(ctx, label, cid, prelim_cache_id)
-        transcribe_cache_checked = True
-        if cached_stt is not None:
-            text_val, model_val = cached_stt
-            cached_info: dict[str, Any] | None = None
-            scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-            if (scoped_topics is not None or topic_id is not None) and msg_id is not None:
-                try:
-                    await ctx.floodgate.acquire(label, "media", peer_key=str(cid))
-                    _, _, meta_src, _, _, _ = await _fetch_single_target(
-                        ctx,
-                        client,
-                        entity,
-                        cid,
-                        uname,
-                        msg_id=msg_id,
-                        story_id=None,
-                        profile_photo_index=None,
-                        topic_id=topic_id,
-                    )
-                    cached_info = extract_media_info(meta_src)
-                except Exception as exc:
-                    raise unwrap_error(exc, account=label, category="media", floodgate=ctx.floodgate) from exc
-            snap_fn = getattr(ctx.floodgate, "snapshot", None)
-            snap_rl = snap_fn(label, "media") if callable(snap_fn) else None
+        cached_stt = (
+            None
+            if force
+            else await _get_cached_transcript(ctx, label, cid, prelim_cache_id, timestamps=timestamps)
+        )
+        scoped = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
+        if cached_stt and not cached_stt.source_id and scoped is None and topic_id is None:
             return ok_response(
                 _build_transcript_payload(
-                    transcript=text_val,
+                    transcript=cached_stt,
                     cached=True,
-                    model=model_val,
                     cid=cid,
                     msg_id=msg_id,
                     story_id=story_id,
-                    info=cached_info,
+                    info=None,
+                    timestamps=timestamps,
                 ),
                 timer=timer,
                 account=label,
-                rate_limit=snap_rl,
+                rate_limit=ctx.floodgate.snapshot(label, "media"),
             )
 
-        if not ctx.config.transcribe.configured:
+        if cached_stt is None and not ctx.config.transcribe.configured:
             raise TgMcpError(
                 "TRANSCRIBE_UNCONFIGURED",
                 "Audio transcription requires TELEGRAM_TRANSCRIBE_OPENAI_API_KEY.",
@@ -3032,7 +3039,8 @@ async def tg_media_impl(
                 rl=rl,
                 msg_id=msg_id,
                 story_id=story_id,
-                check_cache=not transcribe_cache_checked,
+                cached=cached_stt,
+                timestamps=timestamps,
             )
 
         # action == "inspect"
@@ -3043,6 +3051,8 @@ async def tg_media_impl(
         fname = sanitize_name(info.get("filename"))
         ext = Path(fname).suffix.lower() if fname else ""
 
+        if timestamps and kind not in {"voice", "audio", *_MOTION_TYPES}:
+            raise TgMcpError("NO_AUDIO", "Timestamps require speech media.")
         if request.targeted and kind not in _MOTION_TYPES:
             raise TgMcpError("INVALID_ARGUMENT", "Video controls require a video, video note or animation.")
         if kind in _MOTION_TYPES:
@@ -3061,6 +3071,7 @@ async def tg_media_impl(
                 rl=rl,
                 force=force,
                 request=request,
+                timestamps=timestamps,
             )
 
         # PDF extraction (streamed directly from disk via pypdf, never loaded into bytes)
@@ -3117,24 +3128,12 @@ async def tg_media_impl(
 
         # Voice / audio -> transcribe when configured or cached
         if kind in {"voice", "audio"}:
-            cached_audio = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
-            if cached_audio is not None:
-                text_val, model_val = cached_audio
-                return ok_response(
-                    _build_transcript_payload(
-                        transcript=text_val,
-                        cached=True,
-                        model=model_val,
-                        cid=cid,
-                        msg_id=msg_id,
-                        story_id=story_id,
-                        info=info,
-                    ),
-                    timer=timer,
-                    account=label,
-                    rate_limit=rl,
-                )
-            if ctx.config.transcribe.configured:
+            cached_audio = (
+                None
+                if force
+                else await _get_cached_transcript(ctx, label, cid, cache_id, timestamps=timestamps)
+            )
+            if cached_audio or ctx.config.transcribe.configured or timestamps:
                 return await _do_transcribe(
                     ctx,
                     client,
@@ -3147,7 +3146,8 @@ async def tg_media_impl(
                     rl=rl,
                     msg_id=msg_id,
                     story_id=story_id,
-                    check_cache=False,
+                    cached=cached_audio,
+                    timestamps=timestamps,
                 )
             return ok_response(
                 {"kind": kind, "transcribe_configured": False, "media": info},
