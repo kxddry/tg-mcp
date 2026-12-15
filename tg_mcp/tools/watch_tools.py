@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.models import CallTimer, TgMcpError, ok_response, positive_id
 from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
@@ -153,11 +153,7 @@ async def tg_watch_impl(
                 watch_account = account.strip().lower()
             peer_account = watch_account
 
-        resolved_topic_id: int | None = None
-        if topic_id is not None:
-            if isinstance(topic_id, bool):
-                raise TgMcpError("INVALID_ARGUMENT", "topic_id must be an integer.")
-            resolved_topic_id = int(topic_id)
+        resolved_topic_id = positive_id(topic_id, "topic_id") if topic_id is not None else None
 
         chat_input = _normalize_optional_peer(chat)
         sender_input = _normalize_optional_peer(sender)
@@ -231,46 +227,33 @@ async def tg_watch_impl(
                     raise TgMcpError("NOT_FOUND", f"Could not resolve sender '{sender_input}'.")
 
         await ctx.floodgate.acquire(watch_account, "write", peer_key=str(resolved_chat_id))
-        await ctx.audit.record(
-            tool="watch",
-            action="create",
-            account=watch_account,
-            chat_id=resolved_chat_id,
-            ok=None,
-            detail={"topic_id": resolved_topic_id, "has_secret": bool(secret)},
-        )
-        row = dispatcher.store.create_watch(
-            webhook_url=validated_url,
-            name=name or "",
-            account=watch_account,
-            chat_id=resolved_chat_id,
-            topic_id=resolved_topic_id,
-            sender_id=resolved_sender_id,
-            direction=direction,
-            contains=contains or "",
-            settle_sec=settle_sec,
-            one_shot=bool(one_shot),
-            ttl_sec=ttl_sec,
-            hmac_secret=secret or "",
-            max_watches=dispatcher.config.max_watches,
-        )
-        view = public_watch_view(row)
-
-        await ctx.audit.record(
-            tool="watch",
-            action="create",
-            account=watch_account,
-            chat_id=resolved_chat_id,
-            ok=True,
-            detail={
-                "watch_id": view["id"],
-                "direction": view["direction"],
-                "settle_sec": view["settle_sec"],
-                "one_shot": view["one_shot"],
-                "has_secret": view["has_secret"],
-                "webhook_url_redacted": view["webhook_url_redacted"],
-            },
-        )
+        detail: dict[str, Any] = {"topic_id": resolved_topic_id, "has_secret": bool(secret)}
+        async with ctx.audit.operation(
+            tool="watch", action="create", account=watch_account, chat_id=resolved_chat_id, detail=detail
+        ):
+            row = dispatcher.store.create_watch(
+                webhook_url=validated_url,
+                name=name or "",
+                account=watch_account,
+                chat_id=resolved_chat_id,
+                topic_id=resolved_topic_id,
+                sender_id=resolved_sender_id,
+                direction=direction,
+                contains=contains or "",
+                settle_sec=settle_sec,
+                one_shot=bool(one_shot),
+                ttl_sec=ttl_sec,
+                hmac_secret=secret or "",
+                max_watches=dispatcher.config.max_watches,
+            )
+            view = public_watch_view(row)
+            detail.update(
+                watch_id=view["id"],
+                direction=view["direction"],
+                settle_sec=view["settle_sec"],
+                one_shot=view["one_shot"],
+                webhook_url_redacted=view["webhook_url_redacted"],
+            )
 
         acc_part = watch_account if watch_account != "*" else "<account>"
         chat_part = str(resolved_chat_id) if resolved_chat_id is not None else "<chat_id>"
@@ -301,10 +284,8 @@ async def tg_watch_impl(
         return ok_response(await dispatcher.send_test(clean_id), timer=timer)
 
     detail = {"watch_id": clean_id, "webhook_url_redacted": redact_webhook_url(str(existing["webhook_url"]))}
-    await ctx.audit.record(tool="watch", action=act, account=label, chat_id=cid, ok=None, detail=detail)
-    dispatcher.cancel_watch(clean_id)
-    deleted = dispatcher.store.delete_watch(clean_id)
-    await ctx.audit.record(tool="watch", action=act, account=label, chat_id=cid, ok=deleted, detail=detail)
-    if not deleted:
-        raise TgMcpError("WATCH_NOT_FOUND", "This watch does not exist.")
+    async with ctx.audit.operation(tool="watch", action=act, account=label, chat_id=cid, detail=detail):
+        if not dispatcher.store.delete_watch(clean_id):
+            raise TgMcpError("WATCH_NOT_FOUND", "This watch does not exist.")
+        dispatcher.cancel_watch(clean_id)
     return ok_response({"deleted": True, "watch_id": clean_id}, timer=timer)

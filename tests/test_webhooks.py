@@ -1118,3 +1118,29 @@ async def test_persisted_selector_is_rechecked_and_audit_required_before_post(tm
     assert not attempts and store.stats()["active"] == 2
     await dispatcher.stop()
     store.close()
+
+
+async def test_watch_failed_mutations_have_redacted_audit_outcomes(tmp_path, monkeypatch):
+    cfg = WebhookConfig(db_path=tmp_path / "watches.sqlite3")
+    store = WatchStore(cfg.db_path)
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    dispatcher = WebhookDispatcher(store=store, config=cfg, policy=ChatAccessPolicy(()), audit=audit)
+    ctx = _make_ctx(tmp_path, dispatcher=dispatcher)
+    url = "http://127.0.0.1:4123/secret-path"
+    with pytest.raises(TgMcpError, match="ttl_sec"):
+        await tg_watch_impl(ctx, action="create", webhook_url=url, ttl_sec=-1, secret="token-value")
+    row = store.create_watch(webhook_url=url, hmac_secret="token-value")
+    monkeypatch.setattr(store, "delete_watch", lambda _: False)
+    with pytest.raises(TgMcpError, match="does not exist"):
+        await tg_watch_impl(ctx, action="delete", watch_id=row["id"])
+    assert store.get_watch(row["id"])["enabled"]
+    audit_text = audit.path.read_text()
+    assert "secret-path" not in audit_text and "token-value" not in audit_text
+    entries = [json.loads(line) for line in audit_text.splitlines()]
+    assert [r["ok"] for r in entries] == [None, False, None, False]
+    assert [r["detail"]["error"] for r in entries if r["ok"] is False] == [
+        "INVALID_ARGUMENT",
+        "WATCH_NOT_FOUND",
+    ]
+    await dispatcher.stop()
+    store.close()
