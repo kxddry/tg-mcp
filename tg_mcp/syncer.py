@@ -8,7 +8,7 @@ import logging
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import telethon.errors as telethon_errors
@@ -181,6 +181,55 @@ class _Target:
     top: int | None
     priority: int
     settings: Any
+
+
+def _pin_targets(targets: list[_Target], stamps: dict[tuple[str, int], str], account: str) -> list[_Target]:
+    """Rotate within each group. Reserve two of eight slots for other dialogs."""
+    ordered = sorted(targets, key=lambda t: (stamps.get((account, t.cid), ""), t.priority))
+    priority = [t for t in ordered if t.priority < 4]
+    rest = [t for t in ordered if t.priority == 4]
+    take = min(len(priority), max(6, 8 - len(rest)))
+    return priority[:take] + rest[: 8 - take]
+
+
+@dataclass(frozen=True, slots=True)
+class _HistoryWindow:
+    """One descending page, either newer than the last sync or older than a known gap."""
+
+    after: int | None
+    before: int | None
+    previous: int | None
+    pending: int | None
+    complete: bool
+
+    @classmethod
+    def plan(cls, target: _Target, meta: dict[str, Any]) -> _HistoryWindow | None:
+        previous = meta.get("backfill_msg_id")
+        pending = meta.get("backfill_before_id")
+        if previous is not None and target.top is not None:
+            if target.top == previous:
+                return cls(None, pending, previous, pending, False) if pending else None
+            if target.top > previous:
+                return cls(previous, None, previous, pending, bool(meta.get("history_complete")))
+        return cls(None, None, None, None, False)
+
+    def advance(
+        self, target: _Target, rows: list[dict[str, Any]], *, full_page: bool, cutoff: str
+    ) -> dict[str, Any]:
+        newest = self.previous if self.before else max((m["msg_id"] for m in rows), default=None)
+        if newest is None or (target.top is not None and newest < target.top):
+            return {"history_complete": False}
+        expired = any(m.get("date_utc") and m["date_utc"] < cutoff for m in rows)
+        complete = not expired and not full_page and (self.after is None or self.complete)
+        pending = None
+        if not complete and not expired:
+            if self.after is not None and not full_page and self.pending:
+                # A short increment closes only the new interval. Resume the older gap later.
+                pending = self.pending
+            elif target.priority < 4 or self.previous is not None:
+                # Continue a priority history or an interrupted incremental update.
+                pending = min((m["msg_id"] for m in rows), default=None)
+        return {"history_complete": complete, "backfill_msg_id": newest, "backfill_before_id": pending}
 
 
 class MirrorSyncer:
@@ -990,6 +1039,7 @@ class MirrorSyncer:
         limit: int,
         scoped_topics: set[int] | None,
         min_id: int | None = None,
+        max_id: int | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
         msgs: list[dict[str, Any]] = []
         contacts: list[dict[str, Any]] = []
@@ -1018,6 +1068,10 @@ class MirrorSyncer:
                 mid = row["msg_id"]
                 if filter_min_id is not None and mid <= filter_min_id:
                     continue
+                if max_id is not None and mid >= max_id:
+                    raise TgMcpError(
+                        "INVALID_HISTORY_PAGE", "History did not advance beyond the requested cursor."
+                    )
                 raw_count += 1
                 if required_topic is not None:
                     tid = row["topic_id"]
@@ -1046,6 +1100,8 @@ class MirrorSyncer:
             kwargs: dict[str, Any] = {"limit": limit}
             if reply_to is not None:
                 kwargs["reply_to"] = reply_to
+            if max_id is not None:
+                kwargs["max_id"] = max_id
             if min_id is not None:
                 try:
                     return fetch_fn(entity, min_id=min_id, **kwargs), None
@@ -1160,15 +1216,6 @@ class MirrorSyncer:
         )
         return rows
 
-    def _snapshot_prev_chat_meta(
-        self,
-        account: str,
-        chat_ids: list[int],
-    ) -> dict[int, dict[str, Any] | None]:
-        if not hasattr(self._mirror, "get_chat_sync_meta"):
-            return {}
-        return {cid: self._mirror.get_chat_sync_meta(account, cid) for cid in chat_ids}
-
     async def sync_account_once(self, runtime: Any) -> dict[str, int]:
         """Run one bounded, rate-limit-aware sync pass for a single connected AccountRuntime."""
         account = runtime.config.label
@@ -1193,7 +1240,7 @@ class MirrorSyncer:
         forum_chats: list[_Target] = []
         pin_chats: list[_Target] = []
         watched = await asyncio.to_thread(self._watched_chats, account)
-        prev_meta_by_chat: dict[int, dict[str, Any] | None] = {}
+        prev_meta_by_chat: dict[int, dict[str, Any]] = {}
         snapshot_fn = getattr(self._floodgate, "snapshot", None)
 
         # 1. Refresh global notify defaults (users / chats / broadcasts)
@@ -1362,7 +1409,7 @@ class MirrorSyncer:
                 # Rotate peers within a priority class. A hot dialog cannot starve the
                 # first backfill of quiet peers, even if a previous cycle hit its quota.
                 prev_meta_by_chat = await asyncio.to_thread(
-                    self._snapshot_prev_chat_meta, account, [t.cid for t in active_chats]
+                    self._mirror.history_windows, account, [t.cid for t in active_chats]
                 )
                 active_chats.sort(
                     key=lambda t: (
@@ -1371,7 +1418,7 @@ class MirrorSyncer:
                     )
                 )
                 forum_chats.sort(key=lambda t: (self._last_forum_scan.get((account, t.cid), ""), t.priority))
-                pin_chats.sort(key=lambda t: (self._last_pin_scan.get((account, t.cid), ""), t.priority))
+                pin_chats = _pin_targets(pin_chats, self._last_pin_scan, account)
                 if complete:
                     for stamps in (self._last_forum_scan, self._last_pin_scan):
                         for key in list(stamps):
@@ -1586,17 +1633,20 @@ class MirrorSyncer:
         # Only a successful history read advances the watermark. A top message
         # learned from a dialog, an event or a pin cannot certify the intervening gap.
         if not rate_limited and self._config.boot_messages_per_chat > 0 and active_chats:
-            ordinary = 0
+            ordinary = older_pages = 0
+            cutoff = (datetime.now(UTC) - timedelta(days=self._config.retention_days)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
             for target in active_chats:
                 cid, entity, uname, is_forum = target.cid, target.peer, target.username, target.forum
                 meta = prev_meta_by_chat.get(cid) or {}
-                previous = meta.get("backfill_msg_id")
-                min_id: int | None = None
-                if previous is not None and target.top is not None:
-                    if target.top == previous:
+                window = _HistoryWindow.plan(target, meta)
+                if window is None:
+                    continue
+                if window.before:
+                    if older_pages >= 4:
                         continue
-                    if target.top > previous:
-                        min_id = previous
+                    older_pages += 1
                 if target.priority == 4:
                     if ordinary >= self._config.boot_chats:
                         break
@@ -1618,7 +1668,8 @@ class MirrorSyncer:
                         is_forum=is_forum,
                         limit=self._config.boot_messages_per_chat,
                         scoped_topics=scoped,
-                        min_id=min_id,
+                        min_id=window.after,
+                        max_id=window.before,
                     )
                     if msgs:
                         await asyncio.to_thread(self._mirror.upsert_messages, account, msgs)
@@ -1630,21 +1681,22 @@ class MirrorSyncer:
                     if contacts:
                         await asyncio.to_thread(self._mirror.upsert_contacts, account, contacts)
 
-                    newest = max((m["msg_id"] for m in msgs), default=None)
-                    caught_up = target.top is None or (newest is not None and newest >= target.top)
-                    complete = (
-                        caught_up
-                        and scoped is None
-                        and raw_count < self._config.boot_messages_per_chat
-                        and (min_id is None or bool(meta.get("history_complete")))
+                    progress = (
+                        window.advance(
+                            target,
+                            msgs,
+                            full_page=raw_count >= self._config.boot_messages_per_chat,
+                            cutoff=cutoff,
+                        )
+                        if scoped is None
+                        else {"history_complete": False}
                     )
                     await asyncio.to_thread(
                         self._mirror.update_chat_coverage,
                         account,
                         cid,
-                        history_complete=complete,
                         last_backfill_at=_utc_now(),
-                        backfill_msg_id=newest if caught_up and scoped is None else None,
+                        **progress,
                     )
                     # Yield cooperatively so concurrent tool requests stay responsive
                     await asyncio.sleep(0)
@@ -1677,7 +1729,7 @@ class MirrorSyncer:
                     continue
 
         if not rate_limited and callable(client) and self._config.boot_messages_per_chat > 0:
-            for target in pin_chats[:8]:
+            for target in pin_chats:
                 try:
                     pinned = await self._sync_pins(account, client, target)
                     seen_msg_keys.update((target.cid, m["msg_id"]) for m in pinned)
@@ -1745,14 +1797,13 @@ class MirrorSyncer:
     async def sync_chat(self, account: str, chat_id: int, limit: int = 50) -> int:
         """On-demand sync of recent messages for a single chat."""
         cid = int(chat_id)
-        if not self._policy.is_chat_allowed(chat_id=cid):
+        if not self._policy.is_chat_allowed(chat_id=cid) and not self._policy.has_username_rules:
             raise TgMcpError(
                 "CHAT_ACCESS_DENIED",
                 f"Chat {cid} is not in TELEGRAM_ALLOWED_CHAT_IDS.",
             )
 
         resolved_account, client = await self._resolve_account_client(account)
-        await self._acquire(resolved_account, "history", peer_key=str(cid))
 
         entity: Any = cid
         resolve_peer = getattr(self._pool, "resolve_peer", None)
@@ -1761,6 +1812,8 @@ class MirrorSyncer:
             entity = await resolved if inspect.isawaitable(resolved) else resolved
 
         chat_username = entity_username(entity) if not isinstance(entity, int) else None
+        if entity_id(entity) != cid or not self._policy.is_chat_allowed(cid, chat_username):
+            raise TgMcpError("CHAT_ACCESS_DENIED", "The resolved chat is not allowed.")
         if not isinstance(entity, int):
             is_forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
         elif hasattr(self._mirror, "get_chat_sync_meta"):
@@ -1770,6 +1823,9 @@ class MirrorSyncer:
             is_forum = False
 
         scoped = self._policy.allowed_topics_for(chat_id=cid, username=chat_username)
+        if isinstance(entity, int) and scoped:
+            is_forum = True
+        await self._acquire(resolved_account, "history", peer_key=str(cid))
         effective_limit = max(1, int(limit))
         try:
             msgs, contacts, raw_count = await self._fetch_chat_messages(
@@ -1793,6 +1849,12 @@ class MirrorSyncer:
                 ) from exc
             raise
 
+        chat_row = (
+            {"chat_id": cid, "is_forum": is_forum}
+            if isinstance(entity, int)
+            else chat_to_mirror_row(resolved_account, serialize_chat(entity))
+        )
+        await asyncio.to_thread(self._mirror.upsert_chats, resolved_account, [chat_row])
         if msgs:
             await asyncio.to_thread(self._mirror.upsert_messages, resolved_account, msgs)
             self._synced_messages += len(msgs)

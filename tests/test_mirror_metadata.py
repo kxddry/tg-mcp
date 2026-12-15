@@ -197,3 +197,28 @@ def test_reopen_old_fts_migration_is_idempotent(tmp_path):
             ]
             assert rows(path, "SELECT is_bot FROM chats") == [{"is_bot": 1}]
             store.update_chat_coverage("a", 10, history_complete=True)
+
+
+def test_sparse_updates_keep_topic_links_and_service_fields(tmp_path):
+    path = tmp_path / "db"
+    with MirrorStore(path) as db:
+        db.upsert_chats("a", [{"chat_id": 20, "is_forum": True}])
+        db.upsert_messages(
+            "a",
+            [
+                {
+                    "chat_id": 20,
+                    "id": 18,
+                    "topic_id": 5,
+                    "links": ["https://example.test/"],
+                    "action": {"type": "test"},
+                    "custom_emojis": [{"alt": "🙂"}],
+                }
+            ],
+        )
+        db.upsert_messages("a", [{"chat_id": 20, "id": 18, "is_pinned": True}])
+        row = rows(path, "SELECT * FROM messages")[0]
+        assert row["topic_id"] == 5 and row["is_pinned"] == 1
+        assert json.loads(row["links_json"]) == ["https://example.test/"]
+        assert json.loads(row["custom_emojis_json"]) == [{"alt": "🙂"}]
+        assert json.loads(row["action_json"]) == {"type": "test"}

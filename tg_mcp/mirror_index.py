@@ -10,6 +10,7 @@ CHAT_FIELDS = (
     ("is_monoforum", "INTEGER NOT NULL DEFAULT 0"),
     ("migrated_to", "INTEGER"),
     ("backfill_msg_id", "INTEGER"),
+    ("backfill_before_id", "INTEGER"),
 )
 
 MESSAGE_FIELDS = (
@@ -134,11 +135,17 @@ def _message_upsert_sql() -> str:
     values = {name: ":" + name for name in (*key, *columns)}
     for flag in ("is_pinned", "mentioned", "media_unread", "out", "is_deleted"):
         values[flag] = f"COALESCE(:{flag},0)"
+    for name in ("links_json", "custom_emojis_json"):
+        values[name] = f"COALESCE(:{name},'[]')"
     values["topic_id"] = """CASE (SELECT is_forum FROM chats WHERE account=:account AND chat_id=:chat_id)
         WHEN 1 THEN COALESCE(:topic_id,1) WHEN 0 THEN NULL ELSE :topic_id END"""
     # Partial writes preserve absent metadata. A full snapshot can replace media and clear old tags/edits.
     updates = {name: f"COALESCE(:{name},messages.{name})" for name in columns}
-    updates["topic_id"] = "excluded.topic_id"
+    updates["topic_id"] = """CASE
+        WHEN :topic_id IS NULL AND NOT :snapshot AND messages.topic_id IS NOT NULL
+            AND COALESCE((SELECT is_forum FROM chats WHERE account=:account AND chat_id=:chat_id),1)
+            THEN messages.topic_id
+        ELSE excluded.topic_id END"""
     updates["sender_name"] = "COALESCE(NULLIF(:sender_name,''),messages.sender_name)"
     updates["is_deleted"] = "MAX(messages.is_deleted,excluded.is_deleted)"
     for name in ("edit_date_utc", "media_type", "reply_to_id", *(key for key, _ in MESSAGE_FIELDS)):

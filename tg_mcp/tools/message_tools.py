@@ -916,6 +916,7 @@ async def _fetch_single_chat_messages(
                 and topic_id is None
                 and scoped_topics is None
                 and not truncated
+                and scanned == len(serialized)
             )
             await asyncio.to_thread(
                 safe_mirror_call,
@@ -924,6 +925,9 @@ async def _fetch_single_chat_messages(
                 label,
                 cid,
                 history_complete=True if is_full_complete else None,
+                backfill_msg_id=max((m["id"] for m in serialized), default=None)
+                if is_full_complete
+                else None,
             )
 
     if not inc_reactions:

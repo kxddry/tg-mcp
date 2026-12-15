@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -48,6 +48,19 @@ class Client(FakeClient):
     async def iter_dialogs(self, limit, archived=False):
         for d in (self.archived if archived else self._dialogs)[:limit]:
             yield d
+
+    async def iter_messages(self, entity, limit, reply_to=None, min_id=0, max_id=None):
+        cid = entity_id(entity)
+        self.iter_messages_calls.append((cid, limit, reply_to))
+        matches = [
+            m
+            for m in self._messages_by_chat.get(cid, [])
+            if m.id > min_id
+            and (max_id is None or m.id < max_id)
+            and (reply_to is None or m.topic_id == reply_to)
+        ]
+        for msg in matches[:limit]:
+            yield msg
 
     async def __call__(self, req):
         if isinstance(req, fn.messages.GetDialogFiltersRequest):
@@ -196,6 +209,18 @@ async def test_missed_increment_survives_dialog_upsert_and_full_page_gap(tmp_pat
         meta = db.get_chat_sync_meta("main", 500)
         assert meta["backfill_msg_id"] == 23 and not meta["history_complete"]
         assert meta["synced_messages_count"] == 3
+        assert meta["backfill_before_id"] == 22
+
+    # A new process can recover a gap using only persisted coverage state.
+    with MirrorStore(path) as db:
+        sync, rt = make_sync(db, client, boot_messages_per_chat=2)
+        client._messages_by_chat[500].append(_make_msg(500, 20, "old"))
+        await sync.sync_account_once(rt)
+        assert db.get_chat_sync_meta("main", 500)["backfill_before_id"] == 20
+        await sync.sync_account_once(rt)
+        meta = db.get_chat_sync_meta("main", 500)
+        assert meta["history_complete"] and meta["backfill_before_id"] is None
+        assert meta["synced_messages_count"] == 4 and meta["backfill_msg_id"] == 23
 
 
 async def test_rpc_cooldowns_cross_local_budgets():
@@ -208,3 +233,39 @@ async def test_rpc_cooldowns_cross_local_budgets():
             await gate.acquire("a", category)
     await gate.acquire("a", "media")
     await gate.acquire("b", "dialogs")
+
+
+async def test_priority_backfill_across_new_arrival_and_retention(tmp_path):
+    path = tmp_path / "db"
+    client = Client([dialog(1000), *[dialog(i, is_muted=True) for i in range(1, 20)]])
+    client._messages_by_chat[1000] = [
+        _make_msg(1000, i, str(i), date=NOW - timedelta(days=91 if i < 17 else 1)) for i in range(20, 12, -1)
+    ]
+    with MirrorStore(path) as db:
+        sync, rt = make_sync(db, client, boot_messages_per_chat=2, boot_chats=1)
+        await sync.sync_account_once(rt)
+        assert db.get_chat_sync_meta("main", 1000)["backfill_before_id"] == 19
+        client._dialogs[0].message = _make_msg(1000, 21, "new")
+        client._messages_by_chat[1000].insert(0, client._dialogs[0].message)
+        await sync.sync_account_once(rt)
+        assert db.get_chat_sync_meta("main", 1000)["backfill_before_id"] == 19
+        await sync.sync_account_once(rt)
+        assert db.get_chat_sync_meta("main", 1000)["backfill_before_id"] == 17
+        await sync.sync_account_once(rt)
+        meta = db.get_chat_sync_meta("main", 1000)
+        assert meta["backfill_before_id"] is None and not meta["history_complete"]
+        assert meta["synced_messages_count"] == 5 and meta["oldest_synced_msg_id"] == 17
+        assert client.pin_requests.count(1000) == 4 and len(set(client.pin_requests)) == 20
+        await sync.sync_account_once(rt)
+        assert len(client.iter_messages_calls) == 4
+
+
+async def test_on_demand_coverage_does_not_create_dialog_membership(tmp_path):
+    path = tmp_path / "db"
+    client = Client([])
+    client._messages_by_chat[77] = [_make_msg(77, 1, "first"), _make_msg(77, 2, "second")]
+    with MirrorStore(path) as db:
+        sync, _ = make_sync(db, client)
+        assert await sync.sync_chat("main", 77) == 2
+        meta = db.get_chat_sync_meta("main", 77)
+        assert meta["synced_messages_count"] == 2 and meta["history_complete"] and not meta["in_dialogs"]

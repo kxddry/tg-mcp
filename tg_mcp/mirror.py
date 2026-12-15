@@ -293,14 +293,11 @@ def _to_json_field(item: Mapping[str, Any], json_key: str, raw_key: str) -> str 
     )
 
 
-def _to_json_list_field(item: Mapping[str, Any], json_key: str, raw_key: str) -> str:
+def _to_json_list_field(item: Mapping[str, Any], json_key: str, raw_key: str) -> str | None:
+    if raw_key not in item and json_key not in item:
+        return None
     raw = _to_json_field(item, json_key, raw_key)
-    if raw is None:
-        return "[]"
-    stripped = raw.strip()
-    if not stripped or stripped.lower() == "null":
-        return "[]"
-    return raw
+    return raw if raw and raw.strip().lower() not in {"", "null"} else "[]"
 
 
 def _to_json_obj_field(item: Mapping[str, Any], json_key: str, raw_key: str) -> str:
@@ -1471,6 +1468,7 @@ class MirrorStore:
         history_complete: bool | None = None,
         last_backfill_at: str | None = None,
         backfill_msg_id: int | None = None,
+        backfill_before_id: int | None = None,
     ) -> dict[str, Any]:
         """Recompute synced message coverage metrics for a chat and persist them on `chats`."""
         clean_account = sanitize_name(account)
@@ -1505,6 +1503,8 @@ class MirrorStore:
                         oldest_synced_date_utc = ?,
                         history_complete = CASE WHEN ?=0 THEN 0 ELSE COALESCE(?, history_complete) END,
                         backfill_msg_id=COALESCE(?,backfill_msg_id),
+                        backfill_before_id=CASE WHEN ?=1 THEN NULL WHEN ? IS NOT NULL THEN ?
+                            ELSE backfill_before_id END,
                         last_backfill_at = COALESCE(?, last_backfill_at),
                         updated_at = ?
                     WHERE account = ? AND chat_id = ?
@@ -1516,6 +1516,9 @@ class MirrorStore:
                         cnt,
                         hc_val,
                         backfill_msg_id,
+                        hc_val,
+                        backfill_msg_id,
+                        backfill_before_id,
                         last_backfill_at,
                         now,
                         clean_account,
@@ -1600,6 +1603,16 @@ class MirrorStore:
                     "topic_count": topic_count,
                 }
 
+    def history_windows(self, account: str, chat_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Read the pre-refresh watermarks in one consistent, bounded query."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT chat_id, history_complete, backfill_msg_id, backfill_before_id, last_backfill_at
+                FROM chats WHERE account=? AND chat_id IN (SELECT value FROM json_each(?))""",
+                (sanitize_name(account), json.dumps(chat_ids)),
+            )
+            return {row["chat_id"]: dict(row) for row in rows}
+
     def get_chat_sync_meta(self, account: str, chat_id: int) -> dict[str, Any] | None:
         clean_account = sanitize_name(account)
         cid = int(chat_id)
@@ -1607,7 +1620,7 @@ class MirrorStore:
             row = self._conn.execute(
                 """
                 SELECT
-                    last_msg_id, in_dialogs, backfill_msg_id, oldest_synced_date_utc,
+                    last_msg_id, in_dialogs, backfill_msg_id, backfill_before_id, oldest_synced_date_utc,
                     synced_messages_count,
                     oldest_synced_msg_id,
                     history_complete,
@@ -1627,6 +1640,7 @@ class MirrorStore:
                 "last_msg_id": row["last_msg_id"],
                 "in_dialogs": bool(row["in_dialogs"]),
                 "backfill_msg_id": row["backfill_msg_id"],
+                "backfill_before_id": row["backfill_before_id"],
                 "oldest_synced_date_utc": row["oldest_synced_date_utc"],
                 "synced_messages_count": int(row["synced_messages_count"] or 0),
                 "oldest_synced_msg_id": row["oldest_synced_msg_id"],
