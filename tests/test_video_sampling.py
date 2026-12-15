@@ -82,7 +82,7 @@ async def test_real_vfr_tail_and_held_frame(tmp_path, point, expected):
     _, m = await inspect(p, at_sec=point)
     assert [round(f["time_sec"] * 1000) for f in m["frame_manifest"]] == expected
     if point is not None:
-        assert m["selection"] == "frame" and m["time_sec"] == expected[0] / 1000
+        assert m["selection"] == "frame" and round(m["time_sec"] * 1000) == expected[0]
 
 
 @video_tools
@@ -110,9 +110,22 @@ async def test_uniform_interval_keeps_repeated_pixels_and_uses_absolute_time(tmp
     assert m["selection"] == "uniform" and m["frames"] == 16
     times = [f["time_sec"] for f in m["frame_manifest"]]
     assert times == sorted(set(times))
-    assert (times[0], times[-1]) == (2.1, 7.067)
+    assert (times[0], times[-1]) == (2.1, 7.066667)
     with Image.open(io.BytesIO(jpeg)) as image:
         assert max(image.size) <= 1664
+
+
+@video_tools
+async def test_manifest_points_round_trip_at_submillisecond_precision(tmp_path):
+    p = clip(tmp_path / "subsecond.mp4", seconds=1, rate=30)
+    (tmp_path / "frame_9.jpg").write_bytes(b"stale")
+    _, sheet = await inspect(p, start_sec=0.03, end_sec=0.12, frames=3)
+    assert [f["time_sec"] for f in sheet["frame_manifest"]] == [0.033333, 0.066667, 0.1]
+    for frame in sheet["frame_manifest"]:
+        _, still = await inspect(p, at_sec=frame["time_sec"])
+        assert still["time_sec"] == frame["time_sec"]
+        assert still["timecode"] == frame["timecode"]
+    assert (tmp_path / "frame_9.jpg").read_bytes() == b"stale"
 
 
 @video_tools

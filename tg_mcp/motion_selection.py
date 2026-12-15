@@ -46,7 +46,7 @@ class Inspection:
         if self.at_sec is not None:
             if self.at_sec >= duration:
                 raise TgMcpError("INVALID_ARGUMENT", "at_sec must be before the end of the video.")
-            return 0, math.floor(self.at_sec * SECOND) + 1
+            return 0, round(self.at_sec * SECOND) + 1
         start = round((self.start_sec or 0) * SECOND)
         end = round((self.end_sec if self.end_sec is not None else duration) * SECOND)
         if start >= end or end > round(duration * SECOND):
@@ -107,10 +107,10 @@ class Samples:
         # Compare small RGB proxies instead of keeping full decoded tiles in RAM.
         proxies = {}
         try:
-            for ms, path in self.files:
+            for us, path in self.files:
                 with Image.open(path) as src:
                     src.draft("RGB", (64, 48))
-                    proxies[ms] = src.resize((48, 32), Image.Resampling.BILINEAR)
+                    proxies[us] = src.resize((48, 32), Image.Resampling.BILINEAR)
             return self._rank(proxies)
         finally:
             for image in proxies.values():

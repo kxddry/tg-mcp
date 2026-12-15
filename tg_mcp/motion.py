@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -203,31 +204,39 @@ async def _render(
     *,
     timestamps: list[int] | None = None,
     detail: bool = False,
-) -> None:
+) -> dict[int, Path]:
+    """Keep the original presentation clock, independent of encoder rounding or file names."""
     select = ""
     if timestamps:
         select = "select='" + "+".join(f"eq(pts,{t})" for t in timestamps) + "',"
     scale = _DETAIL if detail else _SCALE
-    vf = f"settb=AVTB,trim=start_pts={start}:end_pts={end},{select}{scale}"
-    await run_process(
+    count = len(timestamps) if timestamps else 1
+    vf = (
+        f"settb=AVTB,trim=start_pts={start}:end_pts={end},{select}trim=end_frame={count},{scale},"
+        "metadata=mode=add:key=tg.pts:value=1,metadata=mode=print:key=tg.pts:file=-"
+    )
+    # Each invocation writes a fresh sequence under the caller's private temporary directory.
+    output = Path(tempfile.mkdtemp(prefix="frames-", dir=path.parent))
+    data = await run_process(
         ffmpeg,
         *_input(path, start),
         "-vf",
         vf,
         "-frames:v",
-        str(len(timestamps) if timestamps else 1),
+        str(count),
         "-q:v",
         "2" if detail else "3",
         "-threads",
         "1",
         "-fps_mode",
         "passthrough",
-        "-enc_time_base",
-        "1:1000",
-        "-frame_pts",
-        "1",
-        str(path.parent / "frame_%d.jpg"),
+        str(output / "%d.jpg"),
     )
+    times = [int(t) for t in re.findall(rb"pts:\s*(-?\d+)[^\n]*\ntg\.pts=1", data)]
+    frames = {t: output / f"{i}.jpg" for i, t in enumerate(times, 1)}
+    if (timestamps and times != timestamps) or any(not p.is_file() for p in frames.values()):
+        raise TgMcpError("VIDEO_FRAME_UNAVAILABLE", "Could not render the requested video frame.")
+    return frames
 
 
 async def _last_timestamp(ffmpeg: str, path: Path, start: int, end: int) -> int:
@@ -248,7 +257,9 @@ async def extract_frames(path: Path, video: Video, request: Inspection | None = 
     async with asyncio.timeout(23):
         if request.at_sec is not None:
             timestamp = await _last_timestamp(ffmpeg, path, start, end)
-            await _render(ffmpeg, path, max(0, timestamp - SECOND), end, timestamps=[timestamp], detail=True)
+            frames = await _render(
+                ffmpeg, path, max(0, timestamp - SECOND), end, timestamps=[timestamp], detail=True
+            )
             mode, budget = "frame", 1
         else:
             if seconds <= _MAX_SCAN_SECONDS:
@@ -265,22 +276,24 @@ async def extract_frames(path: Path, video: Video, request: Inspection | None = 
             if scores:
                 mode = "uniform" if request.frames else "adaptive"
                 wanted = uniform(sorted(scores), budget) if request.frames else candidates(scores, budget)
-                await _render(ffmpeg, path, start, end, timestamps=wanted)
+                frames = await _render(ffmpeg, path, start, end, timestamps=wanted)
             else:
                 # Long streams: seek to a bounded set of candidates instead of decoding
                 # every frame. Still use a real final timestamp, even with variable FPS.
                 mode = "uniform" if request.frames else "sparse"
                 last = await _last_timestamp(ffmpeg, path, start, end)
                 count = budget if request.frames else 2 * budget
+                frames = {}
                 for i in range(count - 1):
                     if last <= start:
                         break
-                    await _render(ffmpeg, path, start + (last - start) * i // (count - 1), end)
-                await _render(ffmpeg, path, max(start, last - SECOND), end, timestamps=[last])
-    frames = sorted((int(p.stem.split("_")[1]), p) for p in path.parent.glob("frame_*.jpg"))
+                    frames.update(await _render(ffmpeg, path, start + (last - start) * i // (count - 1), end))
+                frames.update(await _render(ffmpeg, path, max(start, last - SECOND), end, timestamps=[last]))
     if not frames:
         raise TgMcpError("VIDEO_FRAME_UNAVAILABLE", "No decodable frames in the requested interval.")
-    return Samples(frames, mode, budget, {round(t / 1000): score for t, score in scores.items() if score > 0})
+    return Samples(
+        sorted(frames.items()), mode, budget, {t: score for t, score in scores.items() if score > 0}
+    )
 
 
 async def extract_audio(path: Path, video: Video) -> Path:
@@ -327,7 +340,8 @@ async def extract_audio(path: Path, video: Video) -> Path:
     return target
 
 
-def _timecode(ms: int) -> str:
+def _timecode(us: int) -> str:
+    ms = round(us / 1000)
     minutes, rest = divmod(ms, 60_000)
     return f"{minutes:02d}:{rest // 1000:02d}.{rest % 1000:03d}"
 
@@ -356,17 +370,17 @@ def contact_sheet(samples: Samples) -> tuple[bytes, dict[str, Any]]:
     frames = samples.choose()
     with Image.open(frames[0][1]) as first:
         if samples.mode == "frame":
-            ms, path = frames[0]
+            us, path = frames[0]
             item = dict(
-                index=1, row=1, col=1, time_sec=ms / 1000, timecode=_timecode(ms), bbox=[0, 0, *first.size]
+                index=1, row=1, col=1, time_sec=us / SECOND, timecode=_timecode(us), bbox=[0, 0, *first.size]
             )
             return path.read_bytes(), {
                 "selection": "frame",
                 "width": first.width,
                 "height": first.height,
                 "frames": 1,
-                "time_sec": ms / 1000,
-                "timecode": _timecode(ms),
+                "time_sec": us / SECOND,
+                "timecode": _timecode(us),
                 "frame_manifest": [item],
             }
         cols, rows, w, h = _layout(len(frames), *first.size)
@@ -375,7 +389,7 @@ def contact_sheet(samples: Samples) -> tuple[bytes, dict[str, Any]]:
     with Image.new("RGB", size, (12, 15, 20)) as canvas:
         draw = ImageDraw.Draw(canvas)
         font = ImageFont.load_default(size=17)
-        for i, (ms, path) in enumerate(frames):
+        for i, (us, path) in enumerate(frames):
             row, col = divmod(i, cols)
             x, y = _GAP + col * (w + _GAP), _GAP + row * (h + _FOOT + _GAP)
             with Image.open(path) as frame:
@@ -383,7 +397,7 @@ def contact_sheet(samples: Samples) -> tuple[bytes, dict[str, Any]]:
                 left, top = x + (w - frame.width) // 2, y + (h - frame.height) // 2
                 canvas.paste(frame, (left, top))
                 bbox = [left, top, left + frame.width, top + frame.height]
-            timestamp = _timecode(ms)
+            timestamp = _timecode(us)
             draw.rectangle((x, y + h, x + w - 1, y + h + _FOOT - 1), fill=(34, 40, 49))
             draw.text(
                 (x + 9, y + h + _FOOT // 2), f"{i + 1:02d}", anchor="lm", font=font, fill=(113, 215, 221)
@@ -392,7 +406,9 @@ def contact_sheet(samples: Samples) -> tuple[bytes, dict[str, Any]]:
                 (x + w - 9, y + h + _FOOT // 2), timestamp, anchor="rm", font=font, fill=(242, 246, 250)
             )
             manifest.append(
-                dict(index=i + 1, row=row + 1, col=col + 1, time_sec=ms / 1000, timecode=timestamp, bbox=bbox)
+                dict(
+                    index=i + 1, row=row + 1, col=col + 1, time_sec=us / SECOND, timecode=timestamp, bbox=bbox
+                )
             )
         out = io.BytesIO()
         canvas.save(out, format="JPEG", quality=89, subsampling=0)
