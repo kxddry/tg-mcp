@@ -153,6 +153,7 @@ def build_server(
                 await pool.stop()
             except Exception:
                 logger.exception("Error stopping Telegram client pool")
+            ctx.close_decoder()
             if watch_store is not None:
                 try:
                     watch_store.close()

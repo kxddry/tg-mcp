@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from tg_mcp.audit import AuditLogger
@@ -30,3 +34,24 @@ class AppContext:
     cursors: Cursors = field(default_factory=Cursors)
     decode_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     folder_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _decoder: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="tg-decode"),
+        init=False,
+        repr=False,
+    )
+
+    async def decode[T](self, fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+        """Reuse one allocator for large images and share the memory budget with FFmpeg."""
+        async with self.decode_lock:
+            job = asyncio.get_running_loop().run_in_executor(self._decoder, partial(fn, *args, **kwargs))
+            try:
+                return await asyncio.shield(job)
+            except asyncio.CancelledError:
+                # A running native decoder cannot be interrupted. Keep its temporary
+                # file and tiles alive until it stops accessing them.
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(job)
+                raise
+
+    def close_decoder(self) -> None:
+        self._decoder.shutdown(wait=False, cancel_futures=True)

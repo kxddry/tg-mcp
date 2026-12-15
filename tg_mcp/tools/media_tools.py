@@ -590,7 +590,8 @@ def _preview_rgb(opened: PILImage.Image, side: int) -> PILImage.Image:
     _check_image_pixels(opened)
     if opened.format == "JPEG":
         opened.draft("RGB", (side, side))
-    factor = math.ceil(max(opened.size) / (2 * side))
+    ratio = max(opened.size) / side
+    factor = max(1, min(int(ratio), math.ceil(ratio / 1.5)))
     if factor > 1 and opened.mode in {"RGBA", "LA"}:
         # A regular RGBA resize premultiplies the entire input into another
         # full-size buffer. Reduce aligned strips so only one such strip is live.
@@ -1189,8 +1190,7 @@ async def _do_view(
             allow_thumb_fallback=not is_video_thumb,
             max_bytes=MAX_VIEW_BYTES,
         )
-        async with ctx.decode_lock:
-            jpeg_bytes, w, h = await asyncio.to_thread(_render_jpeg, tmp_path)
+        jpeg_bytes, w, h = await ctx.decode(_render_jpeg, tmp_path)
 
     payload: dict[str, Any] = {
         "target_type": target_type,
@@ -1244,8 +1244,8 @@ async def _inspect_video(
                     video = await motion.probe(path)
                     extra.update(duration=video.duration, has_audio=video.has_audio)
                     frames = await motion.extract_frames(path, video)
-                    jpeg, manifest = await asyncio.to_thread(motion.contact_sheet, frames)
-                    extra.update(manifest)
+                jpeg, manifest = await ctx.decode(motion.contact_sheet, frames)
+                extra.update(manifest)
                 if video.has_audio and not cached and ctx.config.transcribe.configured:
                     try:
                         async with ctx.decode_lock:
@@ -1313,8 +1313,7 @@ async def _download_sheet_tile(
             max_bytes=MAX_SHEET_ITEM_BYTES,
             allow_thumb_fallback=not is_video_thumb,
         )
-        async with ctx.decode_lock:
-            return await asyncio.to_thread(_load_sheet_tile, tmp_path, tile_size=_SHEET_TILE_SIZE)
+        return await ctx.decode(_load_sheet_tile, tmp_path, tile_size=_SHEET_TILE_SIZE)
 
 
 async def _render_video_sheet_tile(
@@ -1550,8 +1549,7 @@ async def _handle_stories_feed(
                 raise too_large_error
             raise TgMcpError("NO_MEDIA", "No downloadable stories found for contact sheet.")
 
-        async with ctx.decode_lock:
-            jpeg_bytes, w, h = await asyncio.to_thread(_build_contact_sheet, tiles)
+        jpeg_bytes, w, h = await ctx.decode(_build_contact_sheet, tiles)
         cols, rows = _sheet_grid_dims(len(tiles))
     finally:
         for _, img in tiles:
@@ -1826,8 +1824,7 @@ async def _handle_chat_photos_sheet(
                     "NO_MEDIA", "No downloadable photos found matching the requested date range."
                 )
 
-            async with ctx.decode_lock:
-                jpeg_bytes, w, h = await asyncio.to_thread(_build_contact_sheet, tiles)
+            jpeg_bytes, w, h = await ctx.decode(_build_contact_sheet, tiles)
             cols, rows = _sheet_grid_dims(len(tiles))
         finally:
             for _, img in tiles:
@@ -2148,8 +2145,7 @@ async def _handle_targets_batch(
                     raise too_large_error
                 raise TgMcpError("NO_MEDIA", "No downloadable images found for contact sheet.")
 
-            async with ctx.decode_lock:
-                jpeg_bytes, w, h = await asyncio.to_thread(_build_contact_sheet, tiles)
+            jpeg_bytes, w, h = await ctx.decode(_build_contact_sheet, tiles)
             cols, rows = _sheet_grid_dims(len(tiles))
         finally:
             for _, img in tiles:
@@ -2839,8 +2835,7 @@ async def tg_media_impl(
                         raise TgMcpError("STORY_NOT_FOUND", "Requested stories are deleted or unavailable.")
                     raise TgMcpError("NO_MEDIA", "No downloadable images found for contact sheet.")
 
-                async with ctx.decode_lock:
-                    jpeg_bytes, w, h = await asyncio.to_thread(_build_contact_sheet, tiles)
+                jpeg_bytes, w, h = await ctx.decode(_build_contact_sheet, tiles)
                 labels = [t[0] for t in tiles]
                 count = len(tiles)
             finally:
@@ -3029,8 +3024,7 @@ async def tg_media_impl(
                     "document.pdf",
                     max_bytes=MAX_INSPECT_BYTES,
                 )
-                async with ctx.decode_lock:
-                    text, num_pages, truncated = await asyncio.to_thread(_extract_pdf_text, pdf_path)
+                text, num_pages, truncated = await ctx.decode(_extract_pdf_text, pdf_path)
             return ok_response(
                 {"kind": "pdf", "pages": num_pages, "text": text, "media": info},
                 timer=timer,
@@ -3053,13 +3047,9 @@ async def tg_media_impl(
                     client, downloadable, Path(tmpdir), "document.bin", max_bytes=MAX_INSPECT_BYTES
                 )
                 if doc_kind in {"docx", "xlsx", "zip"}:
-                    async with ctx.decode_lock:
-                        details, truncated = await asyncio.to_thread(inspect_archive, doc_path, doc_kind)
+                    details, truncated = await ctx.decode(inspect_archive, doc_path, doc_kind)
                 else:
-                    async with ctx.decode_lock:
-                        excerpt, truncated = await asyncio.to_thread(
-                            read_text, doc_path, html=doc_kind == "html"
-                        )
+                    excerpt, truncated = await ctx.decode(read_text, doc_path, html=doc_kind == "html")
                     details = {"text": excerpt}
             return ok_response(
                 {"kind": doc_kind or "text", **details, "media": info},

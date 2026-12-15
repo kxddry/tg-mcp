@@ -2072,3 +2072,37 @@ async def test_image_and_sheet_decode_use_the_shared_media_lock(tmp_path, monkey
         assert calls == [True, True] and not ctx.decode_lock.locked()
     finally:
         ctx.mirror.close()
+
+
+async def test_cancelled_decoder_finishes_before_reusing_buffers(tmp_path):
+    import threading
+
+    _, ctx, _ = make_env(tmp_path)
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    threads = []
+
+    def render():
+        threads.append(threading.get_ident())
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return b"rendered"
+
+    try:
+        first = asyncio.create_task(ctx.decode(render))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        first.cancel()
+        second = asyncio.create_task(ctx.decode(render))
+        await asyncio.sleep(0)
+        assert ctx.decode_lock.locked() and len(threads) == 1 and not first.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await second == b"rendered"
+        assert len(threads) == 2 and threads[0] == threads[1]
+        assert not ctx.decode_lock.locked()
+    finally:
+        release.set()
+        ctx.close_decoder()
+        ctx.mirror.close()
