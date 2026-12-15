@@ -716,7 +716,96 @@ def extract_reply_to(msg: Any, *, is_forum: bool = False) -> int | None:
 extract_reply_to_id = extract_reply_to
 
 
-def _reaction_label(reaction: Any) -> str | None:
+_MAX_REACTIONS_PER_REQUEST = 10
+
+
+def parse_reactions(
+    reaction: str | list[str] | None,
+    *,
+    remove_reaction: bool = False,
+) -> tuple[list[Any], list[str], bool]:
+    """Parse reaction argument(s) into `(tl_reactions, normalized_labels, is_remove)`."""
+    if remove_reaction:
+        if reaction is not None:
+            has_non_empty = (
+                bool(reaction.strip())
+                if isinstance(reaction, str)
+                else bool(reaction)
+                if isinstance(reaction, list)
+                else True
+            )
+            if has_non_empty:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Do not pass a non-empty reaction together with remove_reaction=True.",
+                )
+        return [], [], True
+
+    if reaction is None:
+        raise TgMcpError(
+            "INVALID_ARGUMENT",
+            "Provide reaction (emoji string or list) or remove_reaction=True.",
+        )
+
+    raw_items: list[str]
+    if isinstance(reaction, str):
+        cleaned = sanitize_text(reaction).strip()
+        raw_items = [cleaned] if cleaned else []
+    elif isinstance(reaction, list):
+        raw_items = []
+        for entry in reaction:
+            if not isinstance(entry, str):
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Each item in reaction must be a non-empty emoji string.",
+                )
+            cleaned = sanitize_text(entry).strip()
+            if not cleaned:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    "Each item in reaction must be a non-empty emoji string.",
+                )
+            raw_items.append(cleaned)
+    else:
+        raise TgMcpError(
+            "INVALID_ARGUMENT",
+            "reaction must be an emoji string or a list of emoji strings.",
+        )
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if item not in seen:
+            seen.add(item)
+            deduped.append(item)
+
+    if len(deduped) > _MAX_REACTIONS_PER_REQUEST:
+        raise TgMcpError(
+            "INVALID_ARGUMENT",
+            f"Too many reactions in one request (maximum {_MAX_REACTIONS_PER_REQUEST}).",
+        )
+
+    tl_reactions: list[Any] = []
+    labels: list[str] = []
+    for item in deduped:
+        if item.startswith("custom:"):
+            doc_id_raw = item[len("custom:") :].strip()
+            if not doc_id_raw.isdigit() or int(doc_id_raw) <= 0:
+                raise TgMcpError(
+                    "INVALID_ARGUMENT",
+                    f"Invalid custom emoji reaction '{item}'. Expected 'custom:<positive_document_id>'.",
+                )
+            doc_id = int(doc_id_raw)
+            tl_reactions.append(types.ReactionCustomEmoji(document_id=doc_id))
+            labels.append(f"custom:{doc_id}")
+        else:
+            tl_reactions.append(types.ReactionEmoji(emoticon=item))
+            labels.append(item)
+
+    return tl_reactions, labels, len(tl_reactions) == 0
+
+
+def reaction_label(reaction: Any) -> str | None:
     if reaction is None:
         return None
     if isinstance(reaction, types.ReactionEmoji) or hasattr(reaction, "emoticon"):
@@ -747,7 +836,7 @@ def extract_reactions(msg: Any) -> list[dict[str, Any]]:
         if isinstance(item, dict):
             out.append(item)
             continue
-        label = _reaction_label(getattr(item, "reaction", None))
+        label = reaction_label(getattr(item, "reaction", None))
         entry: dict[str, Any] = {
             "emoji": label or "unknown",
             "count": int(getattr(item, "count", 0) or 0),
@@ -775,7 +864,7 @@ def extract_recent_reactions(msg: Any) -> list[dict[str, Any]]:
         if isinstance(item, dict):
             out.append(dict(item))
             continue
-        label = _reaction_label(getattr(item, "reaction", None))
+        label = reaction_label(getattr(item, "reaction", None))
         peer_id = entity_id(getattr(item, "peer_id", None))
         entry: dict[str, Any] = {
             "peer_id": peer_id,

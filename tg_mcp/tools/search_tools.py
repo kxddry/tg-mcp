@@ -459,10 +459,17 @@ async def tg_people_impl(
     query: str | None = None,
     account: str | None = None,
     story_scope: str = "active",
+    cursor: str | None = None,
     limit: int = 50,
 ) -> str:
     act = (action or "resolve").strip().lower()
-    limit = max(1, min(int(limit), 200))
+    limit = max(1, min(int(limit), 1000 if act == "contacts" else 200))
+
+    offset = 0
+    if cursor:
+        if act != "contacts" or not cursor.isascii() or not cursor.isdigit() or len(cursor) > 10:
+            raise TgMcpError("INVALID_CURSOR", "Use the contacts cursor returned in meta.next_cursor.")
+        offset = int(cursor)
 
     if act == "aliases":
         if _is_all_accounts(account):
@@ -634,10 +641,11 @@ async def tg_people_impl(
                     or q in (c.get("phone") or "").lower()
                     or q == str(c.get("id", ""))
                 ]
-            truncated = len(contacts) > limit
-            items = contacts[:limit]
+            truncated = len(contacts) > offset + limit
+            items = contacts[offset : offset + limit]
             return ok_response(
                 {"contacts": items},
+                next_cursor=str(offset + limit) if truncated else None,
                 timer=timer,
                 account=label,
                 returned=len(items),

@@ -881,7 +881,7 @@ async def test_tg_messages_filters_reactions_buttons_and_around(tmp_path: Path) 
             date=base_dt + timedelta(minutes=i),
             sender=sender,
             sender_id=50,
-            out=False,
+            out=i == 5,
             raw_text=f"Msg {i} https://t.me/test/{i}",
             entities=[
                 types.MessageEntityTextUrl(offset=0, length=3, url=f"https://example.org/{i}"),

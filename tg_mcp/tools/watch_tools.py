@@ -84,6 +84,12 @@ async def tg_watch_impl(
 
     if act == "list":
         rows = dispatcher.store.list_watches(include_disabled=bool(include_disabled))
+        label = (account or "all").strip().lower()
+        if label not in {"", "*", "all"}:
+            resolver = getattr(ctx.pool, "resolve_account_label", None)
+            if callable(resolver):
+                label = resolver(label)
+            rows = [row for row in rows if row.get("account") in {label, "*"}]
         watches = [public_watch_view(row) for row in rows]
         return ok_response(
             {
@@ -93,6 +99,7 @@ async def tg_watch_impl(
                 "max_watches": dispatcher.config.max_watches,
             },
             timer=timer,
+            account=label,
             returned=len(watches),
         )
 

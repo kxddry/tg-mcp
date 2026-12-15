@@ -25,6 +25,11 @@ class RateLimitSpec:
 # Conservative defaults protecting against Telegram 15-18h bans without starving normal work.
 DEFAULT_LIMITS: dict[str, RateLimitSpec] = {
     "dialogs": RateLimitSpec(max_calls=10, window_sec=60.0),
+    "peer_dialogs": RateLimitSpec(30, 60.0, 10, 30.0),
+    "topics": RateLimitSpec(20, 60.0),
+    "sync_dialogs": RateLimitSpec(12, 60.0),
+    "sync_topics": RateLimitSpec(20, 60.0),
+    "details": RateLimitSpec(30, 60.0, 12, 30.0),
     "history": RateLimitSpec(
         max_calls=45,
         window_sec=60.0,

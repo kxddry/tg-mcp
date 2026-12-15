@@ -12,7 +12,7 @@ from telethon.extensions import markdown as tl_markdown
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
-from tg_mcp.security import require_tool_enabled, sanitize_text
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -23,6 +23,7 @@ from tg_mcp.tools.serializers import (
     entity_title,
     entity_username,
     extract_topic_id,
+    parse_reactions,
     resolve_chat_peer,
     safe_mirror_call,
     serialize_chat,
@@ -322,95 +323,6 @@ async def _verify_reply_in_topic(
         target_label="Reply target",
         detail_key="reply_to",
     )
-
-
-_MAX_REACTIONS_PER_REQUEST = 10
-
-
-def _parse_reactions(
-    reaction: str | list[str] | None,
-    *,
-    remove_reaction: bool = False,
-) -> tuple[list[Any], list[str], bool]:
-    """Parse reaction argument(s) into `(tl_reactions, normalized_labels, is_remove)`."""
-    if remove_reaction:
-        if reaction is not None:
-            has_non_empty = (
-                bool(reaction.strip())
-                if isinstance(reaction, str)
-                else bool(reaction)
-                if isinstance(reaction, list)
-                else True
-            )
-            if has_non_empty:
-                raise TgMcpError(
-                    "INVALID_ARGUMENT",
-                    "Do not pass a non-empty reaction together with remove_reaction=True.",
-                )
-        return [], [], True
-
-    if reaction is None:
-        raise TgMcpError(
-            "INVALID_ARGUMENT",
-            "Provide reaction (emoji string or list) or remove_reaction=True.",
-        )
-
-    raw_items: list[str]
-    if isinstance(reaction, str):
-        cleaned = sanitize_text(reaction).strip()
-        raw_items = [cleaned] if cleaned else []
-    elif isinstance(reaction, list):
-        raw_items = []
-        for entry in reaction:
-            if not isinstance(entry, str):
-                raise TgMcpError(
-                    "INVALID_ARGUMENT",
-                    "Each item in reaction must be a non-empty emoji string.",
-                )
-            cleaned = sanitize_text(entry).strip()
-            if not cleaned:
-                raise TgMcpError(
-                    "INVALID_ARGUMENT",
-                    "Each item in reaction must be a non-empty emoji string.",
-                )
-            raw_items.append(cleaned)
-    else:
-        raise TgMcpError(
-            "INVALID_ARGUMENT",
-            "reaction must be an emoji string or a list of emoji strings.",
-        )
-
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for item in raw_items:
-        if item not in seen:
-            seen.add(item)
-            deduped.append(item)
-
-    if len(deduped) > _MAX_REACTIONS_PER_REQUEST:
-        raise TgMcpError(
-            "INVALID_ARGUMENT",
-            f"Too many reactions in one request (maximum {_MAX_REACTIONS_PER_REQUEST}).",
-        )
-
-    tl_reactions: list[Any] = []
-    labels: list[str] = []
-    for item in deduped:
-        if item.startswith("custom:"):
-            doc_id_raw = item[len("custom:") :].strip()
-            if not doc_id_raw.isdigit() or int(doc_id_raw) <= 0:
-                raise TgMcpError(
-                    "INVALID_ARGUMENT",
-                    f"Invalid custom emoji reaction '{item}'. Expected 'custom:<positive_document_id>'.",
-                )
-            doc_id = int(doc_id_raw)
-            tl_reactions.append(types.ReactionCustomEmoji(document_id=doc_id))
-            labels.append(f"custom:{doc_id}")
-        else:
-            tl_reactions.append(types.ReactionEmoji(emoticon=item))
-            labels.append(item)
-
-    return tl_reactions, labels, len(tl_reactions) == 0
 
 
 async def _send_reaction_request(
@@ -944,7 +856,7 @@ async def tg_send_impl(
                     "INVALID_ARGUMENT",
                     "Positive integer msg_id is required when setting or removing a reaction.",
                 )
-            tl_reactions, reaction_labels, is_remove = _parse_reactions(
+            tl_reactions, reaction_labels, is_remove = parse_reactions(
                 reaction,
                 remove_reaction=bool(remove_reaction),
             )

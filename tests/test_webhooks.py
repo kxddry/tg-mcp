@@ -979,6 +979,10 @@ async def test_dispatcher_account_topic_sender_direction_and_include_disabled(tm
     assert len(active_list["data"]["watches"]) == 0
     assert len(all_list["data"]["watches"]) == 1
     assert all_list["data"]["watches"][0]["enabled"] is False
+    filtered = json.loads(await tg_watch_impl(ctx, action="list", account="personal", include_disabled=True))
+    assert filtered["data"]["watches"] == []
+    filtered = json.loads(await tg_watch_impl(ctx, action="list", account="agency", include_disabled=True))
+    assert [row["id"] for row in filtered["data"]["watches"]] == [w_exact["id"]]
 
     await dispatcher.stop()
     store.close()

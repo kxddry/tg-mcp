@@ -699,7 +699,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
     client.entities["alice"] = alice
     client.entities[101] = alice
     client.messages_by_chat[cid] = [
-        SimpleNamespace(id=10, chat_id=cid, date=datetime(2026, 12, 14, tzinfo=UTC), raw_text="hi", out=False)
+        SimpleNamespace(id=10, chat_id=cid, date=datetime(2026, 12, 14, tzinfo=UTC), raw_text="hi", out=True)
     ]
 
     # 1. FloodWait in read_by propagates and records in FloodGate
@@ -714,7 +714,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
     r1 = await call_json(srv, "messages", {"chat": cid, "ids": [10], "include": ["read_by"]})
     assert r1["ok"] is False
     assert r1["error"]["code"] == "FLOOD_WAIT"
-    assert ctx.floodgate.snapshot("main", "history").retry_after_sec > 0
+    assert ctx.floodgate.snapshot("main", "details").retry_after_sec > 0
 
     # Reset FloodGate and verify FloodPremiumWaitError in stats propagates too
     ctx.floodgate = FloodGate()
@@ -730,7 +730,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
     r2 = await call_json(srv, "messages", {"chat": cid, "ids": [10], "include": ["stats"]})
     assert r2["ok"] is False
     assert r2["error"]["code"] == "FLOOD_WAIT"
-    assert ctx.floodgate.snapshot("main", "history").retry_after_sec > 0
+    assert ctx.floodgate.snapshot("main", "details").retry_after_sec > 0
 
     # Non-rate-limit error in read_by still captured gracefully
     ctx.floodgate = FloodGate()
@@ -2121,7 +2121,9 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
     assert r_from["ok"] is True
     assert [m["id"] for m in r_from["data"]["messages"]] == [17, 15, 14, 11]
 
-    # 5. Honest read_by_capped_at & stats_capped_at when > 5 messages returned
+    # 5. Caps apply only to eligible outgoing messages for read_by.
+    for message in client.messages_by_chat[cid]:
+        message.out = True
     client.read_participants = [SimpleNamespace(user_id=101, date=now)]
     client.msg_stats_response = SimpleNamespace(views_graph=None, reactions_by_emotion_graph=None)
     r_caps = await call_json(srv, "messages", {"chat": cid, "limit": 10, "include": ["read_by", "stats"]})

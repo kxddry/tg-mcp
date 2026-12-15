@@ -14,16 +14,19 @@ from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.security import sanitize_name
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
     chat_to_mirror_row,
     entity_id,
+    entity_title,
     entity_username,
     extract_topic_id,
     folder_matches_chat,
     folder_to_mirror_row,
     mark_channel_id,
+    reaction_label,
     resolve_chat_peer,
     safe_mirror_call,
     serialize_chat,
@@ -38,7 +41,19 @@ from tg_mcp.tools.serializers import (
 )
 
 _VALID_CHATS_INCLUDES: frozenset[str] = frozenset(
-    {"full", "topics", "participants", "admins", "banned", "drafts", "stats", "folders"}
+    {
+        "full",
+        "topics",
+        "participants",
+        "admins",
+        "banned",
+        "drafts",
+        "stats",
+        "folders",
+        "saved_dialogs",
+        "saved_tags",
+        "migrated",
+    }
 )
 _ALL_ACCOUNTS_SENTINELS: frozenset[str] = frozenset({"all", "*"})
 
@@ -589,6 +604,12 @@ async def _list_dialogs_for_account(
                 notify_defaults=notify_defaults,
                 dialog_override=dialog_override,
             )
+            if item.get("left"):
+                return False
+            if (item.get("migrated_to") or item.get("deactivated")) and "migrated" not in includes:
+                return False
+            if cid is not None and cid == self_uid:
+                item["is_saved_messages"] = True
             if archived is not None and bool(item.get("is_archived", False)) != bool(archived):
                 return False
             if chat_type and not _matches_chat_type(item["type"], chat_type):
@@ -942,7 +963,7 @@ async def tg_chats_impl(
     scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
     is_forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
 
-    rl = await ctx.floodgate.acquire(label, "dialogs", peer_key=str(cid))
+    rl = await ctx.floodgate.acquire(label, "peer_dialogs", peer_key=str(cid))
     notify_defaults = await _get_notify_defaults(ctx, label)
     input_peer = await _resolve_input_peer(client, entity)
 
@@ -1013,6 +1034,8 @@ async def tg_chats_impl(
             if forum_mentions_override is not None:
                 data["unread_mentions_count"] = forum_mentions_override
 
+    if cid is not None and cid == getattr(runtime, "user_id", None):
+        data["is_saved_messages"] = True
     if scoped_topics is not None:
         data["allowed_topics"] = sorted(scoped_topics)
 
@@ -1023,6 +1046,59 @@ async def tg_chats_impl(
     truncated_sections: list[str] = []
 
     try:
+        if includes.intersection({"saved_dialogs", "saved_tags"}):
+            ctx.policy.check_access(chat_id=cid, username=uname)
+            if not data["is_saved_messages"]:
+                raise TgMcpError("INVALID_ARGUMENT", "Use chat='me' for saved_dialogs or saved_tags.")
+        if "saved_tags" in includes:
+            await ctx.floodgate.acquire(label, "peer_dialogs")
+            tags = await client(functions.messages.GetSavedReactionTagsRequest(hash=0))
+            data["saved_tags"] = [
+                {
+                    "reaction": reaction_label(tag.reaction),
+                    "title": sanitize_name(tag.title),
+                    "count": tag.count,
+                }
+                for tag in tags.tags
+            ]
+        if "saved_dialogs" in includes:
+            has_list_section = True
+            await ctx.floodgate.acquire(label, "peer_dialogs")
+            saved = await client(
+                functions.messages.GetSavedDialogsRequest(
+                    offset_date=None,
+                    offset_id=0,
+                    offset_peer=types.InputPeerEmpty(),
+                    limit=min(section_limit + 1, 100),
+                    hash=0,
+                )
+            )
+            _, peers = _build_topic_context_maps(saved)
+            section_scanned += len(saved.dialogs)
+            saved_dialogs = []
+            for dialog in saved.dialogs:
+                pid = entity_id(dialog.peer)
+                if pid is None:
+                    continue
+                source = peers.get(pid)
+                username = entity_username(source)
+                if not ctx.policy.is_chat_allowed(pid, username) or ctx.policy.allowed_topics_for(
+                    pid, username
+                ):
+                    continue
+                saved_dialogs.append(
+                    {
+                        "peer_id": pid,
+                        "title": entity_title(source),
+                        "top_message": dialog.top_message,
+                        "pinned": bool(dialog.pinned),
+                    }
+                )
+            data["saved_dialogs"] = saved_dialogs[:section_limit]
+            if len(saved_dialogs) > section_limit or getattr(saved, "count", 0) > len(saved.dialogs):
+                any_truncated = True
+                truncated_sections.append("saved_dialogs")
+
         if "full" in includes:
             ctype = data["type"]
             if ctype in {"user", "bot"}:

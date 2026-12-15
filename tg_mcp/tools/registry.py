@@ -164,7 +164,19 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             archived: bool | None = False,
             folder: str | int | None = None,
             include: list[
-                Literal["full", "topics", "participants", "admins", "banned", "drafts", "stats", "folders"]
+                Literal[
+                    "full",
+                    "topics",
+                    "participants",
+                    "admins",
+                    "banned",
+                    "drafts",
+                    "stats",
+                    "folders",
+                    "saved_dialogs",
+                    "saved_tags",
+                    "migrated",
+                ]
             ]
             | None = None,
             include_last_message: bool = False,
@@ -200,7 +212,8 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             description=(
                 "Read live MTProto messages from one chat/topic (including General topic_id=1) or batch up to 20 chats via chats/after_map.\n"
                 "Supports ids, around_id, forward after_id / backward before_id, unread_only, reverse, query, from_user, dates, kind, and account='all' on a single chat.\n"
-                "Optional include: reactions, buttons, read_by (first 5), stats (first 5)."
+                "kind='calls' accepts an optional chat. comments_of reads a channel post thread. chat='me' supports saved_peer and saved_tag.\n"
+                "Optional include: reactions, buttons, read_by (5 outgoing), stats (5)."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=True,
@@ -220,6 +233,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             after_id: int | None = None,
             before_id: int | None = None,
             around_id: int | None = None,
+            comments_of: int | None = None,
+            saved_peer: int | str | None = None,
+            saved_tag: str | None = None,
             context_size: int = 5,
             query: str | None = None,
             from_user: int | str | None = None,
@@ -247,6 +263,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 after_id=after_id,
                 before_id=before_id,
                 around_id=around_id,
+                comments_of=comments_of,
+                saved_peer=saved_peer,
+                saved_tag=saved_tag,
                 context_size=context_size,
                 query=query,
                 from_user=from_user,
@@ -327,6 +346,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             query: str | None = None,
             account: str | None = None,
             story_scope: Literal["active", "pinned", "archive", "feed"] = "active",
+            cursor: str | None = None,
             limit: int = 50,
         ) -> str:
             return await _run_tool(
@@ -337,6 +357,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 query=query,
                 account=account,
                 story_scope=story_scope,
+                cursor=cursor,
                 limit=limit,
             )
 

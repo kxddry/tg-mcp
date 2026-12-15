@@ -23,10 +23,11 @@ from tg_mcp.tools.chat_tools import (
     _msg_in_topics,
     _norm_include,
     _resolve_input_peer,
-    _rethrow_if_rate_limit,
     _sync_chats_to_mirror,
 )
 from tg_mcp.tools.context import AppContext
+from tg_mcp.tools.history import special_history
+from tg_mcp.tools.message_details import add_details
 from tg_mcp.tools.serializers import (
     acquire_client,
     entity_id,
@@ -40,9 +41,7 @@ from tg_mcp.tools.serializers import (
     safe_mirror_call,
     serialize_chat,
     serialize_message,
-    serialize_stats,
     unwrap_error,
-    utc_iso,
 )
 
 _MESSAGE_KIND_FILTERS: dict[str, Any] = {
@@ -53,10 +52,10 @@ _MESSAGE_KIND_FILTERS: dict[str, Any] = {
     "files": types.InputMessagesFilterDocument,
     "voice": types.InputMessagesFilterRoundVoice,
     "links": types.InputMessagesFilterUrl,
-    "calls": types.InputMessagesFilterPhoneCalls,
+    "calls": None,
 }
 _VALID_MESSAGES_INCLUDES: frozenset[str] = frozenset({"reactions", "buttons", "read_by", "stats"})
-_AUDIO_MEDIA_TYPES: frozenset[str] = frozenset({"voice", "video_note", "audio"})
+_AUDIO_MEDIA_TYPES: frozenset[str] = frozenset({"voice", "video_note", "audio", "video", "animation"})
 
 _MAX_BATCH_CHATS = 20
 _MAX_BATCH_PER_CHAT_LIMIT = 30
@@ -125,11 +124,6 @@ def _matches_kind_local(msg: Any, kind_norm: str) -> bool:
         return media_kind(getattr(msg, "media", None)) in {"voice", "video_note"}
     if kind_norm == "links":
         return bool(extract_links(msg))
-    if kind_norm == "calls":
-        act = getattr(msg, "action", None)
-        return isinstance(act, types.MessageActionPhoneCall) or (
-            act is not None and "phonecall" in type(act).__name__.lower()
-        )
     return True
 
 
@@ -468,7 +462,7 @@ async def _fetch_single_chat_messages(
             topic_id is not None
             and not is_general_forum_topic
             and kind_norm != "scheduled"
-            and (bool(query) or kind_norm in {"pinned", "photos", "files", "voice", "links", "calls"})
+            and (bool(query) or kind_norm in {"pinned", "photos", "files", "voice", "links"})
         )
         use_iter_fallback = not needs_topic_search
         if is_general_forum_topic:
@@ -834,7 +828,7 @@ async def _fetch_single_chat_messages(
                     chat_username=uname,
                     is_forum=is_forum,
                     sender=sender_obj,
-                    include_reactions=inc_reactions,
+                    include_reactions=inc_reactions or sync_to_db,
                     include_buttons=inc_buttons,
                     sender_map=sender_map or None,
                 )
@@ -867,43 +861,8 @@ async def _fetch_single_chat_messages(
                     if item["id"] in transcript_map:
                         item["transcript"] = transcript_map[item["id"]]
 
-        if "read_by" in includes and serialized:
-            if len(serialized) > 5:
-                extra_meta["read_by_capped_at"] = 5
-            for item in serialized[:5]:
-                try:
-                    readers = await client(
-                        functions.messages.GetMessageReadParticipantsRequest(peer=entity, msg_id=item["id"])
-                    )
-                    item["read_by"] = [
-                        {
-                            "user_id": int(getattr(r, "user_id", r)),
-                            "date": utc_iso(getattr(r, "date", None)),
-                        }
-                        if not isinstance(r, int)
-                        else {"user_id": r}
-                        for r in (readers or [])
-                    ]
-                except Exception as exc:
-                    _rethrow_if_rate_limit(exc, account=label, category="history", floodgate=ctx.floodgate)
-                    item["read_by_error"] = type(exc).__name__
+        await add_details(ctx, label, client, entity, serialized, sender_map, includes, extra_meta)
 
-        if "stats" in includes and serialized:
-            if len(serialized) > 5:
-                extra_meta["stats_capped_at"] = 5
-            get_stats_fn = getattr(client, "get_stats", None)
-            for item in serialized[:5]:
-                try:
-                    if callable(get_stats_fn):
-                        mst = await get_stats_fn(entity, message=item["id"])
-                    else:
-                        mst = await client(
-                            functions.stats.GetMessageStatsRequest(channel=entity, msg_id=item["id"])
-                        )
-                    item["stats"] = serialize_stats(mst)
-                except Exception as exc:
-                    _rethrow_if_rate_limit(exc, account=label, category="history", floodgate=ctx.floodgate)
-                    item["stats_error"] = type(exc).__name__
     except Exception as exc:
         raise unwrap_error(exc, account=label, category="history", floodgate=ctx.floodgate) from exc
 
@@ -939,6 +898,10 @@ async def _fetch_single_chat_messages(
                 history_complete=True if is_full_complete else None,
             )
 
+    if not inc_reactions:
+        for message in serialized:
+            message.pop("reactions", None)
+            message.pop("recent_reactions", None)
     return _SingleChatResult(
         account=label,
         chat_id=cid,
@@ -1113,6 +1076,9 @@ async def tg_messages_impl(
     from_date: str | None = None,
     to_date: str | None = None,
     kind: str = "normal",
+    comments_of: int | None = None,
+    saved_peer: int | str | None = None,
+    saved_tag: str | None = None,
     include: list[str] | None = None,
     reverse: bool | None = None,
     limit: int = 30,
@@ -1128,13 +1094,51 @@ async def tg_messages_impl(
     is_batch = chats is not None or after_map is not None
     if chat is not None and is_batch:
         raise TgMcpError("INVALID_ARGUMENT", "Pass either 'chat' or 'chats'/'after_map', not both.")
-    if chat is None and not is_batch:
+    if chat is None and not is_batch and kind_norm != "calls":
         raise TgMcpError("INVALID_ARGUMENT", "Provide 'chat', 'chats', or 'after_map'.")
 
     includes = _norm_include(include, valid=_VALID_MESSAGES_INCLUDES)
     from_dt = _parse_date_bound(from_date, end_of_day=False) if from_date else None
     to_dt = _parse_date_bound(to_date, end_of_day=True) if to_date else None
     limit = max(1, min(int(limit), 200))
+
+    saved = saved_peer is not None or saved_tag is not None
+    if kind_norm == "calls" or comments_of is not None or saved:
+        if (
+            is_batch
+            or _is_all_accounts(account)
+            or topic_id is not None
+            or ids is not None
+            or around_id is not None
+            or unread_only
+            or query
+            or from_user is not None
+            or reverse
+            or (kind_norm != "normal" and (comments_of is not None or saved))
+            or (comments_of is not None and saved)
+            or (kind_norm == "calls" and includes)
+        ):
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                "Use one account and one history mode with limit, before_id, after_id or dates. Calls do not support include.",
+            )
+        return await special_history(
+            ctx,
+            timer=timer,
+            account=account,
+            chat=chat,
+            calls=kind_norm == "calls",
+            comments_of=comments_of,
+            saved_peer=saved_peer,
+            saved_tag=saved_tag,
+            limit=limit,
+            before_id=before_id,
+            after_id=after_id,
+            from_dt=from_dt,
+            to_dt=to_dt,
+            includes=includes,
+            sync_to_db=sync_to_db,
+        )
 
     # --- Batch mode (`chats` or `after_map`) ---
     if is_batch:
