@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response
+from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
     acquire_client,
@@ -74,6 +75,7 @@ async def tg_watch_impl(
     include_disabled: bool = False,
 ) -> str:
     """Create, list, test, or delete persistent webhook watches for Telegram messages."""
+    require_tool_enabled(ctx.config.security, "watch")
     dispatcher = _get_dispatcher(ctx)
     act = (action or "list").strip().lower()
     if act not in _VALID_ACTIONS:

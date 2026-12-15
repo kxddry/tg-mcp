@@ -197,8 +197,8 @@ def parse_exposed_tools(
     tool_prefix: str = "",
 ) -> tuple[frozenset[str], bool, bool]:
     """Parse TELEGRAM_EXPOSED_TOOLS into (canonical_tool_names, allow_media_download, allow_file_send)."""
-    spec = (raw or "all").strip()
-    if not spec or spec.lower() == "all":
+    spec = (raw or "read-only").strip() or "read-only"
+    if spec.lower() == "all":
         return ALL_TOOLS, True, True
 
     lower = spec.lower()
@@ -369,8 +369,6 @@ def load_config(
         merged.get("TELEGRAM_EXPOSED_TOOLS"),
         tool_prefix=tool_prefix,
     )
-    if _parse_bool(merged.get("TG_WEBHOOK_ENABLED"), default=False):
-        exposed_tools = exposed_tools | frozenset({"watch"})
 
     roots_raw = _parse_csv(merged.get("TELEGRAM_ALLOWED_ROOTS"))
     allowed_roots = tuple(Path(r).expanduser().resolve() for r in roots_raw)

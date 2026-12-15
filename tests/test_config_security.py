@@ -25,9 +25,10 @@ from tg_mcp.security import (
 class TestExposedToolsParsing:
     def test_default_and_all(self) -> None:
         tools, dl, sf = parse_exposed_tools(None)
-        assert tools == ALL_TOOLS
-        assert dl is True
-        assert sf is True
+        assert tools == READ_TOOLS
+        assert dl is False
+        assert sf is False
+        assert parse_exposed_tools("   ") == (READ_TOOLS, False, False)
 
         tools2, dl2, sf2 = parse_exposed_tools("all")
         assert tools2 == ALL_TOOLS
@@ -597,3 +598,27 @@ class TestSecurityHelpersAndAuditLogger:
         second = json.loads(lines[1])
         assert second["ok"] is False
         assert second["detail"] == {"error": "CHAT_ACCESS_DENIED"}
+
+
+def test_webhook_settings_cannot_expand_explicit_exposure():
+    cfg = load_config(
+        environ={
+            "TELEGRAM_SESSION_NAME": "test",
+            "TELEGRAM_API_ID": "1",
+            "TELEGRAM_API_HASH": "test",
+            "TELEGRAM_EXPOSED_TOOLS": "read-only",
+            "TG_WEBHOOK_ENABLED": "true",
+        }
+    )
+    assert cfg.security.exposed_tools == READ_TOOLS
+
+
+async def test_attempt_audit_refuses_symlink_and_redacts_path(tmp_path):
+    destination = tmp_path / "secret"
+    destination.write_text("unchanged")
+    link = tmp_path / "audit"
+    link.symlink_to(destination)
+    with pytest.raises(TgMcpError) as err:
+        await AuditLogger(link).record(tool="send", action="test", account="a", chat_id=1, ok=None)
+    assert err.value.code == "AUDIT_UNAVAILABLE" and str(destination) not in str(err.value)
+    assert destination.read_text() == "unchanged"

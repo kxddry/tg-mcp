@@ -93,6 +93,9 @@ _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] 
                 "after_id",
                 "before_id",
                 "around_id",
+                "comments_of",
+                "saved_peer",
+                "saved_tag",
                 "context_size",
                 "query",
                 "from_user",
@@ -108,11 +111,26 @@ _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] 
     ),
     "search": (
         tg_search_impl,
-        frozenset({"query", "scope", "account", "limit", "cursor", "check_only"}),
+        frozenset(
+            {
+                "query",
+                "scope",
+                "account",
+                "limit",
+                "cursor",
+                "check_only",
+                "unmuted_only",
+                "exclude_channels",
+                "chat_type",
+                "folder",
+                "from_date",
+                "to_date",
+            }
+        ),
     ),
     "people": (
         tg_people_impl,
-        frozenset({"action", "query", "account", "story_scope", "limit"}),
+        frozenset({"action", "query", "account", "story_scope", "limit", "cursor"}),
     ),
     "media": (
         tg_media_impl,

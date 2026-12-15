@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
+import stat
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from tg_mcp.models import TgMcpError
+
+logger = logging.getLogger(__name__)
 
 
 class AuditLogger:
@@ -27,7 +35,7 @@ class AuditLogger:
         action: str,
         account: str,
         chat_id: int | str | None = None,
-        ok: bool = True,
+        ok: bool | None = True,
         detail: dict[str, Any] | None = None,
     ) -> None:
         record: dict[str, Any] = {
@@ -43,5 +51,31 @@ class AuditLogger:
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as fh:
+            flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(self._path, flags, 0o600), "a", encoding="utf-8") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    raise OSError("Audit destination must be a regular file.")
                 fh.write(line)
+
+    async def record(
+        self,
+        *,
+        tool: str,
+        action: str,
+        account: str,
+        chat_id: int | None,
+        ok: bool | None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """A null outcome is a mandatory pre-write record. Never suggest retrying
+        a committed mutation if its completion record cannot be appended."""
+        try:
+            await asyncio.to_thread(
+                self.log, tool=tool, action=action, account=account, chat_id=chat_id, ok=ok, detail=detail
+            )
+        except Exception as exc:
+            if ok is None:
+                raise TgMcpError(
+                    "AUDIT_UNAVAILABLE", "Could not log the operation before execution."
+                ) from exc
+            logger.error("Could not append audit outcome for %s/%s (%s)", tool, action, type(exc).__name__)

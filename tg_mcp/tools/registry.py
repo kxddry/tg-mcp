@@ -6,11 +6,12 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Image
 from mcp.types import TextContent, ToolAnnotations
+from pydantic import Field
 
 from tg_mcp.config import AppConfig
 from tg_mcp.models import CallTimer, TgMcpError, err_response
@@ -28,6 +29,24 @@ from tg_mcp.tools.sql_tools import tg_sql_impl
 from tg_mcp.tools.wait_tools import tg_wait_impl
 from tg_mcp.tools.watch_tools import tg_watch_impl
 from tg_mcp.tools.write_tools import tg_draft_impl, tg_send_impl
+
+
+def _compact_optional(schema: dict[str, Any]) -> None:
+    """Emit equivalent JSON Schema type unions for simple nullable fields."""
+    if schema.get("default") is None:
+        schema.pop("default", None)
+    choices = schema.get("anyOf", ())
+    if choices and all(set(choice) == {"type"} for choice in choices):
+        schema["type"] = [choice["type"] for choice in schema.pop("anyOf")]
+    elif (
+        len(choices) == 2 and choices[1] == {"type": "null"} and choices[0].get("type") in {"array", "object"}
+    ):
+        value = schema.pop("anyOf")[0]
+        schema.update(value, type=[value["type"], "null"])
+
+
+_T = TypeVar("_T")
+OptionalArg = Annotated[_T | None, Field(json_schema_extra=_compact_optional)]
 
 
 def build_server_instructions(config: AppConfig | None = None) -> str:
@@ -129,7 +148,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         )
         async def sql_tool(
             sql: str,
-            params: list[Any] | dict[str, Any] | None = None,
+            params: OptionalArg[list[Any] | dict[str, Any]] = None,
             max_rows: int = 200,
         ) -> str:
             return await _run_tool(ctx, tg_sql_impl, sql=sql, params=params, max_rows=max_rows)
@@ -155,14 +174,14 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             structured_output=False,
         )
         async def chats_tool(
-            chat: int | str | None = None,
-            account: str | None = None,
+            chat: OptionalArg[int | str] = None,
+            account: OptionalArg[str] = None,
             chat_type: Literal["user", "bot", "group", "supergroup", "channel", "private", "dm", "groups"]
             | None = None,
             unread_only: bool = False,
             unmuted_only: bool = False,
             archived: bool | None = False,
-            folder: str | int | None = None,
+            folder: OptionalArg[str | int] = None,
             include: list[
                 Literal[
                     "full",
@@ -181,7 +200,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             | None = None,
             include_last_message: bool = False,
             limit: int = 30,
-            cursor: str | None = None,
+            cursor: OptionalArg[str] = None,
             sync_to_db: bool = True,
         ) -> str:
             return await _run_tool(
@@ -224,29 +243,29 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             structured_output=False,
         )
         async def messages_tool(
-            chat: int | str | None = None,
-            chats: list[int | str | dict[str, Any]] | None = None,
-            after_map: dict[str, int] | None = None,
-            account: str | None = None,
-            topic_id: int | None = None,
-            ids: list[int] | None = None,
-            after_id: int | None = None,
-            before_id: int | None = None,
-            around_id: int | None = None,
-            comments_of: int | None = None,
-            saved_peer: int | str | None = None,
-            saved_tag: str | None = None,
+            chat: OptionalArg[int | str] = None,
+            chats: OptionalArg[list[int | str | dict[str, Any]]] = None,
+            after_map: OptionalArg[dict[str, int]] = None,
+            account: OptionalArg[str] = None,
+            topic_id: OptionalArg[int] = None,
+            ids: OptionalArg[list[int]] = None,
+            after_id: OptionalArg[int] = None,
+            before_id: OptionalArg[int] = None,
+            around_id: OptionalArg[int] = None,
+            comments_of: OptionalArg[int] = None,
+            saved_peer: OptionalArg[int | str] = None,
+            saved_tag: OptionalArg[str] = None,
             context_size: int = 5,
-            query: str | None = None,
-            from_user: int | str | None = None,
-            from_date: str | None = None,
-            to_date: str | None = None,
+            query: OptionalArg[str] = None,
+            from_user: OptionalArg[int | str] = None,
+            from_date: OptionalArg[str] = None,
+            to_date: OptionalArg[str] = None,
             unread_only: bool = False,
             kind: Literal[
                 "normal", "pinned", "scheduled", "photos", "files", "voice", "links", "calls"
             ] = "normal",
-            include: list[Literal["reactions", "buttons", "read_by", "stats"]] | None = None,
-            reverse: bool | None = None,
+            include: OptionalArg[list[Literal["reactions", "buttons", "read_by", "stats"]]] = None,
+            reverse: OptionalArg[bool] = None,
             limit: int = 30,
             sync_to_db: bool = True,
         ) -> str:
@@ -302,17 +321,17 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         async def search_tool(
             query: str,
             scope: Literal["my_chats", "public_chats", "public_posts"] = "my_chats",
-            account: str | None = None,
+            account: OptionalArg[str] = None,
             limit: int = 20,
-            cursor: str | None = None,
+            cursor: OptionalArg[str] = None,
             check_only: bool = False,
             chat_type: Literal["user", "bot", "group", "supergroup", "channel", "private", "dm", "groups"]
             | None = None,
             exclude_channels: bool = False,
             unmuted_only: bool = False,
-            folder: str | int | None = None,
-            from_date: str | None = None,
-            to_date: str | None = None,
+            folder: OptionalArg[str | int] = None,
+            from_date: OptionalArg[str] = None,
+            to_date: OptionalArg[str] = None,
         ) -> str:
             return await _run_tool(
                 ctx,
@@ -356,10 +375,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             action: Literal[
                 "resolve", "profile", "contacts", "aliases", "common_chats", "photos", "stories"
             ] = "resolve",
-            query: str | None = None,
-            account: str | None = None,
+            query: OptionalArg[str] = None,
+            account: OptionalArg[str] = None,
             story_scope: Literal["active", "pinned", "archive", "feed"] = "active",
-            cursor: str | None = None,
+            cursor: OptionalArg[str] = None,
             limit: int = 50,
         ) -> str:
             return await _run_tool(
@@ -395,22 +414,22 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             structured_output=False,
         )
         async def media_tool(
-            chat: int | str | None = None,
-            msg_id: int | None = None,
+            chat: OptionalArg[int | str] = None,
+            msg_id: OptionalArg[int] = None,
             action: Literal["info", "view", "sheet", "download", "transcribe", "inspect"] = "info",
-            account: str | None = None,
-            subdir: str | None = None,
+            account: OptionalArg[str] = None,
+            subdir: OptionalArg[str] = None,
             force: bool = False,
-            msg_ids: list[int] | None = None,
-            story_id: int | None = None,
-            story_ids: list[int] | None = None,
-            profile_photo_index: int | None = None,
-            targets: list[dict[str, Any]] | None = None,
-            from_date: str | None = None,
-            to_date: str | None = None,
-            topic_id: int | None = None,
+            msg_ids: OptionalArg[list[int]] = None,
+            story_id: OptionalArg[int] = None,
+            story_ids: OptionalArg[list[int]] = None,
+            profile_photo_index: OptionalArg[int] = None,
+            targets: OptionalArg[list[dict[str, Any]]] = None,
+            from_date: OptionalArg[str] = None,
+            to_date: OptionalArg[str] = None,
+            topic_id: OptionalArg[int] = None,
             limit: int = 16,
-            cursor: str | None = None,
+            cursor: OptionalArg[str] = None,
         ) -> str | list[TextContent | Image]:
             return await _run_tool(
                 ctx,
@@ -455,10 +474,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             structured_output=False,
         )
         async def wait_tool(
-            account: str | None = None,
-            chat: int | str | None = None,
+            account: OptionalArg[str] = None,
+            chat: OptionalArg[int | str] = None,
             after_seq: int = -1,
-            boot_id: str | None = None,
+            boot_id: OptionalArg[str] = None,
             settle_sec: float = 0.0,
             timeout: float = 30.0,
             limit: int = 50,
@@ -554,12 +573,12 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         )
         async def draft_tool(
             action: Literal["list", "save", "clear"] = "list",
-            account: str | None = None,
-            chat: int | str | None = None,
-            text: str | None = None,
-            reply_to: int | None = None,
-            topic_id: int | None = None,
-            parse_mode: Literal["plain", "html", "md", "markdown"] | None = None,
+            account: OptionalArg[str] = None,
+            chat: OptionalArg[int | str] = None,
+            text: OptionalArg[str] = None,
+            reply_to: OptionalArg[int] = None,
+            topic_id: OptionalArg[int] = None,
+            parse_mode: OptionalArg[Literal["plain", "html", "md", "markdown"]] = None,
         ) -> str:
             return await _run_tool(
                 ctx,
@@ -596,17 +615,17 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         )
         async def send_tool(
             chat: int | str,
-            text: str | None = None,
-            file_path: str | None = None,
-            account: str | None = None,
-            parse_mode: Literal["plain", "html", "md", "markdown"] | None = None,
-            reply_to: int | None = None,
-            topic_id: int | None = None,
+            text: OptionalArg[str] = None,
+            file_path: OptionalArg[str] = None,
+            account: OptionalArg[str] = None,
+            parse_mode: OptionalArg[Literal["plain", "html", "md", "markdown"]] = None,
+            reply_to: OptionalArg[int] = None,
+            topic_id: OptionalArg[int] = None,
             silent: bool = False,
-            schedule_at: str | None = None,
+            schedule_at: OptionalArg[str] = None,
             clear_draft: bool = False,
-            msg_id: int | None = None,
-            reaction: str | list[str] | None = None,
+            msg_id: OptionalArg[int] = None,
+            reaction: OptionalArg[str | list[str]] = None,
             big: bool = False,
             remove_reaction: bool = False,
         ) -> str:
@@ -652,19 +671,19 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         )
         async def watch_tool(
             action: Literal["list", "create", "delete", "test"] = "list",
-            watch_id: str | None = None,
-            name: str | None = None,
-            webhook_url: str | None = None,
-            account: str | None = None,
-            chat: int | str | None = None,
-            topic_id: int | None = None,
-            sender: int | str | None = None,
+            watch_id: OptionalArg[str] = None,
+            name: OptionalArg[str] = None,
+            webhook_url: OptionalArg[str] = None,
+            account: OptionalArg[str] = None,
+            chat: OptionalArg[int | str] = None,
+            topic_id: OptionalArg[int] = None,
+            sender: OptionalArg[int | str] = None,
             direction: Literal["incoming", "outgoing", "all"] = "incoming",
-            contains: str | None = None,
+            contains: OptionalArg[str] = None,
             settle_sec: float = 8.0,
             one_shot: bool = True,
-            ttl_sec: int | None = None,
-            secret: str | None = None,
+            ttl_sec: OptionalArg[int] = None,
+            secret: OptionalArg[str] = None,
             include_disabled: bool = False,
         ) -> str:
             return await _run_tool(
