@@ -1,75 +1,123 @@
-# tg-mcp Architecture Specification (v1.2)
+# tg-mcp architecture and contracts (1.3)
 
-Design principles (from Anthropic *Unhobbling Agent Harnesses*):
+The server connects one MCP client environment to one or more Telegram user sessions. Live reads answer questions about current state. SQLite + FTS5 supports local joins and repeated searches. A small declarative batch language moves filtering and projection to the server. Python checks permissions at registration and again during execution.
 
-1. **12 orthogonal wide tools** (9 read + 3 opt-in write/push boundaries) instead of 100+ overlapping narrow endpoints.
-2. **One concise MCP server `instructions` block** generated dynamically from configured accounts (no boilerplate boosters inside every tool description).
-3. **Hard security boundaries enforced in Python code**: `TELEGRAM_EXPOSED_TOOLS`, `TELEGRAM_ALLOWED_CHAT_IDS` (including `chat_id:topic_id`), `TELEGRAM_ALLOWED_ROOTS`, `TELEGRAM_EXPECTED_USERNAME_*`, `AuditLogger`, `FloodGate`, SQLite read-only authorizer, and webhook SSRF validation.
-4. **Honest resource signals** in every tool response (`meta`: `account`, `elapsed_ms`, `timeout_ms`, `returned`, `scanned`, `truncated`, `next_cursor`, `rate_limit`).
-5. **Hybrid read path**: local SQLite WAL + FTS5 mirror (`sql`) continuously updated by live Telethon handlers + live MTProto tools (`chats`, `messages`, `search`, `people`, `media`, `wait`, `batch`).
-6. **Modern stack**: Python 3.13+, `uv_build`, `mcp >= 2.3.0` (`MCPServer`, protocol `2026-07-28`, SEP-2549 `cache_hints`, `InMemorySubscriptionBus`, Streamable HTTP + stateless JSON-RPC + `stdio`), `telethon >= 1.46.0`.
+The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/), [Code execution with MCP](https://www.anthropic.com/research/code-execution-with-mcp) and [Code Mode](https://blog.cloudflare.com/code-mode/). Here clients express data operations as JSON steps or a single read-only SQL statement. The server never executes client-supplied Python or JavaScript.
 
-## Package Layout and Module Contracts
+## Runtime and discovery
 
-### Core Configuration, Models, Security, and Audit
+- Python 3.13+, Telethon 1.46+, MCP Python SDK v2, protocol `2026-07-28`. Use `uv sync --locked`. The entry point in `cli.py` supports `init`, `config`, `doctor`, `--transport http|stdio`, host, port, log level and an environment file.
+- `config.py` discovers account labels, session paths, expected usernames, allowed peers, paths, transport and service settings. See [.env.example](.env.example). `server.build_server` constructs `AppContext`, the client pool, mirror, rate limiter, event and resource subscription buses, optional watch dispatcher and optional speech worker. Lifespan starts the pool and syncer and drains or cancels background tasks before closing stores.
+- `transport.py` serves stateless Streamable HTTP with JSON responses on `/mcp` and a process check on `/healthz`. `stdio` uses the same server and policy. Discovery has private five-minute cache hints. Refresh client discovery after changing exposure or `TG_TOOL_PREFIX`.
+- `tools/registry.py` generates the server instructions, Pydantic tool schemas, annotations, timeout wrapper and resources. The compact JSON representation of all 14 schemas has an 18 KiB test budget. `health` and `telegram://health` describe the effective tool set, account status, sync, worker state, memory and rate limits. `telegram://schema` and `telegram://inbox` require `sql` and unrestricted chat access.
+- Ordinary tool results start with a JSON text block containing `ok`, either `data` or `error`, and `meta`. Media can append JPEG blocks. Metadata can include account, elapsed time, timeout, returned and scanned counts, rate budget, truncation and continuation fields. Inspect per-account and per-item errors even on a successful outer response. The default call timeout is 55 seconds. A timeout does not establish whether Telegram committed a mutation.
 
-- `tg_mcp/models.py`: `RateLimitSnapshot`, `EventRecord`, `TgMcpError`, `CallTimer`, `ok_response`, `err_response`.
-- `tg_mcp/config.py`: `AppConfig` (with optional `TG_TOOL_PREFIX`, default `""`), `AccountConfig`, `TranscribeConfig`, `MirrorConfig`, `SecurityConfig`, `HttpConfig`, `WebhookSettings`, `load_config`, `parse_exposed_tools` (accepts canonical unprefixed names, legacy `tg_*` names, and old chigwell names), `parse_tool_prefix`, `READ_TOOLS` (9), `WRITE_TOOLS` (3: `draft`, `send`, `watch`), `ALL_TOOLS` (12).
-- `tg_mcp/security.py`: `sanitize_text`, `sanitize_name`, `ChatAccessPolicy` (numeric IDs, `@usernames`, `chat_id:topic_id`), `PathSandbox`, `verify_bearer_token`, `require_tool_enabled`.
-- `tg_mcp/audit.py`: `AuditLogger` (append-only JSONL audit log for writes, downloads, and webhook lifecycle/deliveries).
+## Capabilities
 
-### MTProto Pool, FloodGate, and EventBus
+`TELEGRAM_EXPOSED_TOOLS` defaults to `read-only` even when blank. `read-only+draft,triage` adds named capabilities. A plain CSV selects an exact subset plus `health`. Explicit `all` enables every tool, including destructive operations. Registration respects canonical names, configured prefixes and compatibility names. See [SECURITY.md](SECURITY.md) for the transfer flags, topic policy and audit requirements.
 
-- `tg_mcp/floodgate.py`:
-  - `RateLimitSpec(max_calls, window_sec, peer_max_calls=None, peer_window_sec=None)`.
-  - `FloodGate`: per-`(account, category)` and optional per-`(account, category, peer)` sliding-window rate limiter + per-account `FloodWait` circuit breaker.
-  - Categories: `dialogs`, `history`, `search`, `public_search`, `resolve`, `media`, `write`, `draft`, `default`.
-  - Fails fast with `TgMcpError("RATE_LIMITED", ..., retry_after_sec=...)` instead of sleeping silently across long waits.
-- `tg_mcp/event_bus.py`:
-  - `EventBus(max_events=2000)`: bounded ring buffer of `EventRecord` with monotonic `seq`, random `boot_id`, and `asyncio.Condition` waiters.
-  - Supports `after_seq=-1` (future events only), `boot_id` restart detection, gap reporting, and `settle_sec` burst batching.
-- `tg_mcp/clients.py`:
-  - `AccountRuntime` and `ClientPool`: manages multi-account Telethon sessions, enforces `expected_username` on connect (`EXPECTED_USERNAME_MISMATCH`), rejects duplicate session files, resolves `t.me/` links and aliases, caches per-category global notify defaults (`GetNotifySettingsRequest`), and runs background health/reconnect checks.
-  - Supports dependency-injected `client_factory` for offline unit and integration tests.
+| Read tool | Contract |
+| --- | --- |
+| `sql` | Local query against the mirror, optionally parameterized, with row, byte and VM limits. |
+| `chats` | List dialogs or resolve one peer. Include folders, full metadata, participants, admins, banned users, drafts, topics, stats or Saved Messages sections. |
+| `messages` | Fetch history, IDs, incremental changes, context or one of the special histories below. |
+| `search` | Search across chats, public peers or public posts. |
+| `people` | Resolve a peer, read a profile, contacts, aliases, common chats, photos or stories. |
+| `media` | Inspect, view, sheet, transcribe, get info or explicitly enable a sandboxed download. |
+| `wait` | Poll the bounded event bus with a sequence position, restart identity and optional settling time. |
+| `batch` | Compose enabled reads with bounded fan-out, filtering, projection and references. |
+| `health` | Inspect actual availability, cost and runtime state. |
 
-### SQLite Mirror, Syncer, and Read-Only SQL Sandbox
+Five independent optional tools cover `draft`, `send`, `message_action`, `triage` and `watch`. Enabling one does not authorize another. Within a tool all its actions share that grant, subject to the additional transfer and cross-tool checks below.
 
-- `tg_mcp/mirror.py`:
-  - `MirrorStore(db_path, retention_days=90)`: WAL-mode SQLite (`synchronous=NORMAL`, `busy_timeout=5000`).
-  - Tables: `accounts`, `chats` (including global mute state, `unread_mark`, `raw_dialog_unread_count`, `synced_messages_count`, `oldest_synced_msg_id`, `history_complete`), `topics`, `messages`, `messages_fts` (FTS5 `unicode61`), `contacts`, `drafts` (`topic_id=0` means no topic), `folders`, `transcripts`, `transcripts_fts` (FTS5 `unicode61`), `sync_state`.
-  - Thread-safe upserts, forum unread reconciliation (`reconcile_forum_unread`), alias management, transcript caching, retention pruning, and coverage stats.
-- `tg_mcp/sql_guard.py`:
-  - `execute_readonly_sql(...)`: opens `file:<path>?mode=ro`, sets `PRAGMA query_only = ON`, validates single `SELECT`/`WITH` statements, installs `set_authorizer` (allowing only `SQLITE_SELECT`, `SQLITE_READ`, `SQLITE_FUNCTION`, `SQLITE_RECURSIVE`, internal FTS5 `PRAGMA main.data_version`, and `pragma_table_info`/`pragma_table_xinfo`; denying `load_extension`, `zeroblob`, `randomblob`), enforces `SQLITE_LIMIT_LENGTH`, `SQLITE_LIMIT_LIKE_PATTERN_LENGTH`, `SQLITE_LIMIT_EXPR_DEPTH`, VM `set_progress_handler` step limits, and row/byte caps.
-  - Automatically refuses execution (`SQL_DISABLED_WITH_CHAT_ALLOWLIST`) when `ChatAccessPolicy.enabled` is `True`.
-- `tg_mcp/syncer.py`:
-  - `MirrorSyncer`: initial bounded bootstrap sync, periodic refresh, forum topic reconciliation, live Telethon `NewMessage` / `MessageEdited` / `MessageDeleted` / `UpdateMessageReactions` handlers forwarding into `MirrorStore`, `EventBus`, `InMemorySubscriptionBus`, and `WebhookDispatcher`.
-  - Strictly respects `FloodGate` and `ChatAccessPolicy`.
+## Live reads and identity
 
-### Persistent Webhook Watches
+`clients.py` manages one runtime per account, validates session identity, caches resolved peers and global notification defaults, and reconnects unhealthy sessions. Bare IDs are signed Telethon peer IDs. A message belongs to `(account, chat_id, msg_id)`. A numeric message ID alone is insufficient even when a client supplies a chat. Resolution accepts usernames, Telegram links, aliases and `me`. Use `TG_DEFAULT_ACCOUNT` for the default. Supported `account="all"` calls are dialog lists, a single ordinary history query, `my_chats`, aliases and draft lists. `wait` and unfiltered watches can span accounts.
 
-- `tg_mcp/webhooks.py`:
-  - `WatchStore`: isolated SQLite database (`watches.sqlite3`, mode `0600`) separate from `mirror.sqlite3` so `sql` cannot access raw `webhook_url` or `hmac_secret` values.
-  - `validate_webhook_url`: enforces `TG_WEBHOOK_ALLOWED_HOSTS`, `https://` for non-loopback targets, optional `http://` loopback, and pre-request DNS/IP SSRF blocking (loopback rebinding, private, reserved, link-local, multicast, unspecified, IPv4-mapped IPv6).
-  - `WebhookDispatcher`: matches incoming `EventRecord`s by account/chat/topic/sender/direction/`contains` (substring or ReDoS-screened `/regex/`), debounces bursts via `settle_sec` per `(watch_id, account, chat_id)`, handles `one_shot` and `ttl_sec`, signs bodies with HMAC-SHA256 (`X-TG-MCP-Signature`, `X-Webhook-Signature`), posts with `follow_redirects=False` and bounded retries, redacts URLs in API responses and `audit.jsonl`, and supports `send_test`.
+### Dialogs, forums and contacts
 
-### Modular Tool Suite (`tg_mcp/tools/`) and MCP Resources
+- `chats` selects the main list by default. Use `archived=true` for the archive, `archived=null` for both. `chat_type`, `folder`, `unread_only` and `unmuted_only` apply before filling results. Superseded legacy groups are hidden unless `include=["migrated"]`. Metadata distinguishes `migrated_to`, `is_monoforum`, `is_saved_messages`, bot status and forum status.
+- `forum.load_forum` pages topics by date, top message and topic ID, respects deleted topics and deduplicates results. A complete snapshot can replace missing rows. Partial reads cannot certify an unread total. A complete cached snapshot can serve live reads for 180 seconds. `raw_dialog_unread_count` preserves Telegram's counter. For forums use topic counts and the independent manual `unread_mark`. Unverified automatic positives are omitted from unread-only lists, with `meta.unverified_forums` and truncation where applicable.
+- General is topic 1. A forum topic creation service message identifies its own topic. A normal thread in a non-forum has no forum `topic_id`. Topic-limited reads verify every returned message and filter topic metadata. Membership, notification state and topic state are separate properties.
+- `people(action="contacts")` supports a page size up to 1000 and a continuation when more contacts match. Aliases are local, case-insensitive and scoped to the account.
 
-- `tg_mcp/tools/context.py`: `AppContext` runtime container.
-- `tg_mcp/tools/serializers.py`: Telethon-to-dict serializers, link/custom-emoji/topic extractors, folder matching, error unwrapping.
-- `tg_mcp/tools/sql_tools.py`: `sql`.
-- `tg_mcp/tools/chat_tools.py`: `chats` (multi-account fan-out, folder filters, global mute inheritance, forum topic unread reconciliation, `include` sections).
-- `tg_mcp/tools/message_tools.py`: `messages` (single chat/topic including General `topic_id=1`, `unread_only`, `around_id`, multi-chat `chats`/`after_map` batch up to 20 chats).
-- `tg_mcp/tools/search_tools.py`: `search` (`my_chats`, `public_chats`, quota-checked `public_posts`) and `people` (`resolve`, `profile`, `contacts`, `aliases`, `common_chats`, `photos`, `stories`).
-- `tg_mcp/tools/media_tools.py`: `media` (`info`, inline JPEG `view`, contact-sheet `sheet` including `chat="feed"` stories feed and date-range chat photo grids, multi-peer `targets=[...]`, `inspect`, SQLite-cached STT `transcribe`, `O_NOFOLLOW` atomic `download`).
-- `tg_mcp/tools/wait_tools.py`: `wait` (in-memory event bus long-poll with `settle_sec`).
-- `tg_mcp/tools/batch_tools.py`: `batch` (declarative read-only pipeline up to 8 steps, `$step.path` / `$item.field`, `for_each`, `where`, `select`, hard `max_bytes` trimming, FloodGate partial stops, zero `eval`/`exec`).
-- `tg_mcp/tools/health_tools.py`: `health`.
-- `tg_mcp/tools/write_tools.py`: `draft` (`list`, `save`, `clear`) and `send` (text/file/reply/topic/silent/schedule/clear_draft, plus message reactions via `SendReactionRequest` with `msg_id`, `reaction`, `big`, and `remove_reaction`).
-- `tg_mcp/tools/watch_tools.py`: `watch` (`list`, `create`, `delete`, `test`).
-- `tg_mcp/tools/registry.py`: `build_server_instructions`, `register_tools` (policy-filtered registration honoring `TG_TOOL_PREFIX` and `ToolAnnotations`), and `register_resources` (`telegram://health`, `telegram://schema`, `telegram://inbox`).
+### History and enrichment
 
-### Server, Transport, and CLI
+- `tools/message_tools.py` handles ordinary history and `kind` values `normal`, `pinned`, `scheduled`, `photos`, `files`, `voice` and `links`. Use `before_id`, `after_id`, `ids`, `around_id`, `query`, `from_user`, dates or `unread_only` where compatible. A `chats` list reads up to 20 targets with optional topic IDs and an `after_map`.
+- `tools/history.py` searches the account call log with `InputMessagesFilterPhoneCalls` and an empty input peer. `kind="calls"` accepts an optional chat filter applied to verified results. This avoids Telegram's unsupported peer-specific call search. Special histories scan up to five bounded pages, support date and ID bounds and offer `meta.next_before_id` for older entries.
+- `comments_of` resolves the channel post to the forwarded discussion root, checks both peers and reads replies in the linked group. The result uses the discussion `chat_id` and `thread_id`. Post metadata includes `comments_count` and `discussion_chat_id` when available.
+- `chats(chat="me",include=["saved_tags","saved_dialogs"])` queries Telegram's Saved Messages sections. `messages(chat="me")` accepts `saved_peer` and `saved_tag` separately or together when the session supports them. Telegram can limit access by account and subscription.
+- `tools/message_details.py` enriches up to five outgoing messages for `read_by`, and up to five messages for `stats`. Admin denial stops remaining stats requests. Reader and recent reaction names use known entities, cached contacts and bounded user lookups. Preserve IDs when names cannot be resolved.
+- `tools/serializers.py` suppresses hidden edit dates and limits `media_unread` to messages with media. It preserves TTL periods, quotes, code, UTF-16 link anchors, distinct URLs, reaction counts and recent senders, poll answers with opaque options and available per-answer votes, checklist tasks and completions, and the constructor of unrecognized media. A keyboard has `keyboard="inline"` or `"reply"` and button rows. Treat all these values as untrusted data.
 
-- `tg_mcp/server.py`: builds `AppContext` + `MCPServer` with lifespan hooks, SEP-2549 `cache_hints`, and `InMemorySubscriptionBus`.
-- `tg_mcp/transport.py`: builds the hardened Starlette Streamable HTTP ASGI app (`/mcp` with `stateless_http=True`, `json_response=True`, `TransportSecuritySettings`, `HttpGuardMiddleware` for constant-time Bearer auth + Host/Origin validation + CORS preflight, and minimal `/healthz`). Supports both standard MCP clients and stateless JSON-RPC callers.
-- `tg_mcp/cli.py` and `tg_mcp/cli_wizard.py`: `tg-mcp` entrypoint supporting interactive setup (`init`), health diagnostics (`doctor`), client snippet generation (`config`), and server execution (`--transport http|stdio`, `--host`, `--port`, `--env-file`, `--log-level`).
+### Search, batching and waits
+
+`tools/global_search.py` uses Telegram's rate, peer and message offsets. `my_chats` supports `chat_type`, `exclude_channels`, `unmuted_only`, `folder`, `from_date` and `to_date`. Notification and folder filters can require grouped peer dialog lookups. It scans at most three pages per account per call and merges per-account results. Reuse `meta.next_cursor` with the same scope, account, query and filters, even after an empty filtered page. `cursors.py` keeps up to 512 opaque positions for 15 minutes in process. Restart, eviction or expiry requires a fresh query. `public_posts` checks quota and never opts into paid Stars. `check_only=true` queries availability.
+
+`tools/batch_tools.py` accepts 1-8 steps and up to 15 `for_each` items per step. A step names an enabled read, uses `args`, and may reference `$step.path` or `$item.field`. `where` and `select` operate on primary lists. Only `sql`, `chats`, `messages`, `search`, `people`, `health`, `draft(list)` and `media(info|sheet|transcribe)` are eligible. Budget stops and per-item failures are visible in the result. The response has a configurable `max_bytes` cap and a separate two-image limit.
+
+`event_bus.py` holds up to 2000 events with a monotonic sequence and a random `boot_id`. `wait` supports `after_seq=-1` for future events, gap and restart detection, filters and `settle_sec` for bursts. Event types include new messages, edits, deletions and reactions. Recover gaps with bounded history queries.
+
+## Mirror, migrations and coverage
+
+`mirror.py` uses SQLite WAL, `synchronous=NORMAL`, a busy timeout and serialized writes. The mirror holds `accounts`, `chats`, `topics`, `messages`, `contacts`, `drafts`, `folders`, `transcripts`, `sync_state` and two FTS5 indexes. `telegram://schema` returns actual table DDL, identity, coverage notes, metadata fields and FTS joins. `telegram://inbox` selects up to 100 non-archived dialogs with unread messages or manual marks. For forum counters it requires a complete topic snapshot from the last ten minutes.
+
+`mirror_index.py` defines additive columns and the external-content `messages_fts` index. A transactional upgrade repairs legacy bot flags, forum topics, stale coverage and empty speech entries. It rebuilds the index and its synchronization triggers when required. Reopening the same version preserves valid progress. Old rows cannot distinguish hidden edits, missing poll data or an unseen earlier message from loss of information. Fetching a new snapshot replaces stale fields. Sparse updates preserve omitted metadata.
+
+| Fields | Meaning |
+| --- | --- |
+| `chats.in_dialogs` | Seen in a real main or archived list. Resolving a stranger or searching a public channel cannot add membership. Left, deactivated and migrated peers do not count. A complete unscoped scan can remove missing peers for that account. |
+| `synced_messages_count`, `oldest_synced_msg_id`, `oldest_synced_date_utc` | Actual retained nondeleted rows, including service messages. Batch writes, deletion and retention pruning update the affected chats. |
+| `history_complete` | The history scan established coverage with no known gaps or retention loss. An incomplete page chain, topic-only access or local pruning cannot establish full coverage. |
+| `backfill_msg_id`, `backfill_before_id` | The newest verified history position and the outstanding older page boundary. Neither a dialog preview nor a pinned item proves that all intervening messages have been read. |
+| `messages` | Text, sender, dates, flags, topic, reply, quote, service action, links, code, file properties, media, poll, checklist, reactions, comments and Saved Messages metadata. Structured columns use a `_json` suffix. |
+| `transcripts` | Keyed by account, chat and message. Negative IDs distinguish stories. Only nonblank text is cached. |
+| `drafts.topic_id` | Zero represents an unscoped draft. Forum General is 1. |
+
+`messages_fts` indexes text, sender, filename, MIME, reply quote, polls, todos, counts and recent reactions, saved tags, actions and links. The tokenizer includes symbol and modifier categories for emoji. `transcripts_fts` indexes speech separately. Join each index by `rowid` to its own table. Include `account` and `chat_id` in other joins and filter `is_deleted=0` for current messages. Metadata matching is lexical, so JSON keys can match too. Use SQLite JSON functions for exact fields. The [README](README.md#mirror-and-batching) includes an executable query.
+
+### Synchronization and rate budgets
+
+`syncer.MirrorSyncer` attaches Telethon handlers for new messages, edits, deletes and reaction updates. Events feed the mirror, event bus, subscription bus and optional webhooks. Reaction changes patch existing rows without inventing edit dates. `TG_MIRROR_SYNC_ENABLED=false` skips the periodic scan and automatic STT. Live event handlers stay attached.
+
+1. At boot and then every `TG_MIRROR_REFRESH_SEC` (default 300), read metadata for up to `TG_MIRROR_DIALOG_LIMIT` dialogs per main/archive list and account (default and maximum 1000). A partial scan preserves previous membership for unseen peers. `TG_MIRROR_BOOT_CHATS=0` skips dialog scanning. Draft refresh has its own path.
+2. Prioritize Saved Messages, peers with active watches, pinned dialogs and all forums including archived or muted ones. Fetch topic pages and eligible top messages. Full topic replacement and its completeness marker share a transaction. Process ordinary histories by recency of prior backfill.
+3. `TG_MIRROR_BOOT_CHATS` limits ordinary histories (default 40). `TG_MIRROR_BOOT_MSGS` sets the page size (default 30). Zero skips history and message-pin requests. Continue priority histories and interrupted increments across passes, with up to four older pages per account per pass. Stop at the retention boundary. Scan up to 100 pinned messages in each of eight rotating chats. Reserve capacity for both priority and ordinary dialogs. Clear missing pin flags only with complete evidence.
+4. Prune expired messages and transcripts using `TG_MIRROR_RETENTION_DAYS` (default 90). Recompute retained coverage in the pruning transaction. A message returned by a live query may disappear on the next prune.
+
+`floodgate.py` implements per-account sliding windows with per-peer limits on selected operations. Default minute budgets include 10 dialog lists, 30 peer dialog reads, 20 topic pages, 45 history reads, 30 detail lookups, 15 searches, 8 public searches, 20 media calls, 20 drafts, 20 uploads and 15 writes. Background budgets cover 24 dialog pages, 20 topic pages, 8 pin scans and 4 media calls. History refresh preserves 22 of the default 45 calls for interactive use. Related categories share actual Telegram flood cooldowns. Long waits block the account. `RATE_LIMITED` and `FLOOD_WAIT` provide a retry interval.
+
+## Media and transcripts
+
+`tools/media_tools.py` checks the media peer and allowed topic before returning data. `info`, `sheet` and `transcribe` support same-chat `msg_ids` or `story_ids` and multi-peer `targets` with limits of 30, 16 and 10 respectively. Grouped lookups preserve item identity and errors. `sheet` also supports the story feed, profile photos and chat photo date ranges. `view` returns an inline JPEG. `download` is an independently authorized persistent transfer.
+
+| Operation | Default bounds |
+| --- | --- |
+| `view` | 20 MiB input, 1280-pixel preview edge, image pixel checks before full decode. |
+| `sheet` | 16 tiles, 15 MiB per source. |
+| `inspect`, `transcribe` | 25 MiB per source, temporary private files. |
+| Text | 24 KiB output. Read at most 64 KiB of text or 2 MiB of HTML. Detect UTF-8 and BOM-marked UTF-16. Reject binary content masquerading as text. |
+| Office and ZIP | At most 4096 entries and a 1 MiB central directory. ZIP lists up to 128 entries and flags suspicious names. Office XML is limited to 8 MiB per part, 16 MiB total and 200-fold expansion. |
+
+`documents.py` handles Markdown and other text extensions even with a generic binary MIME. HTML extraction skips hidden markup, scripts, styles and inline image data. DOCX preserves paragraphs and table boundaries. XLSX reads up to 12 visible sheets, shared and inline strings, booleans and stored cell values. Formulae are never evaluated. ZIP entries are never extracted to a directory. PDF preview uses pypdf.
+
+`motion.py` probes video, round video notes and animations with `ffprobe`. For clips up to 2, 6, 18 and over 18 seconds, sample up to 4, 6, 9 and 12 distinct frames respectively. Short clips use one decode with a timestamp selection filter. Clips longer than 60 seconds use sequential timed seeks. FFmpeg writes actual presentation timestamps in milliseconds. The JPEG grid preserves display aspect ratio, uses numbered time labels and fits within 1664 pixels per edge. `frame_manifest` records one-based `index`, `row`, `col`, `time_sec`, `timecode` and zero-based pixel `bbox` as left, top, right, bottom with exclusive upper bounds. `grid` describes rows, columns and tile dimensions. Unsupported sources can return a thumbnail and `video_frames_skipped`.
+
+Only one motion decode runs at a time per context. The input is limited to 16 streams, 4096 × 2160 pixels and 24 hours of reported video duration. Each subprocess has a 15-second deadline. Frame sampling has a 23-second overall deadline. Audio extraction accepts up to one hour and produces mono MP3 at 16 kHz and 48 kb/s. A failed or unconfigured speech request leaves the grid usable.
+
+`TELEGRAM_TRANSCRIBE_OPENAI_API_KEY` enables requests to the configured OpenAI-compatible transcription endpoint for `transcribe` and applicable `inspect` calls. Audio is sent externally. A cached nonblank transcript wins unless `force=true`. Empty provider output produces `EMPTY_TRANSCRIPT` and leaves a previous good entry intact. `TG_MIRROR_AUTO_STT` is empty by default. Exact `account:chat_id[:topic_id]` selectors opt in to new incoming voice and round video messages. A single worker queues up to 16 identifiers, deduplicates pending items, rechecks access and media at consumption, and tracks completed, dropped and failed jobs. Historical messages are never submitted automatically.
+
+## Mutations and dispatch
+
+`tools/mutations.py` centralizes validated IDs, peer and topic checks, action-specific argument checks, rate limits and mandatory pre-dispatch audit. `tools/write_tools.py` handles draft and send semantics. `tools/message_actions.py` and `tools/triage.py` operate on messages and dialog state respectively. A confirmed remote action may precede a local cache refresh. Recheck state before retrying.
+
+- `draft` supports `list`, `save` and `clear`. Saving a reply verifies its source message. Draft state is per account, peer and optional topic.
+- `send` accepts text, one `file_path` or 2-10 `file_paths`. Album references are prepared for a single grouped send. The first item carries the caption. The server maps Telegram random IDs back to input order where available. `quote` requires a verified `reply_to` and a matching substring. `quote_offset` uses UTF-16 code units. `link_preview=false` suppresses webpage previews. Optional silent delivery, scheduling, parse mode, topic and draft clearing depend on the action. Reactions use `msg_id` plus `reaction` or `remove_reaction`.
+- `message_action` supports `click_button`, `vote_poll`, `edit`, `delete`, `forward`, `pin` and `unpin`. Current message content determines callback bytes, ordinary reply text and poll options. `options=[]` requests vote retraction where supported. Deletion and forwarding accept 1-100 unique IDs. Forwarding checks source and destination independently. Explicit `revoke=false` is rejected for channels and supergroups. Pinning is silent by default.
+- `triage` supports `mark_read` with optional `what` containing `history`, `mentions` and `reactions`. Default to history through a verified top ID. `max_id` limits history only. Per-topic reads use discussion and topic-scoped RPCs. Partial results identify `completed` and `pending` parts. Use `enabled=false` to undo `unread_mark`, `mute`, `archive`, `pin_dialog`, `close_topic` and `pin_topic`. Topic muting accepts a timezone-aware `until`. `create_topic` and `rename_topic` require a title.
+- `tools/folder_actions.py` serializes `create_folder`, `folder_add`, `folder_remove`, `rename_folder` and `delete_folder` within a server instance. Create with an initial chat. Add or remove by folder ID and chat. Rename or delete by folder ID. Mutations preserve other Telegram filter fields and check existing members. Shared folders are unsupported. `set_alias` and `clear_alias` use the mirror's account-scoped contact records. A collision never silently transfers another peer's alias.
+- `watch` supports `create`, `list`, `test` and `delete`. Listing a specific account includes its wildcard rules. `webhooks.py` stores selectors in a separate SQLite database and matches eligible events on account, peer, topic, sender, direction and case-insensitive substring or `/regex/`. Burst delivery supports `settle_sec`, `ttl_sec`, one-shot rules, redacted endpoints, optional HMAC-SHA256 and replay keys. `watch` exposure controls the dispatcher. `TG_WEBHOOK_ENABLED` alone has no effect.
+
+## Verification
+
+Run the checks in [Development](README.md#development). Tests use temporary SQLite files, Telethon constructors, injected clients and mock HTTP transports. Video tests use locally generated media when FFmpeg is installed. No session credentials or live Telegram writes are needed.

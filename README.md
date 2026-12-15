@@ -5,106 +5,115 @@
 [![MCP 2026-07-28](https://img.shields.io/badge/MCP-2026--07--28-brightgreen.svg)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Clean-slate, agent-first Telegram MCP server built on Anthropic's *Unhobbling Agent Harnesses* principles and **MCP Python SDK v2** (`mcp>=2.3.0`, protocol `2026-07-28`, SEP-2549 `cache_hints`, `InMemorySubscriptionBus`, and MCP Resources).
+Telegram MCP server for one or more user accounts. Nine tools read live MTProto data and a local SQLite + FTS5 mirror. Five optional tools manage drafts, sending, existing messages, dialog state and webhooks. The server supports Streamable HTTP and stdio with the MCP Python SDK v2.
 
-Instead of exposing 100+ overlapping narrow endpoints, `tg-mcp` gives agents **12 orthogonal wide tools**, a continuously synced **SQLite WAL + FTS5 local mirror**, declarative read-only pipelines without `eval`/`exec`, contact-sheet media batching, and debounced webhook watches for waking sleeping agents.
+## Upgrading from 1.2
 
-## Why tg-mcp
+**Review `TELEGRAM_EXPOSED_TOOLS` before starting the new version.** An absent or empty value now selects `read-only`. An explicit `all` enables all 14 tools, including deletion, forwarding, button clicks, voting and dialog changes. The old `TG_WEBHOOK_ENABLED` flag cannot enable `watch`. Existing watches stay on disk while the dispatcher is disabled.
 
-- **Compact tool surface**: 12 wide tools (9 read + 3 opt-in write/push boundaries) keep tool schemas compact while covering multi-account dialogs, forum topics, stories, media, FTS5 search, batching, drafts, sending, and webhooks.
-- **MCP SDK v2 native**: Streamable HTTP (`/mcp`) and `stdio` transports, stateless JSON-RPC compatibility, SEP-2549 `cache_hints` on `tools/list`, `resources/list`, and `server/discover`, plus `InMemorySubscriptionBus` backing live MCP Resources.
-- **Honest runtime signals**: Every tool response returns `{ok, data|error, meta}` with `account`, `elapsed_ms`, `timeout_ms`, `returned`, `scanned`, `truncated`, `next_cursor`, and live `FloodGate` rate-limit budgets.
-- **Hybrid read path**: Sub-millisecond local SQL/FTS5 queries via `sql` paired with live MTProto tools for fresh state, media, stories, profiles, and realtime events.
-- **Security enforced in code**: Tool allowlists, chat/topic allowlists, `O_NOFOLLOW` path sandboxing, read-only SQLite authorizer + VM limits, SSRF-hardened webhooks in an isolated database, Bearer auth, DNS-rebinding guards, and JSONL audit logs.
+Back up the mirror with SQLite's backup API before upgrading. The first open migrates columns, repairs known inconsistencies and rebuilds the message index in a transaction. The first complete dialog scan establishes membership. History coverage is initially conservative. Telegram metadata missing from old rows is recovered when those messages are fetched again. The server does not guess whether an old edit timestamp was a reaction.
 
-## Quick Start (2 Minutes)
+## Setup
 
-Requires Python 3.13+ (`uv` manages Python and dependencies automatically) and Telegram API credentials from [my.telegram.org/apps](https://my.telegram.org/apps).
-
-### 1. Install
+Use Python 3.13 or later with [uv](https://docs.astral.sh/uv/), Telegram API credentials from [my.telegram.org](https://my.telegram.org/apps), and an unused Telegram session per account. Install `ffmpeg` and `ffprobe` on the server for video grids and audio extraction. The Docker image includes both.
 
 ```bash
-# Run directly from GitHub without installing
-uvx --from git+https://github.com/kxddry/tg-mcp tg-mcp --help
-
-# Or install globally as a uv tool
-uv tool install git+https://github.com/kxddry/tg-mcp
-
-# Or run from a local checkout
 git clone https://github.com/kxddry/tg-mcp.git
 cd tg-mcp
-uv sync
+uv sync --locked
+uv run tg-mcp init
+uv run tg-mcp doctor --offline
+uv run tg-mcp config
 ```
 
-### 2. Initialize, Verify, and Generate Client Config
+For a standalone installation use `uv tool install git+https://github.com/kxddry/tg-mcp` and call `tg-mcp` directly. For manual setup copy [.env.example](.env.example) to `.env`, restrict permissions to `0600` and configure the account and credentials. `doctor` without `--offline` can contact Telegram. Keep one process per session file.
 
 ```bash
-# Interactive setup: writes .env and authorizes your Telegram session(s)
-tg-mcp init
-
-# Validate config, session files, permissions, and account connectivity
-tg-mcp doctor
-
-# Print ready-to-paste MCP client snippets (Streamable HTTP and stdio)
-tg-mcp config
+uv run tg-mcp --transport http --host 127.0.0.1 --port 8765 --env-file .env
 ```
 
-Or configure manually from [.env.example](.env.example):
+Connect the client to `http://127.0.0.1:8765/mcp`. Set `TELEGRAM_MCP_HTTP_TOKEN` for Bearer authentication. `/healthz` is a minimal process probe. For a stdio client, use `uv run tg-mcp --transport stdio --env-file .env`.
 
-```bash
-cp .env.example .env
-# Fill in TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_NAME (or TELEGRAM_SESSION_STRING),
-# TELEGRAM_EXPOSED_TOOLS, and TELEGRAM_MCP_HTTP_TOKEN.
+## Choose capabilities
+
+Start with `TELEGRAM_EXPOSED_TOOLS=read-only`. Add capabilities by name, for example `read-only+draft,triage`. An explicit CSV such as `chats,messages,search` selects just those tools plus `health`. `TG_TOOL_PREFIX=tg_` exposes `tg_chats`, `tg_messages`, etc. Use `health` to check actual exposure, connected accounts, sync status, rate budgets, transcription and memory.
+
+| Tool | What to use it for |
+| --- | --- |
+| `sql` | Local read-only joins and FTS5. Disabled under a chat allowlist. |
+| `chats` | List dialogs or inspect one chat, forum topics, folders, drafts, members, stats and Saved Messages. |
+| `messages` | Live history, message IDs, context, calls, channel comments, Saved Messages or a batch of chats. |
+| `search` | Filtered and paged `my_chats`, `public_chats` and quota-checked `public_posts`. |
+| `people` | Resolve peers and aliases, list contacts, inspect profiles, common chats, photos and stories. |
+| `media` | Metadata, JPEGs, contact sheets, document previews, video grids, transcription and optionally downloads. |
+| `wait` | Long-poll new messages, edits, deletions and reactions. |
+| `batch` | Run up to eight declarative read steps with projections, filters and references. |
+| `health` | Inspect runtime state and policy without exposing API keys. |
+| `draft` | Opt in to `list`, `save` or `clear` drafts, including forum topics. |
+| `send` | Opt in to text, files, albums, replies, quotes, scheduled sends and reactions. |
+| `message_action` | Opt in to button clicks, votes, edits, deletion, forwarding and message pins. |
+| `triage` | Opt in to read acknowledgements, unread marks, notifications, archive, dialog pins, folders, topics and local aliases. |
+| `watch` | Opt in to managing and dispatching persistent message and reaction webhooks. |
+
+`read-only` permits internal cache updates and temporary inspection files. Configure a transcription key only when sending audio to that provider is acceptable. `read-only+media` additionally permits downloads. `send` permits uploads, while the compatibility name `send_message` enables sending without uploads. Both transfer directions require `TELEGRAM_ALLOWED_ROOTS`.
+
+## Live reads
+
+Examples use unprefixed tool names and illustrative peers. `account` selects a configured label. If omitted, most calls use `TG_DEFAULT_ACCOUNT`, then `personal`, `default` or the first discovered account. `account="all"` works for dialog lists, a single ordinary history query across sessions, `search(scope="my_chats")`, `people(action="aliases")` and `draft(action="list")`. `wait` and `watch` cover all accounts by default.
+
+- `chats(unread_only=true,unmuted_only=true,folder="Team")` uses notification defaults and per-topic forum counters. `archived=false` selects the main list, `true` the archive, and `null` both. Manually marked dialogs remain visible. Inspect `meta.unverified_forums` when topic reads are incomplete. Use `include=["migrated"]` for superseded legacy groups and `migrated_to` to follow the migration.
+- `messages(chat=-1001234567890,topic_id=1,after_id=735)` reads General. Use `before_id` to page backwards, `around_id` for context or `ids` for selected messages. `kind` accepts `normal`, `pinned`, `scheduled`, `photos`, `files`, `voice`, `links` and `calls`. `messages(kind="calls")` reads the account call log. Add `chat` to select one peer.
+- `messages(chat="@channel",comments_of=54)` resolves the linked discussion. Use the returned group `chat_id` and `thread_id` for message identity. A post may include `comments_count` and `discussion_chat_id`.
+- `chats(chat="me",include=["saved_tags","saved_dialogs"])` lists tag reactions and source peers where Telegram permits it. Use `messages(chat="me",saved_peer=123456789,saved_tag="⭐")` with values returned by Telegram. Calls, comments and Saved filters use one account and accept date and ID bounds. Continue with `meta.next_before_id` when available.
+- `messages(chat=123456789,include=["buttons","reactions","read_by","stats"])` adds keyboard kind and rows, reaction counts and recent names, readers of up to five outgoing messages, and stats on up to five messages. Telegram restrictions can leave identities unresolved. Poll answers include opaque option tokens, votes and chosen state when available. Checklists retain items and completion data.
+- `search(query="contract",account="all",exclude_channels=true,unmuted_only=true,folder="Team",from_date="2026-01-01")` accepts `chat_type` and `to_date` as well. Repeat the same query and filters with `cursor=meta.next_cursor`. Search cursors expire after 15 minutes or a server restart. `public_posts` supports `check_only=true` and never authorizes Stars charges.
+- `people(action="contacts",limit=300)` supports up to 1000 contacts per page. Follow `meta.next_cursor` until exhausted.
+
+Tools return `{ok,data|error,meta}`. Check `truncated`, per-item errors and `retry_after_sec` before interpreting partial results. A timeout during a write can follow a successful Telegram operation. Check current state before retrying.
+
+## Inspect media
+
+| Example | Result |
+| --- | --- |
+| `media(action="info",chat=123456789,msg_ids=[31,32])` | One grouped lookup with per-item metadata or errors. |
+| `media(action="sheet",chat="feed")` | Paged contact sheet of stories. Use `chat` with date bounds for chat photos. |
+| `media(action="inspect",chat=123456789,msg_id=31)` | A document preview, photo, audio transcript or video grid according to media type. |
+| `media(action="transcribe",chat=123456789,msg_id=32,force=true)` | Request fresh speech recognition. Empty results never replace a good cache entry. |
+
+For multiple peers pass `targets=[{"chat":123456789,"msg_id":31},{"chat":"@channel","story_id":9}]`. Caps are 30 items for `info`, 16 for `sheet` and 10 for `transcribe`. Same-chat `msg_ids` and `story_ids` cover these modes.
+
+`inspect` samples videos, round video notes and animations across the timeline. It returns an inline JPEG with printed timestamps plus `grid` and `frame_manifest` containing each frame's position, actual time and pixel bounds. A configured speech service receives a separately extracted mono audio track. Silent videos still produce grids. Missing codecs or oversized videos can produce a thumbnail and a skip reason.
+
+File previews cover PDF, text and code including Markdown sent as `application/octet-stream`, cleaned HTML, DOCX paragraphs and tables, XLSX sheet names and cells, and a ZIP directory listing without extraction. Text previews are limited to 24 KiB. See [the resource limits](SPEC.md#media-and-transcripts).
+
+### Optional speech recognition
+
+Set `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY`, `TELEGRAM_TRANSCRIBE_OPENAI_URL` and `TELEGRAM_TRANSCRIBE_OPENAI_MODEL` for an OpenAI-compatible endpoint. A configured `inspect` can send audio too. Cached transcripts are returned locally. `force=true` bypasses the cache for `inspect` and `transcribe`.
+
+Background speech recognition is off by default. `TG_MIRROR_AUTO_STT=personal:123456789,work:-1001234567890:42` enables it for new incoming voice messages and round video notes in the specified chats or topics. It needs sync, `media`, STT credentials and chat access. It does not process historical messages.
+
+## Mirror and batching
+
+`telegram://health` is always available. When `sql` is enabled and no chat allowlist applies, `telegram://schema` describes the tables, FTS columns, membership and coverage. `telegram://inbox` lists up to 100 unread or manually marked non-archived dialogs. Query the mirror for cross-account questions and use live tools for current state.
+
+Dialog membership and history coverage are independent. `chats.in_dialogs=1` selects actual dialogs, including archived ones. Look at `history_complete`, `synced_messages_count` and `oldest_synced_date_utc` before reporting totals. Retention defaults to 90 days. The syncer prioritizes Saved Messages, watched chats, pinned dialogs and all forums. It rotates message-pin scans and resumes older priority pages within the rate budget.
+
+This `sql` example searches message bodies and metadata, including filenames, polls, checklists, reactions, quotes and saved tags.
+
+```sql
+SELECT m.account, c.title, m.msg_id, m.filename, m.date_utc,
+       snippet(messages_fts, -1, '[', ']', '...', 12) AS hit,
+       c.history_complete
+FROM messages_fts
+JOIN messages AS m ON m.rowid = messages_fts.rowid
+JOIN chats AS c ON c.account = m.account AND c.chat_id = m.chat_id
+WHERE messages_fts MATCH '"budget" OR "смета"'
+  AND c.in_dialogs = 1 AND m.is_deleted = 0
+ORDER BY m.date_utc DESC
+LIMIT 20
 ```
 
-### 3. Run the Server
-
-```bash
-# Streamable HTTP (default: http://127.0.0.1:8765/mcp + /healthz)
-tg-mcp --transport http --host 127.0.0.1 --port 8765 --env-file .env
-
-# Or stdio for local MCP clients
-tg-mcp --transport stdio --env-file .env
-```
-
-## Tools and Resources
-
-### 12 Tools (9 Read + 3 Opt-In Write/Push Boundaries)
-
-| Tool | Boundary | Purpose |
-| --- | --- | --- |
-| `sql` | Read | Read-only SQL/FTS5 against the local SQLite mirror (`accounts`, `chats`, `topics`, `messages`, `messages_fts`, `contacts`, `drafts`, `folders`, `transcripts`, `transcripts_fts`). Auto-disabled when `TELEGRAM_ALLOWED_CHAT_IDS` is active. |
-| `chats` | Read | List dialogs (`chat_type`, `unread_only`, `unmuted_only`, `archived`, `folder`, `account="all"`) or inspect a chat with `include` (`full`, `topics`, `participants`, `admins`, `banned`, `drafts`, `stats`, `folders`). |
-| `messages` | Read | Live messages from one chat/topic (including General `topic_id=1`) or up to 20 chats in one call via `chats`/`after_map`. Supports `ids`, `around_id`, `after_id`, `before_id`, `unread_only`, `query`, `from_user`, dates, `kind`, and `include` (`reactions`, `buttons`, `read_by`, `stats`). |
-| `search` | Read | Search across `my_chats`, `public_chats`, or global `public_posts` (Premium quota-checked with `check_only=true`; paid Stars are never spent). |
-| `people` | Read | `resolve`, `profile`, `contacts`, `aliases` (supports `account="all"`), `common_chats`, `photos`, and `stories` (`active`, `pinned`, `archive`, `feed`). |
-| `media` | Read / Download* | `info`, inline JPEG `view`, labeled JPEG contact `sheet`, PDF/text/video `inspect`, SQLite-cached STT `transcribe`, and sandboxed `download` (*requires download permission + `TELEGRAM_ALLOWED_ROOTS`). |
-| `wait` | Read | Long-poll live `new`, `edit`, `delete`, and `reaction` events from the 2,000-event ring buffer with `after_seq`/`boot_id` resumption and `settle_sec` burst batching. |
-| `batch` | Read | Declarative multi-step read-only pipeline (up to 8 steps) with `$step.path` / `$item.field` references, `for_each`, `where`, and `select`. Zero `eval`/`exec`. |
-| `health` | Read | Diagnostics: account status, mirror coverage, syncer state, `FloodGate` budgets, STT config, webhook stats, security policy, uptime, and RSS memory. |
-| `draft` | Opt-in Write | `list` (`account="all"` supported), `save`, and `clear` message drafts with optional `parse_mode`, `reply_to`, and `topic_id`. |
-| `send` | Opt-in Write | Send text, sandboxed local files (`file_path`) with `parse_mode`, `reply_to`, `topic_id`, `silent`, ISO-8601 `schedule_at`, `clear_draft`, or message reactions (`msg_id`, `reaction`, `big`, `remove_reaction`). |
-| `watch` | Opt-in Push | `list`, `create`, `delete`, and `test` persistent SSRF-hardened webhook watches (`TG_WEBHOOK_ENABLED=true` or explicit exposure in `TELEGRAM_EXPOSED_TOOLS`). |
-
-> Tool names omit redundant prefixes because modern MCP clients already namespace tools by server name (for example `telegram -> chats`). For legacy flat-namespace clients, set `TG_TOOL_PREFIX=tg_` to expose `tg_chats`, `tg_messages`, etc.
-
-### 3 MCP Resources
-
-| Resource URI | Availability | Contents |
-| --- | --- | --- |
-| `telegram://health` | Always | Live JSON snapshot matching `health` (accounts, mirror stats, syncer, FloodGate budgets, policy). |
-| `telegram://schema` | When no chat allowlist | SQLite mirror DDL (`sqlite_master`) and FTS5 `MATCH` quoting guidance. |
-| `telegram://inbox` | When no chat allowlist | Compact snapshot of unread or unread-marked non-archived chats across all mirrored accounts. |
-
-## Scale, Batching, and Declarative Code Mode
-
-Agents waste turns and tokens when reading Telegram one chat or one image at a time. `tg-mcp` collapses common multi-step workflows into 1-2 tool calls:
-
-- **Stories feed in 1 call**: `media(action="sheet", chat="feed")` renders active stories across your contacts into a single labeled JPEG contact sheet with cursor pagination and metadata.
-- **Chat photo grids**: `media(action="sheet", chat=-1001234567890, from_date="2026-12-01", limit=16)` tiles recent photos from a chat or forum topic into one inline JPEG grid.
-- **Multi-peer media batching**: `media(action="sheet"|"transcribe"|"info", targets=[{"chat": ..., "msg_id": ...}, ...])` processes heterogeneous messages, stories, and profile photos in one request.
-- **Multi-chat message reads**: `messages(chats=[chat_a, chat_b, ...], after_map={"-100111": 450}, limit=20)` fetches incremental updates across up to 20 chats in a single call.
-- **Declarative read-only pipelines (`batch`)**: Chain up to 8 read-only steps without `eval`/`exec` or shell access. Supports `$step.path` and `$item.field` references, `for_each` fan-out (capped at 15 items), `where` filtering (`gt`, `gte`, `lt`, `lte`, `ne`, `in`, `contains`, `exists`), `select` field projection, hard `max_bytes` trimming, and graceful partial results if `FloodGate` triggers mid-pipeline:
+For incremental reads use `messages(chats=[123456789,{"chat":-1001234567890,"topic_id":42}],after_map={"123456789":735})`. A `batch` can select chats and use the result in a second step.
 
 ```json
 {
@@ -112,85 +121,74 @@ Agents waste turns and tokens when reading Telegram one chat or one image at a t
     {
       "id": "unread",
       "tool": "chats",
-      "args": { "unread_only": true, "unmuted_only": true, "limit": 10 },
+      "args": {"unread_only": true, "unmuted_only": true, "limit": 5},
       "select": ["id", "title", "unread_count"]
     },
     {
       "id": "recent",
       "tool": "messages",
       "for_each": "$unread.chats",
-      "limit": 5,
-      "args": { "chat": "$item.id", "unread_only": true, "limit": 10 },
-      "select": ["id", "date", "sender_name", "text"]
+      "args": {"chat": "$item.id", "unread_only": true, "limit": 10},
+      "select": ["id", "date", "sender", "text"]
     }
   ]
 }
 ```
 
-- **~1 ms local SQL + FTS5 (`sql`)**: Query `messages_fts` and `transcripts_fts` (voice-note transcripts cached automatically by `media(action="transcribe")`) without touching Telegram's API:
+## Optional actions
 
-```sql
-SELECT m.account, c.title, m.msg_id, m.date_utc, m.sender_name,
-       snippet(messages_fts, 0, '[', ']', '...', 12) AS hit
-FROM messages_fts
-JOIN messages m ON m.rowid = messages_fts.rowid
-JOIN chats c ON c.account = m.account AND c.chat_id = m.chat_id
-WHERE messages_fts MATCH '"tg-mcp" OR webhook*'
-ORDER BY m.date_utc DESC
-LIMIT 20
-```
+These examples change state when called with real peers. Enable only the tools authorized for the client. A topic-only allowlist cannot grant a whole-dialog operation. `batch` cannot issue mutations.
 
-## Event-Driven Agent Activation (`watch`)
+| Intent | Example |
+| --- | --- |
+| Save a draft | `draft(action="save",chat=123456789,text="Thursday works.")` |
+| Reply with an exact quote | `send(chat=123456789,reply_to=41,quote="Thursday",text="Yes.",link_preview=false)` |
+| Send an album with one caption | `send(chat=123456789,file_paths=["/srv/out/a.jpg","/srv/out/b.jpg"],text="Review")` |
+| React or remove a reaction | `send(chat=123456789,msg_id=41,reaction="👍")` or `remove_reaction=true` |
+| Press a verified callback | `message_action(action="click_button",chat=123456789,msg_id=41,button="Next")` |
+| Vote using a returned option token | `message_action(action="vote_poll",chat=123456789,msg_id=42,options=["0"])` |
+| Edit a message | `message_action(action="edit",chat=123456789,msg_id=43,text="Updated",link_preview=false)` |
+| Forward to a topic | `message_action(action="forward",chat=123456789,msg_ids=[41,42],to_chat=-1001234567890,to_topic_id=7)` |
+| Pin or unpin a message | `message_action(action="pin",chat=123456789,msg_id=41)` or `action="unpin"` |
+| Delete messages | `message_action(action="delete",chat=123456789,msg_ids=[41,42],revoke=false)` |
+| Read a topic and clear its notifications | `triage(action="mark_read",chat=-1001234567890,topic_id=7,what=["history","mentions","reactions"])` |
+| Mark a dialog unread | `triage(action="unread_mark",chat=123456789)` |
+| Mute, archive or pin a dialog | `triage(action="mute",chat=123456789)`, `action="archive"` or `action="pin_dialog"` |
+| Manage folders | `triage(action="create_folder",chat=123456789,title="Review")` then `folder_add` or `folder_remove` with `chat` and `folder_id`. `rename_folder` and `delete_folder` use `folder_id` without `chat`. |
+| Manage topics | `triage(action="create_topic",chat=-1001234567890,title="Review")`. Use `rename_topic`, `close_topic` or `pin_topic` with `topic_id`. |
+| Name a chat locally | `triage(action="set_alias",chat=123456789,alias="team")` then `chats(chat="team")`. Remove with `clear_alias`. |
 
-Instead of polling in a background loop, `watch` turns incoming Telegram messages into debounced, HMAC-signed HTTP webhooks that wake a sleeping agent session (for example, hosts supporting webhook-triggered tasks like T3 Code's `schedule_task(type="webhook")`):
+Albums contain 2-10 files. Quote offsets are UTF-16 code units and default to the first match. `clear_draft=true` also requires `draft`. A plain reply-keyboard button also requires `send`. `callback_data` and `callback_hex` select current inline callbacks. `options=[]` retracts a vote where Telegram allows it. Deletion in a channel or supergroup affects everyone. Private deletion defaults to local removal.
+
+Use `enabled=false` to undo a toggle, including reopening a topic. `mute` accepts an optional timezone-aware ISO `until` and can target a topic. `mark_read` defaults to history through the latest verified message. `max_id` limits history only. On partial failure check `error.detail.completed` and `pending`.
+
+### Webhook delivery
+
+Enable `watch` and restrict `TG_WEBHOOK_ALLOWED_HOSTS`. The following `watch` arguments forward bursts of matching messages or reactions to a receiver you control.
 
 ```json
 {
   "action": "create",
   "name": "client-reply",
+  "account": "personal",
   "chat": -1001234567890,
   "direction": "incoming",
-  "contains": "/urgent|invoice/i",
+  "contains": "/urgent|invoice/",
   "settle_sec": 10,
   "one_shot": true,
   "ttl_sec": 86400,
   "webhook_url": "http://127.0.0.1:4123/webhooks/task-abc",
-  "secret": "whsec_replace_with_shared_secret"
+  "secret": "replace-with-a-shared-secret"
 }
 ```
 
-Key mechanics:
-
-- **Burst debounce (`settle_sec`)**: People send messages in bursts. `watch` coalesces consecutive messages per `(watch_id, account, chat_id)` until `settle_sec` elapses quietly (bounded by a max-wait ceiling and 200-event batch cap), delivering the entire burst in one JSON payload (`event: "telegram.messages"`, `message_count`, `messages`).
-- **One-shot or recurring**: `one_shot=true` disables the watch automatically after successful delivery; `ttl_sec` auto-expires watches on schedule.
-- **Deduplication and verification**: Every POST includes `coalesce_key` and `replay_key` in the JSON body plus `X-TG-MCP-Event`, `X-TG-MCP-Watch-Id`, `X-TG-MCP-Replay-Key`, and optional HMAC-SHA256 `X-TG-MCP-Signature` / `X-Webhook-Signature` (`sha256=<hex>`).
-- **Safe by default**: Disabled unless `TG_WEBHOOK_ENABLED=true` (or `watch` is added to `TELEGRAM_EXPOSED_TOOLS`), restricted to `TG_WEBHOOK_ALLOWED_HOSTS` (default: loopback only), and stored in a separate `0600` `watches.sqlite3` database inaccessible to `sql`.
-
-## Accurate MTProto Semantics
-
-Naive Telethon wrappers misreport mute state, forum unreads, and topic routing. `tg-mcp` handles these MTProto edge cases directly:
-
-- **Global per-category mute inheritance**: Fetches Telegram account notification defaults (`GetNotifySettingsRequest` for users, groups, and channels) so `is_muted` and `unmuted_only=true` accurately reflect inherited mute settings, not only per-chat overrides.
-- **Forum topic unread reconciliation**: Telegram's dialog-level `unread_count` on forum supergroups often remains stale after topics are read. `tg-mcp` reconciles forum unreads against per-topic unread sums (persisting `raw_dialog_unread_count` alongside reconciled `unread_count`) while still surfacing dialogs with an explicit manual `unread_mark=true`.
-- **General topic (`topic_id=1`)**: Properly routes reads, mirror indexing, drafts, and sends targeting a forum's General topic (`id=1`), where Telegram omits `reply_to_top_id` on standard messages.
-- **Honest mirror coverage**: `chats` records `history_complete`, `synced_messages_count`, `oldest_synced_msg_id`, and `oldest_synced_date_utc` so agents know whether a local `sql` aggregation covers full chat history or only the synced window.
-
-## Security and Privacy Guardrails
-
-All guardrails live in server-side code (see [SECURITY.md](SECURITY.md) for the full threat model and implementation details):
-
-- **Least-privilege exposure**: Start with `TELEGRAM_EXPOSED_TOOLS=read-only` or `read-only+draft`.
-- **Chat and topic scoping**: `TELEGRAM_ALLOWED_CHAT_IDS=-1001234567890:42,@team_chat` restricts reads, writes, sync, and webhooks; automatically disables `sql` and mirror resources when active.
-- **Session username pinning**: `TELEGRAM_EXPECTED_USERNAME[_LABEL]` blocks calls if a session file resolves to an unexpected account.
-- **SQLite sandbox**: `?mode=ro`, `PRAGMA query_only = ON`, authorizer allowlist, `SQLITE_LIMIT_LENGTH`, VM step cap, and byte/row limits.
-- **Path sandbox**: `TELEGRAM_ALLOWED_ROOTS` with canonical path validation and `O_EXCL | O_NOFOLLOW` atomic staging for downloads.
-- **HTTP transport hardening**: Constant-time Bearer auth (`TELEGRAM_MCP_HTTP_TOKEN`), DNS-rebinding `Host` guard, strict `Origin` + CORS allowlists, and minimal `/healthz`.
+`watch(action="list",account="personal")` includes that account and matching wildcard rules. `test` and `delete` take `watch_id`. Test delivery uses a synthetic event. A one-shot watch disables after successful delivery. Verify the raw request body against `X-TG-MCP-Signature` and deduplicate by `replay_key`. The separate `watches.sqlite3` contains secrets. See [SECURITY.md](SECURITY.md) for access policy, storage, transport and audit details.
 
 ## Running as a Daemon
 
 ### systemd
 
-Create `/etc/systemd/system/tg-mcp.service` (or `~/.config/systemd/user/tg-mcp.service`):
+For a system service, give the dedicated `tgmcp` user access to the project and create private writable `data` and `sessions` directories. Set `TELEGRAM_SESSION_DIR=/srv/tg-mcp/sessions` in the environment file. Save this unit as `/etc/systemd/system/tg-mcp.service`.
 
 ```ini
 [Unit]
@@ -200,6 +198,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=tgmcp
+UMask=0077
 WorkingDirectory=/srv/tg-mcp
 ExecStart=/srv/tg-mcp/.venv/bin/tg-mcp --transport http --host 127.0.0.1 --port 8765 --env-file /srv/tg-mcp/.env
 Restart=on-failure
@@ -242,7 +242,7 @@ When binding `MCP_HOST=0.0.0.0` inside Docker, set `TELEGRAM_MCP_HTTP_TOKEN` and
 ## Development
 
 ```bash
-uv sync
+uv sync --locked
 uv run ruff check tg_mcp tests
 uv run ruff format --check tg_mcp tests
 uv run ty check tg_mcp
