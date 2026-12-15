@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver import Image
 from mcp.types import TextContent
+from telethon import utils
 from telethon.tl import types
 
 from tests.test_tools import FakeSyncer, FakeTelegramClient, make_png_bytes
@@ -142,9 +143,7 @@ def _make_msg(
     return SimpleNamespace(
         id=mid,
         chat_id=chat_id,
-        peer_id=types.PeerUser(user_id=chat_id)
-        if chat_id > 0
-        else types.PeerChannel(channel_id=abs(chat_id)),
+        peer_id=utils.get_peer(chat_id),
         date=dt or datetime(2026, 12, 10, 10, 0, tzinfo=UTC) + timedelta(minutes=mid),
         raw_text=text,
         message=text,

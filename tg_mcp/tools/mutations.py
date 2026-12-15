@@ -19,6 +19,7 @@ from tg_mcp.tools.serializers import (
     entity_id,
     entity_username,
     extract_topic_id,
+    message_peer_id,
     resolve_chat_peer,
     unwrap_error,
 )
@@ -77,7 +78,7 @@ async def verified_messages(
         if msg is None or isinstance(msg, types.MessageEmpty):
             continue
         mid = getattr(msg, "id", None)
-        actual = entity_id(getattr(msg, "peer_id", None)) or getattr(msg, "chat_id", None)
+        actual = message_peer_id(msg)
         if actual != cid or mid not in ids or mid in matched:
             raise TgMcpError("PEER_MISMATCH", "Could not verify every message in the requested chat.")
         topic = extract_topic_id(msg, is_forum=forum)

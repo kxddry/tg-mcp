@@ -77,3 +77,29 @@ async def test_batch_keeps_nonempty_results_and_redacts_provider_error(env, monk
     assert ctx.mirror.get_transcript("main", 101, 2) is None
     res = await call_json(srv, "media", dict(chat=101, msg_id=-1, action="transcribe"))
     assert res["error"]["code"] == "INVALID_ARGUMENT"
+
+
+@pytest.mark.parametrize("symlink", [True, False])
+async def test_transcribe_checks_the_actual_temp_path_before_sending(env, tmp_path, monkeypatch, symlink):
+    from pathlib import Path
+
+    srv, ctx, c = env
+    outside = tmp_path / "outside.ogg"
+    outside.write_bytes(b"private")
+    sent = []
+
+    async def outside_download(obj, *, file, **kwargs):
+        if symlink:
+            Path(file).symlink_to(outside)
+            return file
+        return str(outside)
+
+    async def stt(*args, **kwargs):
+        sent.append(kwargs)
+        return httpx.Response(200, json={"text": "bad"})
+
+    monkeypatch.setattr(c, "download_media", outside_download)
+    monkeypatch.setattr(httpx.AsyncClient, "post", stt)
+    res = await call_json(srv, "media", {"action": "transcribe", "chat": 101, "msg_id": 1})
+    assert res["error"]["code"] == "DOWNLOAD_FAILED"
+    assert not sent and outside.read_bytes() == b"private"

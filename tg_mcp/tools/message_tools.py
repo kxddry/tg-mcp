@@ -17,12 +17,14 @@ from telethon.tl import functions, types
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
 from tg_mcp.security import sanitize_name
 from tg_mcp.tools.chat_tools import (
+    _FORUM_TOPIC_CACHE_MAX_AGE_SEC,
     _fetch_peer_dialogs,
     _get_ready_runtimes,
     _is_all_accounts,
     _msg_in_topics,
     _norm_include,
     _resolve_input_peer,
+    _rethrow_if_rate_limit,
     _sync_chats_to_mirror,
 )
 from tg_mcp.tools.context import AppContext
@@ -36,6 +38,7 @@ from tg_mcp.tools.serializers import (
     extract_links,
     extract_topic_id,
     media_kind,
+    message_peer_id,
     message_to_mirror_row,
     resolve_chat_peer,
     safe_mirror_call,
@@ -238,24 +241,43 @@ async def _get_unread_state(
     topic_id: int | None,
     is_forum: bool,
 ) -> _UnreadState:
-    if topic_id is not None and is_forum and cid is not None and ctx.mirror is not None:
-        if hasattr(ctx.mirror, "get_cached_topics"):
-            cached = (
-                await asyncio.to_thread(safe_mirror_call, ctx.mirror, "get_cached_topics", label, cid) or []
-            )
-            for t in cached:
-                if t.get("topic_id") == int(topic_id):
-                    raw_read = t.get("read_inbox_max_id")
-                    raw_unread = t.get("unread_count")
-                    if raw_read is not None or raw_unread is not None:
-                        return _UnreadState(
-                            found=True,
-                            read_inbox_max_id=int(raw_read) if raw_read is not None else None,
-                            unread_count=int(raw_unread) if raw_unread is not None else None,
-                            unread_mark=False,
-                        )
-
     input_peer = await _resolve_input_peer(client, entity)
+    if topic_id is not None and is_forum and cid is not None:
+        cached = (
+            await asyncio.to_thread(
+                safe_mirror_call,
+                ctx.mirror,
+                "get_cached_topics",
+                label,
+                cid,
+                max_age_sec=_FORUM_TOPIC_CACHE_MAX_AGE_SEC,
+            )
+            or []
+        )
+        for topic in cached:
+            if topic["topic_id"] == topic_id and topic.get("read_inbox_max_id") is not None:
+                return _UnreadState(
+                    found=True,
+                    read_inbox_max_id=int(topic["read_inbox_max_id"]),
+                    unread_count=topic.get("unread_count"),
+                )
+        await ctx.floodgate.acquire(label, "topics", peer_key=str(cid))
+        try:
+            result = await client(functions.messages.GetForumTopicsByIDRequest(input_peer, [topic_id]))
+            for topic in result.topics:
+                if (
+                    isinstance(topic, types.ForumTopic)
+                    and topic.id == topic_id
+                    and entity_id(topic.peer) == cid
+                ):
+                    return _UnreadState(
+                        found=True, read_inbox_max_id=topic.read_inbox_max_id, unread_count=topic.unread_count
+                    )
+        except Exception as exc:
+            _rethrow_if_rate_limit(exc, account=label, category="topics", floodgate=ctx.floodgate)
+        # Whole-dialog read positions can skip unread messages in this thread.
+        return _UnreadState()
+    await ctx.floodgate.acquire(label, "peer_dialogs", peer_key=str(cid))
     peer_res = await _fetch_peer_dialogs(client, [input_peer], account=label, floodgate=ctx.floodgate)
     if peer_res is not None:
         dlgs = list(getattr(peer_res, "dialogs", None) or [])
@@ -264,8 +286,6 @@ async def _get_unread_state(
             if cid is not None and entity_id(getattr(d, "peer", None)) == cid:
                 tl_dlg = d
                 break
-        if tl_dlg is None and len(dlgs) == 1:
-            tl_dlg = dlgs[0]
         if tl_dlg is not None:
             raw_read = getattr(tl_dlg, "read_inbox_max_id", None)
             raw_unread = getattr(tl_dlg, "unread_count", None)
@@ -511,6 +531,8 @@ async def _fetch_single_chat_messages(
                         from_id=from_input_peer,
                         top_msg_id=int(topic_id),
                     )
+                    if page_idx:
+                        await ctx.floodgate.acquire(label, "history", peer_key=str(cid))
                     try:
                         res = await client(req)
                     except (AssertionError, NotImplementedError) as exc:
@@ -541,8 +563,8 @@ async def _fetch_single_chat_messages(
                         if isinstance(m, types.MessageEmpty):
                             continue
                         q_scanned += 1
-                        if scoped_topics is not None and not _msg_in_topics(
-                            m, scoped_topics, is_forum=is_forum
+                        if message_peer_id(m) != cid or not _msg_in_topics(
+                            m, {int(topic_id)}, is_forum=is_forum
                         ):
                             continue
                         if not _matches_from_user(m, from_uid):
@@ -615,15 +637,9 @@ async def _fetch_single_chat_messages(
             msg_iter, reverse_dropped = _open_messages_iter(client, entity, limit=fetch_cap, kwargs=kwargs)
             async for m in msg_iter:
                 q_scanned += 1
-                if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
+                if isinstance(m, types.MessageEmpty) or message_peer_id(m) != cid:
                     continue
-                if is_general_forum_topic and not _msg_in_topics(m, {1}, is_forum=True):
-                    continue
-                if (
-                    topic_id is not None
-                    and kind_norm == "scheduled"
-                    and not _msg_in_topics(m, {int(topic_id)}, is_forum=is_forum)
-                ):
+                if topic_id is not None and not _msg_in_topics(m, {int(topic_id)}, is_forum=is_forum):
                     continue
                 if not _matches_from_user(m, from_uid):
                     continue
@@ -679,8 +695,14 @@ async def _fetch_single_chat_messages(
                 fetched = []
             elif not isinstance(fetched, list):
                 fetched = [fetched]
+            requested = set(ids)
             for m in fetched:
-                if m is None:
+                if (
+                    m is None
+                    or isinstance(m, types.MessageEmpty)
+                    or message_peer_id(m) != cid
+                    or m.id not in requested
+                ):
                     continue
                 scanned += 1
                 if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
@@ -701,8 +723,10 @@ async def _fetch_single_chat_messages(
             center_list = center if isinstance(center, list) else ([center] if center is not None else [])
             target_msg: Any = None
             for m in center_list:
-                if m is None:
+                if m is None or isinstance(m, types.MessageEmpty):
                     continue
+                if message_peer_id(m) != cid or m.id != target_id:
+                    raise TgMcpError("MESSAGE_NOT_FOUND", "The requested message was not found in this chat.")
                 scanned += 1
                 if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
                     raise TgMcpError(
@@ -744,6 +768,8 @@ async def _fetch_single_chat_messages(
                 )
                 async for m in before_iter:
                     scanned += 1
+                    if isinstance(m, types.MessageEmpty) or message_peer_id(m) != cid:
+                        continue
                     if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
                         continue
                     if effective_topic is not None and not _msg_in_topics(
@@ -766,6 +792,8 @@ async def _fetch_single_chat_messages(
                 )
                 async for m in after_iter:
                     scanned += 1
+                    if isinstance(m, types.MessageEmpty) or message_peer_id(m) != cid:
+                        continue
                     if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
                         continue
                     if effective_topic is not None and not _msg_in_topics(

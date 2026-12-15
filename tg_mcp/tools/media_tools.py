@@ -39,6 +39,7 @@ from tg_mcp.tools.serializers import (
     extract_media_info,
     extract_topic_id,
     media_kind,
+    message_peer_id,
     resolve_chat_peer,
     safe_mirror_call,
     serialize_story,
@@ -722,6 +723,8 @@ async def _download_to_temp_file(
     allow_thumb_fallback: bool = True,
 ) -> Path:
     """Download Telegram media straight to disk inside tmp_dir and enforce max_bytes."""
+    if Path(filename).name != filename or filename in {"", ".", ".."}:
+        raise TgMcpError("INVALID_PATH", "Invalid temporary media filename.")
     dest_path = tmp_dir / filename
     kwargs: dict[str, Any] = {"file": str(dest_path)}
     if thumb is not None:
@@ -750,7 +753,9 @@ async def _download_to_temp_file(
     actual_path = Path(str(res))
 
     def _verify_on_disk() -> int:
-        if not actual_path.exists() or not actual_path.is_file():
+        if actual_path.is_symlink() or not actual_path.resolve().is_relative_to(tmp_dir.resolve()):
+            raise TgMcpError("DOWNLOAD_FAILED", "Media download left the temporary directory.")
+        if not actual_path.is_file():
             raise TgMcpError("DOWNLOAD_FAILED", "Downloaded media file not found.")
         return actual_path.stat().st_size
 
@@ -849,7 +854,7 @@ def _message_target(
     uname: str | None,
 ) -> tuple[str, Any, Any, str, str, int]:
     # MTProto getMessages for private peers is account-wide. Confirm the result's peer.
-    actual = entity_id(getattr(msg, "peer_id", None)) or getattr(msg, "chat_id", None)
+    actual = message_peer_id(msg)
     if (
         msg is None
         or isinstance(msg, types.MessageEmpty)
@@ -1634,6 +1639,8 @@ async def _handle_chat_photos_sheet(
                     scanned += 1
                     if media_kind(getattr(m, "media", None)) != "photo":
                         continue
+                    if message_peer_id(m) != cid:
+                        continue
                     if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
                         continue
                     if not _msg_in_topics(m, {int(topic_id)}, is_forum=is_forum):
@@ -1675,6 +1682,8 @@ async def _handle_chat_photos_sheet(
                     continue
                 scanned += 1
                 if media_kind(getattr(m, "media", None)) != "photo":
+                    continue
+                if message_peer_id(m) != cid:
                     continue
                 if scoped_topics is not None and not _msg_in_topics(m, scoped_topics, is_forum=is_forum):
                     continue

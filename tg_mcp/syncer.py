@@ -33,6 +33,7 @@ from tg_mcp.tools.serializers import (
     folder_matches_chat,
     folder_to_mirror_row,
     mark_channel_id,
+    message_peer_id,
     message_to_mirror_row,
     notify_category_for_chat_type,
     notify_settings_to_dict,
@@ -130,12 +131,11 @@ def _msg_to_mirror_row(
     msg_id = getattr(msg, "id", None)
     if msg_id is None:
         msg_id = getattr(msg, "msg_id", None)
-    cid = (
-        chat_id
-        if chat_id is not None
-        else entity_id(getattr(msg, "chat_id", None) or getattr(msg, "peer_id", None))
-    )
-    if msg_id is None or cid is None:
+    actual = message_peer_id(msg)
+    if actual is not None and chat_id is not None and actual != chat_id:
+        return None
+    cid = chat_id if chat_id is not None else actual
+    if isinstance(msg, types.MessageEmpty) or msg_id is None or cid is None:
         return None
     msg_dict = serialize_message(
         msg,
@@ -393,9 +393,10 @@ class MirrorSyncer:
         account = runtime.config.label
         try:
             msg = getattr(event, "message", event)
-            chat_id = getattr(event, "chat_id", None)
-            if chat_id is None:
-                chat_id = entity_id(getattr(msg, "chat_id", None) or getattr(msg, "peer_id", None))
+            actual = message_peer_id(msg)
+            chat_id = getattr(event, "chat_id", None) or actual
+            if actual is not None and chat_id != actual:
+                return
             if chat_id is None:
                 return
             chat_id = int(chat_id)
@@ -1011,6 +1012,8 @@ class MirrorSyncer:
                     is_forum=is_forum,
                 )
                 if row is None:
+                    # An unverifiable peer or empty placeholder cannot certify history.
+                    raw_count = max(raw_count, limit)
                     continue
                 mid = row["msg_id"]
                 if filter_min_id is not None and mid <= filter_min_id:

@@ -124,6 +124,22 @@ def _msg_in_topics(msg: Any, allowed_topics: set[int], *, is_forum: bool = False
     return mtid in allowed_topics
 
 
+def _scope_dialog(item: dict[str, Any], last: Any, allowed: set[int], forum: bool) -> None:
+    """Keep global read positions and out-of-scope last-message metadata private."""
+    if last is None or not _msg_in_topics(last, allowed, is_forum=forum):
+        for key in ("last_msg_id", "last_msg_at", "last_msg_out", "last_message"):
+            item.pop(key, None)
+    for key in (
+        "read_inbox_max_id",
+        "read_outbox_max_id",
+        "raw_dialog_unread_count",
+        "unread_reactions_count",
+    ):
+        item.pop(key, None)
+    if item.get("unread_unverified"):
+        item.pop("unread_mentions_count", None)
+
+
 async def _get_notify_defaults(ctx: AppContext, label: str) -> dict[str, dict[str, Any]] | None:
     defaults: dict[str, dict[str, Any]] | None = None
     get_fn = getattr(ctx.pool, "get_notify_defaults", None)
@@ -181,7 +197,7 @@ async def _fetch_peer_dialogs(
     try:
         return await client(functions.messages.GetPeerDialogsRequest(peers=dialog_peers))
     except Exception as exc:
-        _rethrow_if_rate_limit(exc, account=account, category="dialogs", floodgate=floodgate)
+        _rethrow_if_rate_limit(exc, account=account, category="peer_dialogs", floodgate=floodgate)
         if _is_mock_unsupported_tl_error(exc) or isinstance(exc, TypeError):
             return None
         return None
@@ -603,6 +619,8 @@ async def _list_dialogs_for_account(
                 return False
 
             if len(results) < limit:
+                if scoped_topics is not None:
+                    _scope_dialog(item, getattr(dlg, "message", None), scoped_topics, is_forum)
                 results.append(item)
                 return False
             truncated = True
@@ -657,6 +675,7 @@ async def _list_dialogs_for_account(
                 self_user_id=self_uid,
             )
             if missing_peers:
+                await ctx.floodgate.acquire(label, "peer_dialogs")
                 peer_res = await _fetch_peer_dialogs(
                     client, missing_peers, account=label, floodgate=ctx.floodgate
                 )
@@ -929,19 +948,17 @@ async def tg_chats_impl(
                 if entity_id(getattr(d, "peer", None)) == cid:
                     tl_dlg = d
                     break
-            if tl_dlg is None and len(dlgs) == 1:
-                tl_dlg = dlgs[0]
             if tl_dlg is not None:
                 top_mid = getattr(tl_dlg, "top_message", None)
                 if top_mid is not None:
                     for m in getattr(peer_res, "messages", None) or []:
                         if getattr(m, "id", None) == top_mid:
                             mpid = entity_id(getattr(m, "peer_id", None) or getattr(m, "chat_id", None))
-                            if mpid is None or mpid == cid:
+                            if mpid == cid:
                                 top_msg = m
                                 break
     except Exception as exc:
-        raise unwrap_error(exc, account=label, category="dialogs", floodgate=ctx.floodgate) from exc
+        raise unwrap_error(exc, account=label, category="peer_dialogs", floodgate=ctx.floodgate) from exc
 
     forum_unread_override: int | None = None
     forum_mentions_override: int | None = None
@@ -1204,6 +1221,16 @@ async def tg_chats_impl(
     except Exception as exc:
         raise unwrap_error(exc, account=label, category="dialogs", floodgate=ctx.floodgate) from exc
 
+    if (
+        is_forum
+        and data.get("unread_count")
+        and ("topics" in truncated_sections or ("topics" not in includes and forum_unread_override is None))
+    ):
+        data["raw_dialog_unread_count"] = data["unread_count"]
+        data["unread_count"] = None
+        data["unread_unverified"] = True
+    if scoped_topics is not None:
+        _scope_dialog(data, top_msg, scoped_topics, is_forum)
     if sync_to_db:
         await _sync_chats_to_mirror(ctx.mirror, label, [data])
 

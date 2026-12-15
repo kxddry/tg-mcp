@@ -98,6 +98,12 @@ def entity_id(entity: Any) -> int | None:
     return None
 
 
+def message_peer_id(message: Any) -> int | None:
+    """The TL peer is authoritative, even if a wrapper reports another chat."""
+    peer = getattr(message, "peer_id", None)
+    return entity_id(peer if peer is not None else getattr(message, "chat_id", None))
+
+
 def response_entities(response: Any) -> dict[int, Any]:
     return {
         uid: obj

@@ -240,3 +240,88 @@ async def test_legacy_dialogs_hidden_without_losing_direct_resolution(env):
     assert explicit["data"]["chats"][0]["migrated_to"] == -1000000000090
     card = await call_json(srv, "chats", {"chat": -5})
     assert card["data"]["migrated_to"] == -1000000000090
+
+
+async def test_other_private_chats_cannot_be_read_or_indexed_under_allowed_id(env):
+    srv, ctx, c = env
+    ctx.policy = ChatAccessPolicy(["12"])
+    c.entities[12] = t.User(12, first_name="Allowed")
+    c.messages_by_chat[12] = [
+        t.Message(42, t.PeerUser(14), NOW, message="private"),
+        t.Message(41, t.PeerUser(12), NOW, message="ok"),
+        t.MessageEmpty(40, t.PeerUser(12)),
+    ]
+    for args in ({"ids": [42, 41, 40]}, {}):
+        result = await call_json(srv, "messages", {"chat": 12, **args})
+        assert [m["id"] for m in result["data"]["messages"]] == [41]
+        assert "private" not in str(result)
+    assert ctx.mirror.get_chat_sync_meta("main", 12)["synced_messages_count"] == 1
+    result = await call_json(srv, "messages", {"chat": 12, "around_id": 42})
+    assert result["error"]["code"] == "MESSAGE_NOT_FOUND"
+
+
+async def test_forum_unread_uses_topic_position_without_cross_topic_fallback(env):
+    srv, ctx, c = env
+    cid = -1000000000888
+    ctx.policy = ChatAccessPolicy([f"{cid}:7"])
+    c.entities[cid] = t.Channel(
+        888, "Forum", t.ChatPhotoEmpty(), NOW, access_hash=1, forum=True, megagroup=True
+    )
+    c.messages_by_chat[cid] = [
+        t.Message(
+            i,
+            t.PeerChannel(888),
+            NOW,
+            message="ok",
+            reply_to=t.MessageReplyHeader(forum_topic=True, reply_to_top_id=7, reply_to_msg_id=i - 1),
+        )
+        for i in [8, 9, 10]
+    ]
+    calls = []
+
+    async def hook(req, default):
+        calls.append(req)
+        assert isinstance(req, fn.messages.GetForumTopicsByIDRequest)
+        return NS(
+            topics=[
+                t.ForumTopic(
+                    7,
+                    NOW,
+                    t.PeerChannel(888),
+                    "Topic",
+                    0,
+                    10,
+                    9,
+                    0,
+                    1,
+                    1,
+                    1,
+                    0,
+                    t.PeerUser(10),
+                    t.PeerNotifySettings(),
+                )
+            ]
+        )
+
+    _install_hooked_client(ctx, hook)
+    response = await call_json(srv, "messages", {"chat": cid, "topic_id": 7, "unread_only": True})
+    assert response["ok"], response
+    assert [m["id"] for m in response["data"]["messages"]] == [10]
+    assert len(calls) == 1 and calls[0].topics == [7]
+
+
+async def test_wrong_peer_and_unverified_forum_counters_in_single_chat(env):
+    srv, ctx, c = env
+    cid = -1000000000888
+    c.entities[cid] = t.Channel(
+        888, "Forum", t.ChatPhotoEmpty(), NOW, access_hash=1, forum=True, megagroup=True
+    )
+    c.peer_dialogs[cid] = NS(peer=t.PeerChannel(888), unread_count=25, top_message=42)
+    c.peer_dialog_messages = [t.Message(42, t.PeerChannel(777), NOW, message="foreign")]
+    res = await call_json(srv, "chats", {"chat": cid, "include_last_message": True})
+    assert "foreign" not in str(res)
+    assert res["data"]["unread_unverified"] and res["data"]["unread_count"] is None
+    ctx.policy = ChatAccessPolicy([f"{cid}:7"])
+    res = await call_json(srv, "chats", {"chat": cid, "include_last_message": True})
+    for key in ("raw_dialog_unread_count", "last_msg_id", "last_message", "read_inbox_max_id"):
+        assert key not in res["data"]

@@ -2102,7 +2102,7 @@ class TestFullTenToolWorkflowOverHttp:
                 assert entries[3]["detail"]["files"] == 1
                 assert "weekly_report.txt" not in audit_raw
                 assert entries[4]["detail"]["error"] == "PATH_OUTSIDE_ROOTS"
-                assert entries[5]["detail"]["reactions"] == ["😆"]
+                assert entries[5]["detail"]["reaction_count"] == 1
                 assert entries[5]["detail"]["big"] is True
                 assert entries[6]["detail"]["removed"] is True
 
