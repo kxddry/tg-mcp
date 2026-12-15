@@ -10,6 +10,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tg_mcp.mirror_index import (
+    CHAT_FIELDS,
+    COVERAGE_SQL,
+    MESSAGE_FIELDS,
+    UPSERT_MESSAGE_SQL,
+    ensure_message_index,
+    repair_legacy_rows,
+)
 from tg_mcp.security import sanitize_name, sanitize_text
 
 _SCHEMA_SQL = """
@@ -102,31 +110,6 @@ CREATE TABLE IF NOT EXISTS messages (
     PRIMARY KEY (account, chat_id, msg_id)
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-    text,
-    sender_name,
-    content='messages',
-    content_rowid='rowid',
-    tokenize='unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-    INSERT INTO messages_fts(rowid, text, sender_name)
-    VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.sender_name, ''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, text, sender_name)
-    VALUES ('delete', old.rowid, COALESCE(old.text, ''), COALESCE(old.sender_name, ''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, text, sender_name)
-    VALUES ('delete', old.rowid, COALESCE(old.text, ''), COALESCE(old.sender_name, ''));
-    INSERT INTO messages_fts(rowid, text, sender_name)
-    VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.sender_name, ''));
-END;
-
 CREATE TABLE IF NOT EXISTS contacts (
     account TEXT NOT NULL,
     user_id INTEGER NOT NULL,
@@ -216,6 +199,7 @@ CREATE INDEX IF NOT EXISTS idx_chats_last
 
 _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "chats": (
+        *CHAT_FIELDS,
         ("is_bot", "INTEGER DEFAULT 0"),
         ("is_pinned", "INTEGER DEFAULT 0"),
         ("unread_mark", "INTEGER DEFAULT 0"),
@@ -241,6 +225,7 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("last_activity_utc", "TEXT"),
     ),
     "messages": (
+        *MESSAGE_FIELDS,
         ("grouped_id", "INTEGER"),
         ("forwarded_from_json", "TEXT"),
         ("action_json", "TEXT"),
@@ -380,6 +365,8 @@ class MirrorStore:
         """Idempotently add any missing columns/FTS indexes on existing SQLite mirror databases."""
         with self._lock:
             with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                upgrade = self._conn.execute("PRAGMA user_version").fetchone()[0] < 2
                 for table, columns in _MIGRATION_COLUMNS.items():
                     existing = {
                         row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -389,6 +376,10 @@ class MirrorStore:
                             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
                 if rebuild_transcripts_fts:
                     self._conn.execute("INSERT INTO transcripts_fts(transcripts_fts) VALUES('rebuild')")
+                ensure_message_index(self._conn)
+                if upgrade:
+                    repair_legacy_rows(self._conn)
+                    self._conn.execute("PRAGMA user_version=2")
 
     @property
     def db_path(self) -> Path:
@@ -440,7 +431,9 @@ class MirrorStore:
                     (clean_account, user_id, clean_username, clean_name, premium_int, now),
                 )
 
-    def upsert_chats(self, account: str, chats: Iterable[Mapping[str, Any]]) -> int:
+    def upsert_chats(
+        self, account: str, chats: Iterable[Mapping[str, Any]], *, complete_dialogs: bool = False
+    ) -> int:
         clean_account = sanitize_name(account)
         now = _utc_now()
         rows: list[tuple[Any, ...]] = []
@@ -452,7 +445,7 @@ class MirrorStore:
                 continue
             chat_type = sanitize_name(item.get("chat_type")) or None
             is_bot_val = _opt_int_bool(item.get("is_bot"))
-            if is_bot_val is None and chat_type == "bot":
+            if chat_type == "bot":
                 is_bot_val = 1
             rows.append(
                 (
@@ -484,13 +477,21 @@ class MirrorStore:
                     item.get("oldest_synced_date_utc"),
                     _opt_int_bool(item.get("history_complete")),
                     item.get("last_backfill_at"),
+                    _opt_int_bool(item.get("in_dialogs", True if complete_dialogs else None)),
+                    _opt_int_bool(item.get("is_saved_messages")),
+                    _opt_int_bool(item.get("is_monoforum")),
+                    _opt_int(item.get("migrated_to")),
                     item.get("updated_at") or now,
                 )
             )
-        if not rows:
+        if not rows and not complete_dialogs:
             return 0
         with self._lock:
             with self._conn:
+                if complete_dialogs:
+                    self._conn.execute(
+                        "UPDATE chats SET in_dialogs=0 WHERE account=? AND in_dialogs=1", (clean_account,)
+                    )
                 self._conn.executemany(
                     """
                     INSERT INTO chats (
@@ -504,7 +505,7 @@ class MirrorStore:
                         raw_dialog_unread_count, view_forum_as_messages,
                         synced_messages_count, oldest_synced_msg_id,
                         oldest_synced_date_utc, history_complete, last_backfill_at,
-                        updated_at
+                        in_dialogs,is_saved_messages,is_monoforum,migrated_to,updated_at
                     )
                     SELECT
                         v.account,
@@ -535,6 +536,10 @@ class MirrorStore:
                         COALESCE(v.oldest_synced_date_utc, e.oldest_synced_date_utc),
                         COALESCE(v.history_complete, e.history_complete, 0),
                         COALESCE(v.last_backfill_at, e.last_backfill_at),
+                        COALESCE(v.in_dialogs,e.in_dialogs,0),
+                        COALESCE(v.is_saved_messages,e.is_saved_messages,0),
+                        COALESCE(v.is_monoforum,e.is_monoforum,0),
+                        COALESCE(v.migrated_to,e.migrated_to),
                         v.updated_at
                     FROM (
                         SELECT
@@ -548,7 +553,7 @@ class MirrorStore:
                             ? AS raw_dialog_unread_count, ? AS view_forum_as_messages,
                             ? AS synced_messages_count, ? AS oldest_synced_msg_id,
                             ? AS oldest_synced_date_utc, ? AS history_complete, ? AS last_backfill_at,
-                            ? AS updated_at
+                            ? AS in_dialogs, ? AS is_saved_messages, ? AS is_monoforum, ? AS migrated_to, ? AS updated_at
                     ) AS v
                     LEFT JOIN chats AS e
                         ON e.account = v.account AND e.chat_id = v.chat_id
@@ -580,6 +585,10 @@ class MirrorStore:
                         oldest_synced_date_utc = COALESCE(excluded.oldest_synced_date_utc, chats.oldest_synced_date_utc),
                         history_complete = COALESCE(excluded.history_complete, chats.history_complete),
                         last_backfill_at = COALESCE(excluded.last_backfill_at, chats.last_backfill_at),
+                        in_dialogs=excluded.in_dialogs,
+                        is_saved_messages=excluded.is_saved_messages,
+                        is_monoforum=excluded.is_monoforum,
+                        migrated_to=excluded.migrated_to,
                         updated_at = excluded.updated_at
                     """,
                     rows,
@@ -616,6 +625,7 @@ class MirrorStore:
         chat_type: str | None = None,
         title: str | None = None,
         username: str | None = None,
+        is_forum: bool | None = None,
     ) -> None:
         """Advance a chat's last_msg_* fields on live incoming/outgoing messages without clobbering metadata."""
         clean_account = sanitize_name(account)
@@ -645,11 +655,8 @@ class MirrorStore:
                                 THEN COALESCE(unread_count, 0) + 1
                             ELSE unread_count
                         END,
-                        synced_messages_count = CASE
-                            WHEN last_msg_id IS NULL OR ? > last_msg_id
-                                THEN COALESCE(synced_messages_count, 0) + 1
-                            ELSE synced_messages_count
-                        END,
+                        is_bot = CASE WHEN ?='bot' OR chat_type='bot' THEN 1 ELSE is_bot END,
+                        is_forum=COALESCE(?,is_forum),
                         title = CASE
                             WHEN (title IS NULL OR title = '') AND ? != '' THEN ?
                             ELSE title
@@ -666,7 +673,8 @@ class MirrorStore:
                         out_int,
                         out_int,
                         mid,
-                        mid,
+                        chat_type,
+                        _opt_int_bool(is_forum),
                         clean_title,
                         clean_title,
                         now,
@@ -680,10 +688,10 @@ class MirrorStore:
                         INSERT INTO chats (
                             account, chat_id, chat_type, title, username,
                             unread_count, last_msg_id, last_msg_at, last_msg_out,
-                            synced_messages_count, oldest_synced_msg_id, oldest_synced_date_utc,
+                            is_bot, is_forum,
                             updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(account, chat_id) DO NOTHING
                         """,
                         (
@@ -696,10 +704,13 @@ class MirrorStore:
                             mid,
                             date_utc,
                             out_int,
-                            mid,
-                            date_utc,
+                            int(chat_type == "bot"),
+                            int(bool(is_forum)),
                             now,
                         ),
+                    )
+                    self._conn.execute(
+                        COVERAGE_SQL + " WHERE account=? AND chat_id=?", (clean_account, int(chat_id))
                     )
 
     def upsert_topics(
@@ -821,112 +832,96 @@ class MirrorStore:
         chat_id: int | None = None,
     ) -> int:
         clean_account = sanitize_name(account)
-        rows: list[tuple[Any, ...]] = []
+        rows: list[dict[str, Any]] = []
         for item in messages:
             cid = item.get("chat_id", chat_id)
-            mid = item.get("msg_id")
-            if mid is None:
-                mid = item.get("id")
+            mid = item.get("msg_id", item.get("id"))
             if cid is None or mid is None:
                 continue
-            rows.append(
-                (
-                    clean_account,
-                    int(cid),
-                    int(mid),
-                    _opt_int(item.get("topic_id")),
-                    _opt_int(item.get("sender_id")),
-                    sanitize_name(item.get("sender_name")),
-                    _clean_username(item.get("sender_username")),
-                    1 if bool(item.get("out", False)) else 0,
-                    item.get("date_utc"),
-                    item.get("edit_date_utc"),
-                    sanitize_text(item.get("text")),
-                    _opt_int(item.get("reply_to_id")),
-                    sanitize_name(item.get("media_type")) or None,
-                    _to_json_list_field(item, "links_json", "links"),
-                    _to_json_list_field(item, "custom_emojis_json", "custom_emojis"),
-                    _opt_int(item.get("views")),
-                    _opt_int(item.get("forwards")),
-                    _opt_int_bool(item.get("is_pinned")),
-                    1 if bool(item.get("is_deleted", False)) else 0,
-                    _opt_int(item.get("grouped_id")),
-                    _to_json_field(item, "forwarded_from_json", "forwarded_from"),
-                    _to_json_field(item, "action_json", "action"),
-                    _opt_int_bool(item.get("mentioned")),
-                    _opt_int_bool(item.get("media_unread")),
-                )
-            )
+            row: dict[str, Any] = {
+                "account": clean_account,
+                "chat_id": int(cid),
+                "msg_id": int(mid),
+                "snapshot": bool(item.get("snapshot")),
+                "sender_name": sanitize_name(item.get("sender_name")),
+                "sender_username": _clean_username(item.get("sender_username")),
+                "date_utc": item.get("date_utc"),
+                "edit_date_utc": item.get("edit_date_utc"),
+                "text": sanitize_text(item.get("text")) if "text" in item else None,
+                "media_type": sanitize_name(item.get("media_type")) or None,
+                "links_json": _to_json_list_field(item, "links_json", "links"),
+                "custom_emojis_json": _to_json_list_field(item, "custom_emojis_json", "custom_emojis"),
+                "action_json": _to_json_field(item, "action_json", "action"),
+                "forwarded_from_json": _to_json_field(item, "forwarded_from_json", "forwarded_from"),
+                "reply_quote": _clean_opt_text(item.get("reply_quote")),
+                "filename": _clean_opt_name(item.get("filename")),
+                "mime_type": _clean_opt_name(item.get("mime_type")),
+                "duration": item.get("duration"),
+            }
+            for field in (
+                "topic_id",
+                "sender_id",
+                "reply_to_id",
+                "views",
+                "forwards",
+                "grouped_id",
+                "file_size",
+                "comments_count",
+                "discussion_chat_id",
+                "saved_peer_id",
+            ):
+                row[field] = _opt_int(item.get(field))
+            for flag in ("out", "is_pinned", "is_deleted", "mentioned", "media_unread"):
+                row[flag] = _opt_int_bool(item.get(flag))
+            if row["media_unread"] and not row["media_type"]:
+                row["media_unread"] = 0
+            for key, _ in MESSAGE_FIELDS:
+                if key.endswith("_json"):
+                    row[key] = _to_json_field(item, key, key.removesuffix("_json"))
+            rows.append(row)
         if not rows:
             return 0
-        # IMPORTANT: Use ON CONFLICT DO UPDATE (never INSERT OR REPLACE) so rowid
-        # stays stable and AFTER UPDATE triggers keep messages_fts in exact sync.
-        with self._lock:
-            with self._conn:
-                self._conn.executemany(
-                    """
-                    INSERT INTO messages (
-                        account, chat_id, msg_id, topic_id,
-                        sender_id, sender_name, sender_username, out,
-                        date_utc, edit_date_utc, text, reply_to_id,
-                        media_type, links_json, custom_emojis_json,
-                        views, forwards, is_pinned, is_deleted,
-                        grouped_id, forwarded_from_json, action_json,
-                        mentioned, media_unread
-                    )
-                    SELECT
-                        v.account, v.chat_id, v.msg_id, v.topic_id,
-                        v.sender_id, v.sender_name, v.sender_username, v.out,
-                        v.date_utc, v.edit_date_utc, v.text, v.reply_to_id,
-                        v.media_type, v.links_json, v.custom_emojis_json,
-                        v.views, v.forwards, COALESCE(v.is_pinned, e.is_pinned, 0), v.is_deleted,
-                        COALESCE(v.grouped_id, e.grouped_id),
-                        COALESCE(v.forwarded_from_json, e.forwarded_from_json),
-                        COALESCE(v.action_json, e.action_json),
-                        COALESCE(v.mentioned, e.mentioned, 0),
-                        COALESCE(v.media_unread, e.media_unread, 0)
-                    FROM (
-                        SELECT
-                            ? AS account, ? AS chat_id, ? AS msg_id, ? AS topic_id,
-                            ? AS sender_id, ? AS sender_name, ? AS sender_username, ? AS out,
-                            ? AS date_utc, ? AS edit_date_utc, ? AS text, ? AS reply_to_id,
-                            ? AS media_type, ? AS links_json, ? AS custom_emojis_json,
-                            ? AS views, ? AS forwards, ? AS is_pinned, ? AS is_deleted,
-                            ? AS grouped_id, ? AS forwarded_from_json, ? AS action_json,
-                            ? AS mentioned, ? AS media_unread
-                    ) AS v
-                    LEFT JOIN messages AS e
-                        ON e.account = v.account AND e.chat_id = v.chat_id AND e.msg_id = v.msg_id
-                    WHERE true
-                    ON CONFLICT(account, chat_id, msg_id) DO UPDATE SET
-                        topic_id = COALESCE(excluded.topic_id, messages.topic_id),
-                        sender_id = COALESCE(excluded.sender_id, messages.sender_id),
-                        sender_name = CASE
-                            WHEN excluded.sender_name != '' THEN excluded.sender_name
-                            ELSE messages.sender_name
-                        END,
-                        sender_username = COALESCE(excluded.sender_username, messages.sender_username),
-                        out = excluded.out,
-                        date_utc = COALESCE(excluded.date_utc, messages.date_utc),
-                        edit_date_utc = COALESCE(excluded.edit_date_utc, messages.edit_date_utc),
-                        text = excluded.text,
-                        reply_to_id = COALESCE(excluded.reply_to_id, messages.reply_to_id),
-                        media_type = COALESCE(excluded.media_type, messages.media_type),
-                        links_json = excluded.links_json,
-                        custom_emojis_json = excluded.custom_emojis_json,
-                        views = COALESCE(excluded.views, messages.views),
-                        forwards = COALESCE(excluded.forwards, messages.forwards),
-                        is_pinned = COALESCE(excluded.is_pinned, messages.is_pinned),
-                        is_deleted = excluded.is_deleted,
-                        grouped_id = COALESCE(excluded.grouped_id, messages.grouped_id),
-                        forwarded_from_json = COALESCE(excluded.forwarded_from_json, messages.forwarded_from_json),
-                        action_json = COALESCE(excluded.action_json, messages.action_json),
-                        mentioned = COALESCE(excluded.mentioned, messages.mentioned),
-                        media_unread = COALESCE(excluded.media_unread, messages.media_unread)
-                    """,
-                    rows,
-                )
+        with self._lock, self._conn:
+            self._conn.executemany(UPSERT_MESSAGE_SQL, rows)
+            self._conn.executemany(
+                COVERAGE_SQL + " WHERE account=? AND chat_id=?",
+                [(clean_account, cid) for cid in {r["chat_id"] for r in rows}],
+            )
         return len(rows)
+
+    def update_reactions(
+        self,
+        account: str,
+        chat_id: int,
+        msg_id: int,
+        reactions: list[dict[str, Any]],
+        recent: list[dict[str, Any]],
+        *,
+        as_tags: bool = False,
+    ) -> None:
+        """A raw reaction update is not a message edit. Never manufacture a message or a new date."""
+        with self._lock, self._conn:
+            for entry in recent:
+                if entry.get("peer_id") and not entry.get("name"):
+                    peer = self.get_contact_info(account, entry["peer_id"])
+                    if peer and peer.get("name"):
+                        entry["name"] = peer["name"]
+            self._conn.execute(
+                """
+                UPDATE messages SET reactions_json=?,recent_reactions_json=?,
+                    saved_tags_json=CASE WHEN ? OR saved_tags_json IS NOT NULL THEN ? ELSE NULL END
+                WHERE account=? AND chat_id=? AND msg_id=?
+            """,
+                (
+                    json.dumps(reactions, ensure_ascii=False),
+                    json.dumps(recent, ensure_ascii=False),
+                    as_tags,
+                    json.dumps([r["emoji"] for r in reactions], ensure_ascii=False),
+                    sanitize_name(account),
+                    int(chat_id),
+                    int(msg_id),
+                ),
+            )
 
     def mark_messages_deleted(
         self,
@@ -939,23 +934,22 @@ class MirrorStore:
         if not ids:
             return 0
         updated = 0
-        chunk_size = 500
-        with self._lock:
-            with self._conn:
-                for i in range(0, len(ids), chunk_size):
-                    chunk = ids[i : i + chunk_size]
-                    placeholders = ",".join("?" for _ in chunk)
-                    if chat_id is not None:
-                        cur = self._conn.execute(
-                            f"UPDATE messages SET is_deleted = 1 WHERE account = ? AND chat_id = ? AND msg_id IN ({placeholders})",
-                            [clean_account, int(chat_id), *chunk],
-                        )
-                    else:
-                        cur = self._conn.execute(
-                            f"UPDATE messages SET is_deleted = 1 WHERE account = ? AND chat_id > -1000000000000 AND msg_id IN ({placeholders})",
-                            [clean_account, *chunk],
-                        )
-                    updated += max(0, cur.rowcount)
+        affected = set()
+        with self._lock, self._conn:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                peer_filter = "chat_id = ?" if chat_id is not None else "chat_id > -1000000000000"
+                params = [clean_account]
+                if chat_id is not None:
+                    params.append(int(chat_id))
+                rows = self._conn.execute(
+                    f"UPDATE messages SET is_deleted=1 WHERE account=? AND {peer_filter} AND msg_id IN ({placeholders}) RETURNING chat_id",
+                    [*params, *chunk],
+                ).fetchall()
+                affected.update((clean_account, r[0]) for r in rows)
+                updated += len(rows)
+            self._conn.executemany(COVERAGE_SQL + " WHERE account=? AND chat_id=?", affected)
         return updated
 
     # Alias matching SPEC.md summary wording
@@ -1296,7 +1290,7 @@ class MirrorStore:
                 """,
                 (clean_account, int(chat_id), int(msg_id)),
             ).fetchone()
-            return dict(row) if row is not None else None
+            return dict(row) if row is not None and (row["text"] or "").strip() else None
 
     def save_transcript(
         self,
@@ -1309,7 +1303,9 @@ class MirrorStore:
     ) -> None:
         clean_account = sanitize_name(account)
         clean_model = sanitize_name(model)
-        clean_text = sanitize_text(text)
+        clean_text = sanitize_text(text).strip()
+        if not clean_text:
+            return
         now = created_at or _utc_now()
         with self._lock:
             with self._conn:
@@ -1354,13 +1350,21 @@ class MirrorStore:
     def prune_old(self, retention_days: int | None = None) -> int:
         days = self._retention_days if retention_days is None else max(1, int(retention_days))
         cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with self._lock:
-            with self._conn:
-                cur = self._conn.execute(
-                    "DELETE FROM messages WHERE date_utc IS NOT NULL AND date_utc != '' AND date_utc < ?",
-                    (cutoff,),
-                )
-                return max(0, cur.rowcount)
+        with self._lock, self._conn:
+            expired = "date_utc IS NOT NULL AND date_utc != '' AND date_utc < ?"
+            pairs = self._conn.execute(
+                f"SELECT DISTINCT account,chat_id FROM messages WHERE {expired}", (cutoff,)
+            ).fetchall()
+            self._conn.execute(
+                f"""DELETE FROM transcripts WHERE
+                (account,chat_id,msg_id) IN (SELECT account,chat_id,msg_id FROM messages WHERE {expired})
+                OR created_at < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account=transcripts.account
+                    AND m.chat_id=transcripts.chat_id AND m.msg_id=transcripts.msg_id)""",
+                (cutoff, cutoff),
+            )
+            cur = self._conn.execute(f"DELETE FROM messages WHERE {expired}", (cutoff,))
+            self._conn.executemany(COVERAGE_SQL + ", history_complete=0 WHERE account=? AND chat_id=?", pairs)
+            return max(0, cur.rowcount)
 
     def replace_folders_for_account(
         self,
@@ -1427,6 +1431,7 @@ class MirrorStore:
         *,
         history_complete: bool | None = None,
         last_backfill_at: str | None = None,
+        backfill_msg_id: int | None = None,
     ) -> dict[str, Any]:
         """Recompute synced message coverage metrics for a chat and persist them on `chats`."""
         clean_account = sanitize_name(account)
@@ -1459,12 +1464,24 @@ class MirrorStore:
                     SET synced_messages_count = ?,
                         oldest_synced_msg_id = ?,
                         oldest_synced_date_utc = ?,
-                        history_complete = COALESCE(?, history_complete),
+                        history_complete = CASE WHEN ?=0 THEN 0 ELSE COALESCE(?, history_complete) END,
+                        backfill_msg_id=COALESCE(?,backfill_msg_id),
                         last_backfill_at = COALESCE(?, last_backfill_at),
                         updated_at = ?
                     WHERE account = ? AND chat_id = ?
                     """,
-                    (cnt, oldest_id, oldest_date, hc_val, last_backfill_at, now, clean_account, cid),
+                    (
+                        cnt,
+                        oldest_id,
+                        oldest_date,
+                        cnt,
+                        hc_val,
+                        backfill_msg_id,
+                        last_backfill_at,
+                        now,
+                        clean_account,
+                        cid,
+                    ),
                 )
                 meta_row = self._conn.execute(
                     """
@@ -1542,7 +1559,7 @@ class MirrorStore:
             row = self._conn.execute(
                 """
                 SELECT
-                    last_msg_id,
+                    last_msg_id, in_dialogs, backfill_msg_id, oldest_synced_date_utc,
                     synced_messages_count,
                     oldest_synced_msg_id,
                     history_complete,
@@ -1560,6 +1577,9 @@ class MirrorStore:
                 return None
             return {
                 "last_msg_id": row["last_msg_id"],
+                "in_dialogs": bool(row["in_dialogs"]),
+                "backfill_msg_id": row["backfill_msg_id"],
+                "oldest_synced_date_utc": row["oldest_synced_date_utc"],
                 "synced_messages_count": int(row["synced_messages_count"] or 0),
                 "oldest_synced_msg_id": row["oldest_synced_msg_id"],
                 "history_complete": bool(row["history_complete"]),

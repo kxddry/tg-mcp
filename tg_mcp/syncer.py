@@ -138,6 +138,7 @@ def _msg_to_mirror_row(
         chat_username=chat_username,
         is_forum=is_forum,
         sender=sender,
+        include_reactions=True,
     )
     if getattr(msg, "is_deleted", False):
         msg_dict["is_deleted"] = True
@@ -432,6 +433,8 @@ class MirrorSyncer:
                 entity_title(chat) if chat is not None else sanitize_name(getattr(event, "chat_title", None))
             )
 
+            if kind == "edit" and getattr(msg, "edit_hide", False):
+                return
             if kind == "new":
                 await asyncio.to_thread(
                     self._mirror.touch_chat_last_message,
@@ -443,6 +446,7 @@ class MirrorSyncer:
                     chat_type=chat_type,
                     title=chat_title,
                     username=chat_username,
+                    is_forum=is_forum,
                 )
 
             contact = _serialize_contact(sender, last_interaction_at=date_utc)
@@ -748,7 +752,7 @@ class MirrorSyncer:
 
         raw_top = getattr(upd, "top_msg_id", None)
         topic_id: int | None
-        if raw_top is not None:
+        if raw_top is not None and (is_forum or chat_info is None):
             topic_id = int(raw_top)
         elif is_forum:
             mirrored_topic = (
@@ -766,6 +770,15 @@ class MirrorSyncer:
 
         reactions_list = extract_reactions(upd)
         recent_list = extract_recent_reactions(upd)
+        await asyncio.to_thread(
+            self._mirror.update_reactions,
+            account,
+            cid,
+            msg_id,
+            reactions_list,
+            recent_list,
+            as_tags=bool(getattr(getattr(upd, "reactions", None), "reactions_as_tags", False)),
+        )
         my_uid_raw = getattr(runtime, "user_id", None)
         my_uid = int(my_uid_raw) if isinstance(my_uid_raw, int) and not isinstance(my_uid_raw, bool) else None
 
@@ -1201,6 +1214,7 @@ class MirrorSyncer:
                     if not self._policy.is_chat_allowed(chat_id=cid, username=uname):
                         return
                     seen_chat_ids.add(cid)
+                    chat_dict["in_dialogs"] = True
 
                     if folders_synced:
                         is_contact_val = (

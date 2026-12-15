@@ -944,6 +944,7 @@ def test_folders_coverage_forum_reconcile_read_state_and_find_message_chats(
                     "action": {"type": "pin"},
                     "mentioned": True,
                     "media_unread": True,
+                    "media_type": "voice",
                 },
                 {
                     "chat_id": 100,
@@ -1037,23 +1038,23 @@ def test_folders_coverage_forum_reconcile_read_state_and_find_message_chats(
         assert meta["is_forum"] is False
         assert store.get_chat_sync_meta("personal", 999999) is None
 
-        # 4. touch_chat_last_message increments unread_count + synced_messages_count on incoming new msg
+        # 4. Advancing dialog metadata never invents mirror rows.
         store.touch_chat_last_message("personal", 100, 16, "2026-12-14T12:05:00Z", False)
         meta_after_in = store.get_chat_sync_meta("personal", 100)
         assert meta_after_in is not None
         assert meta_after_in["last_msg_id"] == 16
         assert meta_after_in["unread_count"] == 5
-        assert meta_after_in["synced_messages_count"] == 5
+        assert meta_after_in["synced_messages_count"] == 4
 
         # Duplicate/older msg_id does NOT double-increment
         store.touch_chat_last_message("personal", 100, 16, "2026-12-14T12:05:00Z", False)
         assert store.get_chat_sync_meta("personal", 100)["unread_count"] == 5
-        assert store.get_chat_sync_meta("personal", 100)["synced_messages_count"] == 5
+        assert store.get_chat_sync_meta("personal", 100)["synced_messages_count"] == 4
 
-        # Outgoing new msg advances last_msg_id and synced_messages_count without touching unread_count
+        # An outgoing message advances only the dialog pointer.
         store.touch_chat_last_message("personal", 100, 17, "2026-12-14T12:06:00Z", True)
         assert store.get_chat_sync_meta("personal", 100)["unread_count"] == 5
-        assert store.get_chat_sync_meta("personal", 100)["synced_messages_count"] == 6
+        assert store.get_chat_sync_meta("personal", 100)["synced_messages_count"] == 4
 
         # 5. mark_chat_read (partial then full), set_chat_unread_mark, update_chat_mute
         store.mark_chat_read("personal", 100, 11)

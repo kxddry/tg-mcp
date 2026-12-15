@@ -212,7 +212,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             description=(
                 "Read live MTProto messages from one chat/topic (including General topic_id=1) or batch up to 20 chats via chats/after_map.\n"
                 "Supports ids, around_id, forward after_id / backward before_id, unread_only, reverse, query, from_user, dates, kind, and account='all' on a single chat.\n"
-                "kind='calls' accepts an optional chat. comments_of reads a channel post thread. chat='me' supports saved_peer and saved_tag.\n"
+                "calls: chat optional. comments_of: post thread. chat='me': saved_peer/saved_tag.\n"
                 "Optional include: reactions, buttons, read_by (5 outgoing), stats (5)."
             ),
             annotations=ToolAnnotations(
@@ -731,7 +731,7 @@ def _read_inbox_resource(db_path: Path, policy: ChatAccessPolicy) -> str:
             "SELECT account, chat_id, chat_type, title, username, is_muted, is_pinned, "
             "unread_count, unread_mark, unread_mentions_count, last_msg_id, last_msg_at "
             "FROM chats "
-            "WHERE COALESCE(is_archived, 0) = 0 "
+            "WHERE in_dialogs=1 AND COALESCE(is_archived, 0) = 0 "
             "AND (COALESCE(unread_count, 0) > 0 OR COALESCE(unread_mark, 0) = 1) "
             "ORDER BY last_msg_at DESC, chat_id ASC"
         ),

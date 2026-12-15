@@ -1957,6 +1957,12 @@ def chat_to_mirror_row(account: str, chat_dict: dict[str, Any]) -> dict[str, Any
         "username": chat_dict.get("username"),
         "is_bot": int(bool(is_bot_val)) if is_bot_val is not None else None,
         "is_forum": int(bool(chat_dict.get("is_forum", False))),
+        "in_dialogs": 0
+        if chat_dict.get("left") or chat_dict.get("deactivated") or chat_dict.get("migrated_to")
+        else _opt_bool_int(chat_dict, "in_dialogs"),
+        "is_monoforum": _opt_bool_int(chat_dict, "is_monoforum"),
+        "is_saved_messages": _opt_bool_int(chat_dict, "is_saved_messages"),
+        "migrated_to": _opt_int(chat_dict, "migrated_to"),
         "is_archived": _opt_bool_int(chat_dict, "is_archived"),
         "is_muted": _opt_bool_int(chat_dict, "is_muted"),
         "is_pinned": _opt_bool_int(chat_dict, "is_pinned"),
@@ -2033,11 +2039,16 @@ def message_to_mirror_row(
 
     fwd_obj = msg_dict.get("forwarded_from")
     action_obj = msg_dict.get("action")
+    media = media_obj if isinstance(media_obj, dict) else {}
+
+    def encoded(obj: Any) -> str | None:
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":")) if obj is not None else None
 
     return {
         "account": account,
         "chat_id": msg_dict["chat_id"],
         "msg_id": msg_dict["id"],
+        "snapshot": True,
         "topic_id": msg_dict.get("topic_id"),
         "sender_id": msg_dict.get("sender_id"),
         "sender_name": msg_dict.get("sender", ""),
@@ -2048,6 +2059,24 @@ def message_to_mirror_row(
         "text": msg_dict.get("text", ""),
         "reply_to_id": msg_dict.get("reply_to"),
         "media_type": media_t,
+        "filename": media.get("filename"),
+        "mime_type": media.get("mime"),
+        "file_size": media.get("size"),
+        "duration": media.get("duration"),
+        "media_json": encoded(media_obj),
+        "poll_json": encoded(media) if media_t == "poll" else None,
+        "todo_json": encoded(media) if media_t == "todo" else None,
+        "reply_quote": msg_dict.get("reply_quote"),
+        "reactions_json": encoded(msg_dict.get("reactions")),
+        "recent_reactions_json": encoded(
+            msg_dict.get("recent_reactions", []) if "reactions" in msg_dict else None
+        ),
+        "comments_count": msg_dict.get("comments_count"),
+        "discussion_chat_id": msg_dict.get("discussion_chat_id"),
+        "saved_peer_id": msg_dict.get("saved_peer_id"),
+        "saved_tags_json": encoded(msg_dict.get("saved_tags")),
+        "anchors_json": encoded(msg_dict.get("anchors")),
+        "code_json": encoded(msg_dict.get("code")),
         "links_json": json.dumps(msg_dict.get("links") or [], ensure_ascii=False),
         "custom_emojis_json": json.dumps(msg_dict.get("custom_emojis") or [], ensure_ascii=False),
         "views": msg_dict.get("views"),

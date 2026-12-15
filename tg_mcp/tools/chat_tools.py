@@ -540,6 +540,8 @@ async def _list_dialogs_for_account(
                 notify_defaults=notify_defaults,
                 dialog_override=dialog_override,
             )
+            if dialog_override is None:
+                item["in_dialogs"] = True
             if item.get("left"):
                 return False
             if (item.get("migrated_to") or item.get("deactivated")) and "migrated" not in includes:
