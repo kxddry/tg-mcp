@@ -1347,6 +1347,7 @@ def test_forum_topic_and_reply_extraction_and_rich_message_serialization() -> No
         date=dt,
         message="Forwarded album item",
         grouped_id=987654321,
+        media=types.MessageMediaPhoto(),
         mentioned=True,
         media_unread=True,
         fwd_from=types.MessageFwdHeader(
@@ -1551,7 +1552,7 @@ async def test_sync_global_mute_folders_archived_forum_topics_and_reconciliation
 
     db_path = tmp_path / "full_sync.sqlite3"
     now = datetime(2026, 12, 14, 14, 0, 0, tzinfo=UTC)
-    future_ts = now.timestamp() + 86400
+    future_ts = datetime.now(UTC).timestamp() + 86400
     epoch_zero = datetime.fromtimestamp(0, tz=UTC)
 
     # Entities:

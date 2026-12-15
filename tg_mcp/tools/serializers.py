@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import json
 import logging
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from telethon import errors as tl_errors
 from telethon import utils as tl_utils
@@ -24,7 +26,9 @@ logger = logging.getLogger(__name__)
 _TL_PEER_CLASSES = (
     types.User,
     types.Chat,
+    types.ChatForbidden,
     types.Channel,
+    types.ChannelForbidden,
     types.PeerUser,
     types.PeerChat,
     types.PeerChannel,
@@ -243,10 +247,14 @@ def media_kind(media: Any) -> str | None:
         return "contact"
     if isinstance(media, types.MessageMediaPoll):
         return "poll"
+    if isinstance(media, types.MessageMediaToDo):
+        return "todo"
     if isinstance(media, types.MessageMediaDice):
         return "dice"
     if isinstance(media, types.MessageMediaStory):
         return "story"
+    if type(media).__name__.startswith("MessageMedia"):
+        return "unsupported"
     # Duck-typed mocks
     explicit = getattr(media, "kind", None) or getattr(media, "type", None)
     if isinstance(explicit, str) and explicit:
@@ -258,10 +266,7 @@ def media_kind(media: Any) -> str | None:
         return _document_kind(doc)
     if getattr(media, "photo", None) is not None:
         return "photo"
-    name = type(media).__name__
-    if name.startswith("MessageMedia"):
-        return name[len("MessageMedia") :].lower() or "media"
-    return name.lower()
+    return type(media).__name__.lower()
 
 
 def _document_kind(doc: Any) -> str:
@@ -381,6 +386,31 @@ def extract_media_info(obj: Any) -> dict[str, Any] | None:
 
     info = {"type": kind}
 
+    if kind == "unsupported":
+        return {"type": kind, "raw_class": type(media).__name__}
+    if isinstance(media, types.MessageMediaToDo):
+        todo = media.todo
+        completed = {c.id: c for c in media.completions or ()}
+        items = []
+        for task in todo.list:
+            completion = completed.get(task.id)
+            item = {
+                "id": task.id,
+                "text": sanitize_text(_text_with_entities_str(task.title)),
+                "completed": completion is not None,
+            }
+            if completion is not None:
+                item["completed_by"] = entity_id(completion.completed_by)
+                item["completed_at"] = utc_iso(completion.date)
+            items.append(item)
+        return {
+            "type": kind,
+            "title": sanitize_text(_text_with_entities_str(todo.title)),
+            "items": items,
+            "others_can_append": bool(todo.others_can_append),
+            "others_can_complete": bool(todo.others_can_complete),
+        }
+
     # Rich structured media kinds (skip Telethon msg.file fallback to avoid webpage.photo pollution).
     if kind == "webpage" or isinstance(media, types.MessageMediaWebPage):
         wp = getattr(media, "webpage", None) if not isinstance(media, types.WebPage) else media
@@ -400,7 +430,8 @@ def extract_media_info(obj: Any) -> dict[str, Any] | None:
         results = getattr(media, "results", None)
         if poll is not None:
             info["question"] = sanitize_text(_text_with_entities_str(getattr(poll, "question", None)))
-            answers_out: list[dict[str, str]] = []
+            by_option = {r.option: r for r in getattr(results, "results", None) or ()}
+            answers_out: list[dict[str, Any]] = []
             for ans in getattr(poll, "answers", None) or []:
                 opt = getattr(ans, "option", b"")
                 if isinstance(opt, bytes):
@@ -410,18 +441,30 @@ def extract_media_info(obj: Any) -> dict[str, Any] | None:
                         opt_str = opt.hex()
                 else:
                     opt_str = str(opt) if opt is not None else ""
-                answers_out.append(
-                    {
-                        "text": sanitize_text(_text_with_entities_str(getattr(ans, "text", None))),
-                        "option": opt_str,
-                    }
-                )
+                answer: dict[str, Any] = {
+                    "text": sanitize_text(_text_with_entities_str(getattr(ans, "text", None))),
+                    "option": opt_str,
+                }
+                result = by_option.get(opt)
+                if result is not None:
+                    if result.voters is not None:
+                        answer["voters"] = result.voters
+                    if not getattr(results, "min", False) or result.chosen:
+                        answer["chosen"] = bool(result.chosen)
+                    if result.correct is not None:
+                        answer["correct"] = bool(result.correct)
+                answers_out.append(answer)
+            if getattr(poll, "multiple_choice", False):
+                info["multiple_choice"] = True
             info["answers"] = answers_out
             info["closed"] = bool(getattr(poll, "closed", False))
             info["quiz"] = bool(getattr(poll, "quiz", False))
         if results is not None:
             tv = getattr(results, "total_voters", None)
-            info["total_voters"] = int(tv) if tv is not None else 0
+            if tv is not None:
+                info["total_voters"] = int(tv)
+            if getattr(results, "solution", None):
+                info["solution"] = sanitize_text(results.solution)
         return info
 
     if kind == "contact" or isinstance(media, types.MessageMediaContact):
@@ -532,12 +575,32 @@ def extract_links(msg: Any) -> list[str]:
     links: list[str] = []
     seen: set[str] = set()
 
-    def _add(raw: str | None) -> None:
+    def _add(raw: str | None, *, auto: bool = False) -> None:
         if not raw:
             return
         cleaned = sanitize_text(raw).strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
+        # Telegram auto-links filenames and bare IPs. Explicit targets are intentional.
+        bare = "://" not in cleaned
+        try:
+            parts = urlsplit("//" + cleaned if bare else cleaned)
+            host = parts.hostname or ""
+            if auto and bare:
+                if host.endswith(".md") and not parts.path:
+                    return
+                try:
+                    ipaddress.ip_address(host)
+                except ValueError:
+                    pass
+                else:
+                    return
+            # A preview commonly adds a scheme, normalizes host case and adds a root slash.
+            key = cleaned
+            if host and (bare or parts.scheme in {"http", "https"}):
+                key = repr((parts.netloc.lower(), parts.path or "/", parts.query, parts.fragment))
+        except ValueError:
+            return
+        if cleaned and key not in seen:
+            seen.add(key)
             links.append(cleaned)
 
     text = getattr(msg, "raw_text", None)
@@ -548,7 +611,7 @@ def extract_links(msg: Any) -> list[str]:
         if isinstance(ent, types.MessageEntityTextUrl) or hasattr(ent, "url"):
             _add(getattr(ent, "url", None))
         elif isinstance(ent, types.MessageEntityUrl):
-            _add(_utf16_slice(str(text), int(ent.offset), int(ent.length)))
+            _add(_utf16_slice(str(text), int(ent.offset), int(ent.length)), auto=True)
 
     media = getattr(msg, "media", None)
     webpage = getattr(media, "webpage", None) if media is not None else None
@@ -621,8 +684,8 @@ def extract_topic_and_reply(msg: Any, *, is_forum: bool = False) -> tuple[int | 
             # Plain message inside a non-General forum topic: reply_to_msg_id is the topic_id, NOT a real reply!
             tid = int(reply_id) if reply_id is not None else (1 if is_forum else None)
             return (tid, None)
-        if top_id is not None:
-            # e.g. InputReplyToMessage(reply_to_msg_id=..., top_msg_id=...) or discussion thread reply
+        if top_id is not None and (is_forum or isinstance(rt, types.InputReplyToMessage)):
+            # Ordinary discussion threads use reply_to_top_id too, without a forum topic.
             return (int(top_id), int(reply_id) if reply_id is not None else None)
         if is_forum:
             # General topic (topic_id=1) real reply
@@ -750,6 +813,8 @@ def extract_buttons(msg: Any) -> list[list[dict[str, Any]]]:
                 data = getattr(btn, "data", None) or (
                     getattr(btype, "data", None) if btype is not None else None
                 )
+                if isinstance(markup, types.ReplyKeyboardMarkup) and btype is not None:
+                    item["type"] = type(btype).__name__.removeprefix("ButtonType")
                 if url:
                     item["url"] = sanitize_text(str(url))
                 if data is not None:
@@ -757,7 +822,7 @@ def extract_buttons(msg: Any) -> list[list[dict[str, Any]]]:
                         try:
                             item["callback_data"] = data.decode("utf-8")
                         except UnicodeDecodeError:
-                            item["callback_data"] = data.hex()
+                            item["callback_hex"] = data.hex()
                     else:
                         item["callback_data"] = str(data)
                 row_items.append(item)
@@ -945,7 +1010,7 @@ def serialize_chat(
     uname = entity_username(entity) or (entity_username(obj) if has_dialog_wrapper else None)
     title = entity_title(entity) or sanitize_name(getattr(obj, "title", None) or getattr(obj, "name", None))
     ctype = chat_type_of(entity, obj if has_dialog_wrapper else None)
-    is_bot = bool(getattr(entity, "bot", False))
+    is_bot = ctype == "bot" or bool(getattr(entity, "bot", False))
     is_forum = bool(
         getattr(entity, "forum", False)
         or getattr(entity, "is_forum", False)
@@ -960,7 +1025,16 @@ def serialize_chat(
         "bot": is_bot,
         "is_bot": is_bot,
         "is_forum": is_forum,
+        "is_monoforum": bool(getattr(entity, "monoforum", False)),
+        "is_saved_messages": bool(getattr(entity, "is_self", False)),
     }
+    migrated = entity_id(getattr(entity, "migrated_to", None))
+    if migrated is not None:
+        out["migrated_to"] = migrated
+    if getattr(entity, "deactivated", False):
+        out["deactivated"] = True
+    if getattr(entity, "left", False) or isinstance(entity, (types.ChatForbidden, types.ChannelForbidden)):
+        out["left"] = True
 
     if effective_is_dialog:
         dlg_source = dialog_override if dialog_override is not None else obj
@@ -1200,7 +1274,18 @@ def extract_action_info(msg: Any) -> dict[str, Any] | None:
     if isinstance(action, types.MessageActionPinMessage) or cls_name == "MessageActionPinMessage":
         return {"type": "pin_message"}
     info = {"type": cls_name}
-    for attr in ("title", "users", "user_id", "channel_id", "inviter_id", "months", "amount", "currency"):
+    for attr in (
+        "title",
+        "users",
+        "user_id",
+        "channel_id",
+        "inviter_id",
+        "months",
+        "amount",
+        "currency",
+        "period",
+        "auto_setting_from",
+    ):
         val = getattr(action, attr, None)
         if val is not None:
             if isinstance(val, str):
@@ -1344,7 +1429,7 @@ def serialize_message(
         out["pinned"] = bool(pinned_val)
 
     edit_date = utc_iso(getattr(msg, "edit_date", None) or getattr(msg, "edit_date_utc", None))
-    if edit_date is not None:
+    if edit_date is not None and not getattr(msg, "edit_hide", False):
         out["edit_date"] = edit_date
 
     grouped_id = getattr(msg, "grouped_id", None)
@@ -1353,8 +1438,34 @@ def serialize_message(
 
     if bool(getattr(msg, "mentioned", False)):
         out["mentioned"] = True
-    if bool(getattr(msg, "media_unread", False)):
+    if out["media"] and bool(getattr(msg, "media_unread", False)):
         out["media_unread"] = True
+
+    replies = getattr(msg, "replies", None)
+    if replies is not None and getattr(replies, "comments", False):
+        out["comments_count"] = int(replies.replies)
+        if getattr(replies, "channel_id", None):
+            out["discussion_chat_id"] = mark_channel_id(replies.channel_id)
+    saved_peer = entity_id(getattr(msg, "saved_peer_id", None))
+    if saved_peer is not None:
+        out["saved_peer_id"] = saved_peer
+    if getattr(getattr(msg, "reactions", None), "reactions_as_tags", False):
+        out["saved_tags"] = [r["emoji"] for r in extract_reactions(msg)]
+
+    # Telegram offsets are in UTF-16 code units, before sanitization.
+    for ent in getattr(msg, "entities", None) or ():
+        if isinstance(ent, (types.MessageEntityTextUrl, types.MessageEntityPre, types.MessageEntityCode)):
+            part = sanitize_text(_utf16_slice(str(raw_text or ""), ent.offset, ent.length))
+            if isinstance(ent, types.MessageEntityTextUrl):
+                out.setdefault("anchors", []).append({"text": part, "url": sanitize_text(ent.url)})
+            else:
+                out.setdefault("code", []).append(
+                    {
+                        "text": part,
+                        "language": sanitize_name(getattr(ent, "language", None)),
+                        "inline": isinstance(ent, types.MessageEntityCode),
+                    }
+                )
 
     fwd_info = extract_forwarded_from(msg, sender_map=sender_map)
     if fwd_info is not None:
@@ -1388,9 +1499,19 @@ def serialize_message(
         out["reactions"] = extract_reactions(msg)
         recent_reactions = extract_recent_reactions(msg)
         if recent_reactions:
+            for reaction in recent_reactions:
+                uid = reaction.get("peer_id")
+                peer = (sender_map or {}).get(uid) or (sender_obj if uid == sender_id else None)
+                if peer is not None:
+                    reaction["name"] = entity_title(peer)
             out["recent_reactions"] = recent_reactions
     if include_buttons:
         out["buttons"] = extract_buttons(msg)
+        markup = getattr(msg, "reply_markup", None)
+        if isinstance(markup, types.ReplyInlineMarkup):
+            out["keyboard"] = "inline"
+        elif isinstance(markup, types.ReplyKeyboardMarkup):
+            out["keyboard"] = "reply"
     return out
 
 
