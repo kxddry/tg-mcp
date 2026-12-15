@@ -482,7 +482,11 @@ async def tg_people_impl(
         if act == "contacts":
             rl = await ctx.floodgate.acquire(label, "default")
             res = await client(functions.contacts.GetContactsRequest(hash=0))
-            users = list(getattr(res, "users", res) or [])
+            users = (
+                []
+                if isinstance(res, types.contacts.ContactsNotModified)
+                else list(getattr(res, "users", res) or [])
+            )
             scanned = len(users)
             allowed_users = [
                 u

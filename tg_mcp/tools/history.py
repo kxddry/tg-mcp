@@ -147,6 +147,11 @@ async def special_history(
             res = await client(req)
         except Exception as exc:
             raise unwrap_error(exc, account=label, category=category, floodgate=ctx.floodgate) from exc
+        if isinstance(res, types.messages.MessagesNotModified):
+            if res.count > scanned:
+                raise TgMcpError("DIALOG_STATE_UNAVAILABLE", "Telegram omitted a nonempty message page.")
+            more = False
+            break
         entities.update(response_entities(res))
         batch = res.messages
         more = False

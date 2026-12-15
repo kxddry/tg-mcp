@@ -137,6 +137,81 @@ async def test_saved_messages_sources_tags_and_filters(env):
     assert invalid["error"]["code"] == "INVALID_ARGUMENT"
 
 
+@pytest.mark.parametrize("with_sources", [False, True])
+async def test_empty_saved_tags_preserve_other_sections(env, with_sources):
+    srv, ctx, client = env
+    client.entities["me"] = t.User(10, is_self=True)
+    requests = []
+
+    async def hook(req, default):
+        if isinstance(req, fn.messages.GetSavedReactionTagsRequest):
+            requests.append(req)
+            assert req.hash == 0
+            return t.messages.SavedReactionTagsNotModified()
+        if isinstance(req, fn.messages.GetSavedDialogsRequest):
+            requests.append(req)
+            assert req.hash == 0
+            if not with_sources:
+                return t.messages.SavedDialogsNotModified(count=0)
+            return t.messages.SavedDialogs(
+                [t.SavedDialog(t.PeerUser(20), 8)], [], [], [t.User(20, first_name="Alice")]
+            )
+        return await default(req)
+
+    _install_hooked_client(ctx, hook)
+    result = await call_json(srv, "chats", {"chat": "me", "include": ["saved_tags", "saved_dialogs"]})
+    assert result["ok"], result
+    assert result["data"]["saved_tags"] == []
+    assert [s["peer_id"] for s in result["data"]["saved_dialogs"]] == ([20] if with_sources else [])
+    assert not result["meta"]["truncated"] and not result["meta"].get("next_cursor")
+    assert len(requests) == 2
+
+
+async def test_missing_nonempty_saved_dialog_page_is_not_reported_as_empty(env):
+    srv, ctx, client = env
+    client.entities["me"] = t.User(10, is_self=True)
+
+    async def hook(req, default):
+        if isinstance(req, fn.messages.GetSavedDialogsRequest):
+            return t.messages.SavedDialogsNotModified(count=8)
+        return await default(req)
+
+    _install_hooked_client(ctx, hook)
+    result = await call_json(srv, "chats", {"chat": "me", "include": ["saved_dialogs"]})
+    assert result["error"]["code"] == "DIALOG_STATE_UNAVAILABLE"
+
+
+async def test_unchanged_empty_contacts_page(env):
+    srv, ctx, _ = env
+
+    async def hook(req, default):
+        if isinstance(req, fn.contacts.GetContactsRequest):
+            assert req.hash == 0
+            return t.contacts.ContactsNotModified()
+        return await default(req)
+
+    _install_hooked_client(ctx, hook)
+    result = await call_json(srv, "people", {"action": "contacts"})
+    assert result["ok"] and result["data"]["contacts"] == []
+    assert not result["meta"]["truncated"] and result["meta"]["scanned"] == 0
+
+
+@pytest.mark.parametrize("count", [0, 3])
+async def test_zero_hash_message_page_without_a_vector(env, count):
+    srv, ctx, _ = env
+
+    async def hook(req, default):
+        assert isinstance(req, fn.messages.SearchRequest) and req.hash == 0
+        return t.messages.MessagesNotModified(count=count)
+
+    _install_hooked_client(ctx, hook)
+    result = await call_json(srv, "messages", {"kind": "calls"})
+    if count:
+        assert result["error"]["code"] == "DIALOG_STATE_UNAVAILABLE"
+    else:
+        assert result["ok"] and not result["data"]["messages"] and not result["meta"]["truncated"]
+
+
 async def test_enrichment_only_for_eligible_messages_and_one_name_batch(env):
     srv, ctx, client = env
     peer = t.Channel(9, "Test", t.ChatPhotoEmpty(), NOW, megagroup=True, access_hash=1)

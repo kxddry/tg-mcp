@@ -780,6 +780,10 @@ async def _saved_dialogs(
             hash=0,
         )
     )
+    if isinstance(saved, types.messages.SavedDialogsNotModified):
+        if saved.count > pos.seen:
+            raise TgMcpError("DIALOG_STATE_UNAVAILABLE", "Telegram omitted a nonempty saved source page.")
+        return [], 0, None
     peers = response_entities(saved)
     total = max(pos.total, getattr(saved, "count", len(saved.dialogs)))
     seen = pos.seen
@@ -1111,14 +1115,17 @@ async def tg_chats_impl(
                 raise TgMcpError("INVALID_ARGUMENT", "Use chat='me' for saved_dialogs or saved_tags.")
         if "saved_tags" in includes:
             await ctx.floodgate.acquire(label, "peer_dialogs")
-            tags = await client(functions.messages.GetSavedReactionTagsRequest(hash=0))
+            result = await client(functions.messages.GetSavedReactionTagsRequest(hash=0))
+            # The zero hash represents an empty list. Telegram can acknowledge
+            # that exact state without sending a tags vector.
+            tags = () if isinstance(result, types.messages.SavedReactionTagsNotModified) else result.tags
             data["saved_tags"] = [
                 {
                     "reaction": reaction_label(tag.reaction),
                     "title": sanitize_name(tag.title),
                     "count": tag.count,
                 }
-                for tag in tags.tags
+                for tag in tags
             ]
         if "saved_dialogs" in includes:
             has_list_section = True
