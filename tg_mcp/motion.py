@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from fractions import Fraction
@@ -16,6 +17,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 from tg_mcp.models import TgMcpError
+from tg_mcp.motion_selection import SCENE_CUT, SECOND, Inspection, Samples, candidates, overview_size, uniform
 
 _MAX_PIXELS = 4096 * 2160
 _MAX_SIDE = 1664
@@ -42,6 +44,13 @@ _FFMPEG = ("-nostdin", "-v", "error", "-y", "-filter_threads", "1", *_INPUT)
 _SCALE = (
     "scale=w='if(gte(dar,1),512,max(2,trunc(256*dar)*2))':"
     "h='if(gte(dar,1),max(2,trunc(256/dar)*2),512)',setsar=1"
+)
+
+
+# High-resolution stills stay within 2560 pixels and never enlarge the source.
+_DETAIL = (
+    "scale=w='max(2,trunc(min(min(iw*sar,2560),2560*dar)/2)*2)':"
+    "h='max(2,trunc(min(min(ih,2560),2560/dar)/2)*2)',setsar=1"
 )
 
 
@@ -133,74 +142,145 @@ async def probe(path: Path) -> Video:
     )
 
 
-def _samples(video: Video) -> tuple[int, float]:
-    # First frame through the last decodable frame, including very short GIFs.
-    duration = video.duration
-    count = 4 if duration <= 2 else 6 if duration <= 6 else 9 if duration <= 18 else 12
-    if video.frame_count is not None:
-        count = min(count, video.frame_count)
-    # Select the first PTS on or after each target. Leave half a frame for
-    # rounding, e.g. GIF centisecond time bases at 8 fps alternate 12/13 ticks.
-    frame_time = (
-        duration / video.frame_count
-        if video.frame_count
-        else (1 / video.fps if video.fps else min(0.25, duration / 10))
+_MAX_SCAN = 4096
+_MAX_SCAN_SECONDS = 60
+
+
+# The frame may have started before the requested position. Decode from the
+# preceding keyframe and retain presentation timestamps through the position.
+def _input(path: Path, seek_us: int, *, previous: bool = False) -> tuple[str, ...]:
+    seek = ("-ss", f"{seek_us / SECOND:.6f}") if seek_us > 0 else ()
+    return (
+        *_FFMPEG,
+        "-copyts",
+        "-start_at_zero",
+        *(("-noaccurate_seek",) if previous and seek else ()),
+        *seek,
+        "-i",
+        str(path),
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
     )
-    tail = max(0.0, duration - 1.5 * frame_time)
-    interval = tail / max(1, count - 1)
-    return count, interval
 
 
-async def extract_frames(path: Path, video: Video) -> list[tuple[int, Path]]:
+async def _scan(ffmpeg: str, path: Path, start: int, end: int, *, tail: bool = False) -> dict[int, float]:
+    """Collect actual frame times and scene scores. No raw pixel stream crosses into Python."""
+    seek = max(start, end - SECOND) if tail else start
+    # scdet also prints a zero score for the first frame and unchanged frames.
+    # Limit the decoder's output before reading the bounded metadata pipe.
+    vf = (
+        f"settb=AVTB,trim=start_pts={start}:end_pts={end},"
+        "scale=96:54:flags=area,format=yuv420p,scdet,"
+        "metadata=mode=print:key=lavfi.scd.score:file=-"
+    )
+    data = await run_process(
+        ffmpeg,
+        *_input(path, seek, previous=tail),
+        "-vf",
+        vf,
+        "-frames:v",
+        str(_MAX_SCAN + 1),
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "null",
+        "-",
+    )
+    pairs = re.findall(rb"pts:\s*(-?\d+)[^\n]*\nlavfi.scd.score=([0-9.]+)", data)
+    if len(pairs) > _MAX_SCAN:
+        raise TgMcpError("VIDEO_SCAN_LIMIT", "Too many frames in the selected video interval.")
+    return {int(t): float(score) for t, score in pairs if start <= int(t) < end}
+
+
+async def _render(
+    ffmpeg: str,
+    path: Path,
+    start: int,
+    end: int,
+    *,
+    timestamps: list[int] | None = None,
+    detail: bool = False,
+) -> None:
+    select = ""
+    if timestamps:
+        select = "select='" + "+".join(f"eq(pts,{t})" for t in timestamps) + "',"
+    scale = _DETAIL if detail else _SCALE
+    vf = f"settb=AVTB,trim=start_pts={start}:end_pts={end},{select}{scale}"
+    await run_process(
+        ffmpeg,
+        *_input(path, start),
+        "-vf",
+        vf,
+        "-frames:v",
+        str(len(timestamps) if timestamps else 1),
+        "-q:v",
+        "2" if detail else "3",
+        "-threads",
+        "1",
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base",
+        "1:1000",
+        "-frame_pts",
+        "1",
+        str(path.parent / "frame_%d.jpg"),
+    )
+
+
+async def _last_timestamp(ffmpeg: str, path: Path, start: int, end: int) -> int:
+    scores = await _scan(ffmpeg, path, start, end, tail=True)
+    if not scores:
+        raise TgMcpError("VIDEO_FRAME_UNAVAILABLE", "No video frame is available at that position.")
+    return max(scores)
+
+
+async def extract_frames(path: Path, video: Video, request: Inspection | None = None) -> Samples:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise TgMcpError("VIDEO_UNAVAILABLE", "ffmpeg is not installed.")
-    count, interval = _samples(video)
-    out_path = path.parent / "frame_%d.jpg"
-
-    async def render(start: float, number: int, filters: str) -> None:
-        # Encode presentation time directly in milliseconds in each filename,
-        # independent of GOP spacing, source orientation and variable frame rate.
-        seek = ("-copyts", "-start_at_zero", "-ss", f"{start:.6f}") if start else ()
-        await run_process(
-            ffmpeg,
-            *_FFMPEG,
-            *seek,
-            "-i",
-            str(path),
-            "-map",
-            "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-frames:v",
-            str(number),
-            "-vf",
-            filters,
-            "-q:v",
-            "3",
-            "-threads",
-            "1",
-            "-fps_mode",
-            "passthrough",
-            "-enc_time_base",
-            "1:1000",
-            "-frame_pts",
-            "1",
-            str(out_path),
-        )
-
+    request = request or Inspection()
+    start, end = request.bounds(video.duration)
+    seconds = (end - start) / SECOND
+    scores: dict[int, float] = {}
     async with asyncio.timeout(23):
-        if video.duration > 60:
-            # Seek near each requested frame instead of decoding a long stream in full.
-            for i in range(count):
-                await render(max(0, i * interval - 0.001), 1, _SCALE)
+        if request.at_sec is not None:
+            timestamp = await _last_timestamp(ffmpeg, path, start, end)
+            await _render(ffmpeg, path, max(0, timestamp - SECOND), end, timestamps=[timestamp], detail=True)
+            mode, budget = "frame", 1
         else:
-            await render(0, count, f"select='gte(t,selected_n*{interval:.9f}-0.001)',{_SCALE}")
+            if seconds <= _MAX_SCAN_SECONDS:
+                try:
+                    async with asyncio.timeout(8):
+                        scores = await _scan(ffmpeg, path, start, end)
+                except TgMcpError as e:
+                    if e.code != "VIDEO_SCAN_LIMIT":
+                        raise
+                except TimeoutError:
+                    pass  # Keep a time budget for bounded seeks on expensive streams.
+            cuts = sum(s >= SCENE_CUT for s in scores.values())
+            budget = request.frames or overview_size(seconds, cuts)
+            if scores:
+                mode = "uniform" if request.frames else "adaptive"
+                wanted = uniform(sorted(scores), budget) if request.frames else candidates(scores, budget)
+                await _render(ffmpeg, path, start, end, timestamps=wanted)
+            else:
+                # Long streams: seek to a bounded set of candidates instead of decoding
+                # every frame. Still use a real final timestamp, even with variable FPS.
+                mode = "uniform" if request.frames else "sparse"
+                last = await _last_timestamp(ffmpeg, path, start, end)
+                count = budget if request.frames else 2 * budget
+                for i in range(count - 1):
+                    if last <= start:
+                        break
+                    await _render(ffmpeg, path, start + (last - start) * i // (count - 1), end)
+                await _render(ffmpeg, path, max(start, last - SECOND), end, timestamps=[last])
     frames = sorted((int(p.stem.split("_")[1]), p) for p in path.parent.glob("frame_*.jpg"))
     if not frames:
-        raise TgMcpError("VIDEO_DECODE_FAILED", "The video contains no decodable frames.")
-    return frames
+        raise TgMcpError("VIDEO_FRAME_UNAVAILABLE", "No decodable frames in the requested interval.")
+    return Samples(frames, mode, budget, {round(t / 1000): score for t, score in scores.items() if score > 0})
 
 
 async def extract_audio(path: Path, video: Video) -> Path:
@@ -272,8 +352,23 @@ def _layout(n: int, width: int, height: int) -> tuple[int, int, int, int]:
     return layout
 
 
-def contact_sheet(frames: list[tuple[int, Path]]) -> tuple[bytes, dict[str, Any]]:
+def contact_sheet(samples: Samples) -> tuple[bytes, dict[str, Any]]:
+    frames = samples.choose()
     with Image.open(frames[0][1]) as first:
+        if samples.mode == "frame":
+            ms, path = frames[0]
+            item = dict(
+                index=1, row=1, col=1, time_sec=ms / 1000, timecode=_timecode(ms), bbox=[0, 0, *first.size]
+            )
+            return path.read_bytes(), {
+                "selection": "frame",
+                "width": first.width,
+                "height": first.height,
+                "frames": 1,
+                "time_sec": ms / 1000,
+                "timecode": _timecode(ms),
+                "frame_manifest": [item],
+            }
         cols, rows, w, h = _layout(len(frames), *first.size)
     size = cols * (w + _GAP) + _GAP, rows * (h + _FOOT + _GAP) + _GAP
     manifest = []
@@ -302,6 +397,7 @@ def contact_sheet(frames: list[tuple[int, Path]]) -> tuple[bytes, dict[str, Any]
         out = io.BytesIO()
         canvas.save(out, format="JPEG", quality=89, subsampling=0)
     return out.getvalue(), {
+        "selection": samples.mode,
         "width": size[0],
         "height": size[1],
         "frames": len(frames),

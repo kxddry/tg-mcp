@@ -1439,7 +1439,7 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
 
     audio_sources = _fake_track(monkeypatch)
 
-    async def fake_extract_frames(video_path: Path, video: motion.Video) -> list[tuple[int, Path]]:
+    async def fake_extract_frames(video_path: Path, video: motion.Video, request=None) -> motion.Samples:
         out_dir = video_path.parent
         ffmpeg_video_paths.append(video_path)
         assert video_path.exists()
@@ -1447,7 +1447,7 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
         f2 = out_dir / "frame_02.jpg"
         f1.write_bytes(make_png_bytes(200, 200, (10, 200, 30)))
         f2.write_bytes(make_png_bytes(200, 200, (30, 200, 10)))
-        return [(0, f1), (7625, f2)]
+        return motion.Samples([(0, f1), (7625, f2)], "adaptive", 2, {})
 
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTTClient)

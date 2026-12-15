@@ -1268,7 +1268,7 @@ async def _inspect_video(
                     TextContent(
                         type="text",
                         text=ok_response(
-                            extra, timer=timer, account=label, returned=len(frames), rate_limit=rl
+                            extra, timer=timer, account=label, returned=manifest["frames"], rate_limit=rl
                         ),
                     ),
                     Image(data=jpeg, format="jpeg"),

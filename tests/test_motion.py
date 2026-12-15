@@ -107,7 +107,8 @@ async def test_real_motion_sheet_and_stt_boundary(tmp_path, monkeypatch, duratio
     )
     assert len(result.content) == 2
     frames = meta["frame_manifest"]
-    assert len(frames) == meta["frames"] and 4 <= len(frames) <= 12
+    assert meta["selection"] == ("sparse" if duration > 60 else "adaptive")
+    assert len(frames) == meta["frames"] and 4 <= len(frames) <= 16
     assert [f["index"] for f in frames] == list(range(1, 1 + len(frames)))
     assert frames[0]["time_sec"] == 0 and frames[-1]["time_sec"] >= duration - 0.3
     assert all(prev["time_sec"] < cur["time_sec"] for prev, cur in zip(frames, frames[1:], strict=False))
