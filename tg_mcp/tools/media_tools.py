@@ -406,9 +406,7 @@ def _dt_sort_ts(value: Any) -> float:
 
 
 def _msg_in_topics(msg: Any, allowed_topics: set[int], *, is_forum: bool = False) -> bool:
-    mtid = extract_topic_id(msg, is_forum=is_forum)
-    mid = getattr(msg, "id", None)
-    return (mtid in allowed_topics) or (mid in allowed_topics)
+    return extract_topic_id(msg, is_forum=is_forum) in allowed_topics
 
 
 async def _get_ready_runtimes(ctx: AppContext) -> list[tuple[str, Any, Any]]:
@@ -855,6 +853,29 @@ def _commit_download_safely(
     return final_resolved, final_resolved.stat().st_size
 
 
+def _message_target(
+    ctx: AppContext,
+    msg: Any,
+    msg_id: int,
+    entity: Any,
+    cid: int | None,
+    uname: str | None,
+) -> tuple[str, Any, Any, str, str, int]:
+    # MTProto getMessages for private peers is account-wide. Confirm the result's peer.
+    actual = entity_id(getattr(msg, "peer_id", None)) or getattr(msg, "chat_id", None)
+    if (
+        msg is None
+        or isinstance(msg, types.MessageEmpty)
+        or getattr(msg, "id", None) != msg_id
+        or actual != cid
+    ):
+        raise TgMcpError("MESSAGE_NOT_FOUND", f"Message {msg_id} not found in this chat.")
+    forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
+    ctx.policy.check_access(chat_id=cid, username=uname, topic_id=extract_topic_id(msg, is_forum=forum))
+    caption = sanitize_text(getattr(msg, "raw_text", None) or getattr(msg, "message", None) or "")
+    return "message", msg, msg, f"msg_{msg_id}", caption, msg_id
+
+
 async def _fetch_single_target(
     ctx: AppContext,
     client: Any,
@@ -878,17 +899,9 @@ async def _fetch_single_target(
         msg = await client.get_messages(entity, ids=int(msg_id))
         if isinstance(msg, list):
             msg = msg[0] if msg else None
-        if msg is None:
-            raise TgMcpError("MESSAGE_NOT_FOUND", f"Message {msg_id} not found.")
-        is_forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
-        ctx.policy.check_access(
-            chat_id=cid,
-            username=uname,
-            topic_id=extract_topic_id(msg, is_forum=is_forum),
-        )
-        caption = sanitize_text(getattr(msg, "raw_text", None) or getattr(msg, "message", None) or "")
-        return "message", msg, msg, f"msg_{msg_id}", caption, int(msg_id)
+        return _message_target(ctx, msg, msg_id, entity, cid, uname)
 
+    ctx.policy.check_access(chat_id=cid, username=uname)
     if story_id is not None:
         res = await client(functions.stories.GetStoriesByIDRequest(peer=entity, id=[int(story_id)]))
         stories = getattr(res, "stories", res) or []
@@ -928,12 +941,12 @@ async def _get_cached_transcript(
     if cached is None:
         return None
     if isinstance(cached, dict):
-        text_val = sanitize_text(str(cached.get("text", "")))
+        text_val = sanitize_text(str(cached.get("text") or ""))
         model_val = str(cached.get("model") or ctx.config.transcribe.model)
     else:
         text_val = sanitize_text(str(cached))
         model_val = ctx.config.transcribe.model
-    return text_val, model_val
+    return (text_val, model_val) if text_val.strip() else None
 
 
 def _build_transcript_payload(
@@ -980,17 +993,28 @@ async def _transcribe_local_file(
         with audio_path.open("rb") as audio_fp:
             files = {"file": (audio_path.name, audio_fp, mime or "application/octet-stream")}
             resp = await http.post(url, headers=headers, files=files, data=data)
-        if resp.status_code >= 400:
+        if not 200 <= resp.status_code < 300:
             raise TgMcpError(
                 "TRANSCRIBE_HTTP_ERROR",
-                f"Transcription endpoint returned HTTP {resp.status_code}: {resp.text[:200]}",
+                f"Transcription endpoint returned HTTP {resp.status_code}.",
             )
         ctype = resp.headers.get("content-type", "")
         if "json" in ctype:
-            payload = resp.json()
-            transcript = sanitize_text(str(payload.get("text", "")))
-        else:
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise TgMcpError("TRANSCRIBE_INVALID_RESPONSE", "Invalid JSON from STT endpoint.") from exc
+            value = payload.get("text") if isinstance(payload, dict) else None
+            transcript = sanitize_text(value) if isinstance(value, str) else ""
+        elif not ctype or ctype.startswith("text/plain"):
             transcript = sanitize_text(resp.text)
+        else:
+            raise TgMcpError("TRANSCRIBE_INVALID_RESPONSE", "Expected JSON or plain text from STT endpoint.")
+        transcript = transcript.strip()
+        if not transcript:
+            raise TgMcpError(
+                "EMPTY_TRANSCRIPT", "STT returned no speech. The previous cache entry was preserved."
+            )
 
     if cid is not None and ctx.mirror is not None:
         await asyncio.to_thread(
@@ -1789,6 +1813,8 @@ def _parse_batch_target(
     msg_id_val = int(raw_msg_id) if raw_msg_id is not None else None
     story_id_val = int(raw_story_id) if raw_story_id is not None else None
     avatar_val = int(raw_avatar) if raw_avatar is not None else None
+    if any(n is not None and n <= 0 for n in (msg_id_val, story_id_val)):
+        raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}] requires positive IDs.")
     if avatar_val is not None and avatar_val < 0:
         raise TgMcpError("INVALID_ARGUMENT", f"targets[{idx}].profile_photo_index must be >= 0.")
     return t_chat, t_account, msg_id_val, story_id_val, avatar_val
@@ -1802,6 +1828,7 @@ async def _handle_targets_batch(
     action: str,
     default_chat: int | str | None,
     default_account: str | None,
+    force: bool = False,
 ) -> str | list[TextContent | Image]:
     """Handle multi-peer target batching for action='sheet', 'transcribe', or 'info'."""
     if action not in {"sheet", "transcribe", "info"}:
@@ -2068,6 +2095,8 @@ async def _handle_targets_batch(
             if not ctx.policy.is_chat_allowed(chat_id=cid, username=uname):
                 ctx.policy.check_access(chat_id=cid, username=uname)
 
+            if t_msg_id is None:
+                ctx.policy.check_access(chat_id=cid, username=uname)
             if t_msg_id is not None:
                 prelim_cache_id = t_msg_id
             elif t_story_id is not None:
@@ -2081,13 +2110,14 @@ async def _handle_targets_batch(
                 )
 
             # Check SQLite transcript cache FIRST before consuming any FloodGate slot.
-            cached_stt = await _get_cached_transcript(ctx, t_label, cid, prelim_cache_id)
+            cached_stt = None if force else await _get_cached_transcript(ctx, t_label, cid, prelim_cache_id)
             if cached_stt is not None:
                 text_val, model_val = cached_stt
                 cached_info: dict[str, Any] | None = None
                 scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
                 if scoped_topics is not None and t_msg_id is not None:
                     try:
+                        await ctx.floodgate.acquire(t_label, "media", peer_key=str(cid))
                         _, _, meta_src, _, _, _ = await _fetch_single_target(
                             ctx,
                             t_client,
@@ -2249,6 +2279,7 @@ async def _handle_targets_batch(
     errors = []
     acquired_accounts: set[str] = set()
     acquired_info_peers: set[tuple[str, str]] = set()
+    messages_by_peer: dict[tuple[str | None, int | str], dict[int, Any]] = {}
     last_rl = None
 
     for idx, (t_chat, t_acc, t_msg_id, t_story_id, t_avatar_idx) in enumerate(parsed_batch):
@@ -2273,16 +2304,34 @@ async def _handle_targets_batch(
             acquired_info_peers.add(info_peer_key)
 
         try:
-            target_type, _, meta_src, tag, caption, _ = await _fetch_single_target(
-                ctx,
-                t_client,
-                entity,
-                cid,
-                uname,
-                msg_id=t_msg_id,
-                story_id=t_story_id,
-                profile_photo_index=t_avatar_idx,
-            )
+            if t_msg_id is not None:
+                key = (t_acc, t_chat)
+                if key not in messages_by_peer:
+                    ids = list(
+                        dict.fromkeys(
+                            mid
+                            for chat, acc, mid, _, _ in parsed_batch
+                            if (acc, chat) == key and mid is not None
+                        )
+                    )
+                    fetched = await t_client.get_messages(entity, ids=ids)
+                    if not isinstance(fetched, list):
+                        fetched = [fetched]
+                    messages_by_peer[key] = {m.id: m for m in fetched if m is not None}
+                target_type, _, meta_src, tag, caption, _ = _message_target(
+                    ctx, messages_by_peer[key].get(t_msg_id), t_msg_id, entity, cid, uname
+                )
+            else:
+                target_type, _, meta_src, tag, caption, _ = await _fetch_single_target(
+                    ctx,
+                    t_client,
+                    entity,
+                    cid,
+                    uname,
+                    msg_id=None,
+                    story_id=t_story_id,
+                    profile_photo_index=t_avatar_idx,
+                )
             info = extract_media_info(meta_src)
             if info is None:
                 raise TgMcpError("NO_MEDIA", f"Target {tag} has no media.")
@@ -2355,6 +2404,7 @@ async def tg_media_impl(
     action: str = "info",
     account: str | None = None,
     subdir: str | None = None,
+    force: bool = False,
 ) -> str | list[TextContent | Image]:
     if timer is None:
         timeout = ctx.config.tool_timeout_sec
@@ -2373,6 +2423,20 @@ async def tg_media_impl(
             "Media downloads are disabled by TELEGRAM_EXPOSED_TOOLS.",
         )
 
+    if force and act not in {"inspect", "transcribe"}:
+        raise TgMcpError("INVALID_ARGUMENT", "force applies to inspect and transcribe only.")
+    if any(n is not None and n <= 0 for n in (msg_id, story_id)):
+        raise TgMcpError("INVALID_ARGUMENT", "Message and story IDs must be positive.")
+    if sum(x is not None for x in (targets, msg_ids, story_ids, msg_id, story_id, profile_photo_index)) > 1:
+        raise TgMcpError("INVALID_ARGUMENT", "Specify a single media selector.")
+    if act in {"info", "transcribe"}:
+        if msg_ids is not None:
+            targets = [{"msg_id": i} for i in msg_ids]
+        if story_ids is not None:
+            targets = [{"story_id": i} for i in story_ids]
+    elif act != "sheet" and (msg_ids is not None or story_ids is not None):
+        raise TgMcpError("INVALID_ARGUMENT", "Use msg_ids or story_ids with info, sheet or transcribe.")
+
     # 1. Multi-peer targets batching (sheet / transcribe / info)
     if targets is not None:
         return await _handle_targets_batch(
@@ -2382,6 +2446,7 @@ async def tg_media_impl(
             action=act,
             default_chat=chat,
             default_account=account,
+            force=force,
         )
 
     # 2. Stories feed mode (chat in {"feed", "stories_feed"})
@@ -2412,6 +2477,9 @@ async def tg_media_impl(
     uname = entity_username(entity)
     is_forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
     if not ctx.policy.is_chat_allowed(chat_id=cid, username=uname):
+        ctx.policy.check_access(chat_id=cid, username=uname)
+
+    if story_id is not None or story_ids is not None or profile_photo_index is not None:
         ctx.policy.check_access(chat_id=cid, username=uname)
 
     # Validate explicit target on action="sheet" (or route to chat photos-by-date sheet)
@@ -2474,7 +2542,7 @@ async def tg_media_impl(
                 "Specify exactly one of msg_id, story_id, or profile_photo_index.",
             )
 
-        cached_stt = await _get_cached_transcript(ctx, label, cid, prelim_cache_id)
+        cached_stt = None if force else await _get_cached_transcript(ctx, label, cid, prelim_cache_id)
         transcribe_cache_checked = True
         if cached_stt is not None:
             text_val, model_val = cached_stt
@@ -2482,6 +2550,7 @@ async def tg_media_impl(
             scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
             if scoped_topics is not None and msg_id is not None:
                 try:
+                    await ctx.floodgate.acquire(label, "media", peer_key=str(cid))
                     _, _, meta_src, _, _, _ = await _fetch_single_target(
                         ctx,
                         client,
@@ -2538,11 +2607,7 @@ async def tg_media_impl(
                         if m is None:
                             skipped += 1
                             continue
-                        ctx.policy.check_access(
-                            chat_id=cid,
-                            username=uname,
-                            topic_id=extract_topic_id(m, is_forum=is_forum),
-                        )
+                        _message_target(ctx, m, m.id, entity, cid, uname)
                         minfo = extract_media_info(m) or {}
                         thumb = (
                             -1
@@ -2831,7 +2896,7 @@ async def tg_media_impl(
 
         # Voice / audio -> transcribe when configured or cached
         if kind in {"voice", "audio"}:
-            cached_audio = await _get_cached_transcript(ctx, label, cid, cache_id)
+            cached_audio = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
             if cached_audio is not None:
                 text_val, model_val = cached_audio
                 return ok_response(
@@ -2875,7 +2940,7 @@ async def tg_media_impl(
             ffmpeg_bin = shutil.which("ffmpeg")
             transcript_text: str | None = None
             if kind in {"video", "video_note"}:
-                cached_vid_stt = await _get_cached_transcript(ctx, label, cid, cache_id)
+                cached_vid_stt = None if force else await _get_cached_transcript(ctx, label, cid, cache_id)
                 if cached_vid_stt is not None:
                     transcript_text = cached_vid_stt[0]
 

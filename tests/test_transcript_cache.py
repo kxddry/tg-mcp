@@ -1,0 +1,79 @@
+import httpx
+import pytest
+from telethon.tl import types as t
+
+from tests.test_audit_fixes_media_write import _make_doc_msg
+from tests.test_tools import call_json, make_env
+from tg_mcp.security import ChatAccessPolicy
+
+
+@pytest.fixture
+def env(tmp_path):
+    srv, ctx, client = make_env(tmp_path, transcribe_api_key="test-key")
+    client.entities[101] = t.User(101)
+    client.messages_by_chat[101] = [
+        _make_doc_msg(
+            i, 101, mime_type="audio/ogg", size=5, extra_attrs=[t.DocumentAttributeAudio(5, voice=True)]
+        )
+        for i in [1, 2]
+    ]
+    client.media_bytes.update({1: b"OggS1", 2: b"OggS2"})
+    yield srv, ctx, client
+    ctx.mirror.close()
+
+
+async def test_info_ids_grouped_with_missing_messages_and_foreign_peers(env):
+    srv, ctx, client = env
+    client.messages_by_chat[101].append(_make_doc_msg(3, 999, mime_type="audio/ogg", size=5))
+    res = await call_json(srv, "media", {"chat": 101, "msg_ids": [2, 1, 3, 4], "action": "info"})
+    assert [i["msg_id"] for i in res["data"]["items"]] == [2, 1]
+    assert [e["code"] for e in res["data"]["errors"]] == ["MESSAGE_NOT_FOUND"] * 2
+    assert [c[1]["ids"] for c in client.calls if c[0] == "get_messages"] == [[2, 1, 3, 4]]
+    assert not any(c[0] == "download_media" for c in client.calls)
+    res = await call_json(srv, "media", {"chat": 101, "msg_id": 3, "action": "inspect"})
+    assert res["error"]["code"] == "MESSAGE_NOT_FOUND"
+    ctx.policy = ChatAccessPolicy(["101:1"])
+    res = await call_json(srv, "media", {"chat": 101, "msg_ids": [1, 2]})
+    assert res["error"]["code"] == "TOPIC_ACCESS_DENIED"
+
+
+@pytest.mark.parametrize("blank", ["", " \n\t ", None, 123, [], {}])
+async def test_blank_or_wrong_type_does_not_poison_cache(env, monkeypatch, blank):
+    srv, ctx, _ = env
+    responses = iter([blank, "first", blank, "new"])
+
+    async def stt(*args, **kwargs):
+        return httpx.Response(200, json={"text": next(responses)})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", stt)
+    target = dict(chat=101, msg_id=1, action="inspect")
+    result = await call_json(srv, "media", target)
+    assert result["error"]["code"] == "EMPTY_TRANSCRIPT"
+    assert ctx.mirror.get_transcript("main", 101, 1) is None
+    result = await call_json(srv, "media", target)
+    assert result["data"]["transcript"] == "first"
+    assert (await call_json(srv, "media", target))["data"]["cached"]
+    result = await call_json(srv, "media", dict(target, force=True))
+    assert result["error"]["code"] == "EMPTY_TRANSCRIPT"
+    assert ctx.mirror.get_transcript("main", 101, 1)["text"] == "first"
+    result = await call_json(srv, "media", dict(chat=101, msg_ids=[1], action="transcribe", force=True))
+    assert result["data"]["items"][0]["transcript"] == "new"
+    assert ctx.mirror.get_transcript("main", 101, 1)["text"] == "new"
+
+
+async def test_batch_keeps_nonempty_results_and_redacts_provider_error(env, monkeypatch):
+    srv, ctx, _ = env
+
+    async def stt(*args, **kwargs):
+        if kwargs["files"]["file"][1].read() == b"OggS2":
+            return httpx.Response(500, text="sensitive data")
+        return httpx.Response(200, text="speech")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", stt)
+    res = await call_json(srv, "media", dict(chat=101, msg_ids=[1, 2], action="transcribe"))
+    assert res["data"]["items"][0]["transcript"] == "speech"
+    assert res["data"]["errors"][0]["code"] == "TRANSCRIBE_HTTP_ERROR"
+    assert "sensitive data" not in str(res)
+    assert ctx.mirror.get_transcript("main", 101, 2) is None
+    res = await call_json(srv, "media", dict(chat=101, msg_id=-1, action="transcribe"))
+    assert res["error"]["code"] == "INVALID_ARGUMENT"
