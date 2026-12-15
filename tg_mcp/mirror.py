@@ -18,6 +18,7 @@ from tg_mcp.mirror_index import (
     repair_legacy_rows,
 )
 from tg_mcp.security import sanitize_name, sanitize_text
+from tg_mcp.speech import parse_segments_json, serialize_segments
 from tg_mcp.storage import open_state_db
 
 _SCHEMA_SQL = """
@@ -155,6 +156,8 @@ CREATE TABLE IF NOT EXISTS transcripts (
     model TEXT,
     text TEXT,
     created_at TEXT,
+    segments_json TEXT,
+    source_id TEXT,
     PRIMARY KEY (account, chat_id, msg_id)
 );
 
@@ -236,6 +239,10 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("chat_title", "TEXT"),
         ("chat_username", "TEXT"),
         ("chat_type", "TEXT"),
+    ),
+    "transcripts": (
+        ("segments_json", "TEXT"),
+        ("source_id", "TEXT"),
     ),
 }
 
@@ -1341,14 +1348,27 @@ class MirrorStore:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT account, chat_id, msg_id, model, text, created_at
+                SELECT account, chat_id, msg_id, model, text, created_at, segments_json, source_id
                 FROM transcripts
                 WHERE account = ? AND chat_id = ? AND msg_id = ?
                 LIMIT 1
                 """,
                 (clean_account, int(chat_id), int(msg_id)),
             ).fetchone()
-            return dict(row) if row is not None and (row["text"] or "").strip() else None
+            if row is None or not (row["text"] or "").strip():
+                return None
+            raw_source_id = row["source_id"]
+            clean_source_id = sanitize_name(raw_source_id) if isinstance(raw_source_id, str) else ""
+            return {
+                "account": row["account"],
+                "chat_id": row["chat_id"],
+                "msg_id": row["msg_id"],
+                "model": row["model"],
+                "text": row["text"],
+                "created_at": row["created_at"],
+                "segments": parse_segments_json(row["segments_json"]),
+                "source_id": clean_source_id or None,
+            }
 
     def save_transcript(
         self,
@@ -1358,25 +1378,43 @@ class MirrorStore:
         model: str,
         text: str,
         created_at: str | None = None,
+        *,
+        segments: object = None,
+        source_id: str | None = None,
     ) -> None:
         clean_account = sanitize_name(account)
         clean_model = sanitize_name(model)
         clean_text = sanitize_text(text).strip()
         if not clean_text:
             return
+        segments_json = serialize_segments(segments)
+        clean_source_id = (sanitize_name(source_id) if isinstance(source_id, str) else "") or None
         now = created_at or _utc_now()
         with self._lock:
             with self._conn:
                 self._conn.execute(
                     """
-                    INSERT INTO transcripts (account, chat_id, msg_id, model, text, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO transcripts (
+                        account, chat_id, msg_id, model, text, created_at, segments_json, source_id
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(account, chat_id, msg_id) DO UPDATE SET
                         model = excluded.model,
                         text = excluded.text,
-                        created_at = excluded.created_at
+                        created_at = excluded.created_at,
+                        segments_json = excluded.segments_json,
+                        source_id = excluded.source_id
                     """,
-                    (clean_account, int(chat_id), int(msg_id), clean_model, clean_text, now),
+                    (
+                        clean_account,
+                        int(chat_id),
+                        int(msg_id),
+                        clean_model,
+                        clean_text,
+                        now,
+                        segments_json,
+                        clean_source_id,
+                    ),
                 )
 
     def set_sync_state(self, key: str, value: str, updated_at: str | None = None) -> None:
