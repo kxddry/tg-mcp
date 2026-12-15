@@ -6,6 +6,7 @@ import asyncio
 import resource
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,10 @@ def _rss_mb() -> float:
 
 async def tg_health_impl(ctx: AppContext, *, timer: CallTimer, check_updates: bool = False) -> str:
     if check_updates:
-        await ctx.updates.check()
+        # A short tool deadline should still leave time for local diagnostics.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(timer.timeout_sec * 0.8 if timer.timeout_sec else None):
+                await ctx.updates.check()
     accounts = ctx.pool.account_statuses() if ctx.pool is not None else []
     mirror_stats: dict[str, Any] = await asyncio.to_thread(ctx.mirror.stats) if ctx.mirror is not None else {}
     syncer_status: dict[str, Any] = ctx.syncer.status() if ctx.syncer is not None else {}

@@ -237,3 +237,39 @@ async def test_only_daily_background_check_is_started_and_cancelled(tmp_path, mo
         assert result["ok"]
         assert started.is_set() == (mode == "daily")
     assert cancelled.is_set() == (mode == "daily")
+
+
+async def test_cancelled_check_keeps_cooldown_and_propagates(monkeypatch):
+    started = asyncio.Event()
+    calls = 0
+
+    async def stalled():
+        nonlocal calls
+        calls += 1
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(updates, "fetch_latest", stalled)
+    checker = UpdateChecker()
+    task = asyncio.create_task(checker.check())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(checker.check(), 1)
+    assert checker.status()["status"] == "unavailable"
+    assert calls == 1
+
+
+async def test_short_tool_timeout_preserves_diagnostics(tmp_path, monkeypatch):
+    async def offline():
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(updates, "fetch_latest", offline)
+    server, ctx, _ = make_env(tmp_path, exposed_spec="health", tool_timeout_sec=0.5)
+    try:
+        response = await call_json(server, "health", {"check_updates": True})
+        assert response["ok"] and response["data"]["updates"]["status"] == "unavailable"
+        assert response["data"]["accounts"][0]["connected"]
+    finally:
+        ctx.mirror.close()

@@ -135,12 +135,17 @@ class UpdateChecker:
         async with self._lock:
             if time.monotonic() < self._next_check:
                 return
+            release = None
             try:
-                self.release = await fetch_latest()
+                release = await fetch_latest()
             except (TimeoutError, OSError, httpx.HTTPError, ValueError, RecursionError):
-                self.release = None
-            self.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
-            self._next_check = time.monotonic() + (_CHECK_INTERVAL if self.release else _ERROR_INTERVAL)
+                pass
+            finally:
+                # Disconnecting while a request is in flight must not let clients
+                # bypass the cooldown. Cancellation still propagates to the caller.
+                self.release = release
+                self.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+                self._next_check = time.monotonic() + (_CHECK_INTERVAL if release else _ERROR_INTERVAL)
         if self._subscriptions is not None:
             try:
                 await self._subscriptions.publish(ResourceUpdated("telegram://health"))

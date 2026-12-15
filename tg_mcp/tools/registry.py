@@ -83,7 +83,9 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
             f'Use account="all" with {multi}. Other account-specific calls use the default when omitted.'
         )
     updates = (
-        "Checks disabled." if config and config.update_check == "off" else "check_updates=true checks GitHub."
+        "Update checks disabled."
+        if config and config.update_check == "off"
+        else "check_updates=true checks GitHub."
     )
     lines.append(
         f"Use `{prefix}health` for policy, connectivity, rate limits and version. {updates} Installed notes at telegram://changelog."
