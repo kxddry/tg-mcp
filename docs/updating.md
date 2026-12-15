@@ -1,0 +1,81 @@
+# Updating tg-mcp
+
+Stable releases use `vMAJOR.MINOR.PATCH` tags in [kxddry/tg-mcp](https://github.com/kxddry/tg-mcp/tags). The server can check for updates. The operator decides when to install them.
+
+## Check the running server
+
+- `health()` and `telegram://health` return `data.updates` with the running version, mode, check time, latest known version and status. Ordinary reads use local state.
+- `health(check_updates=true)` asks GitHub for public tags. A successful check includes the commit ID and a link to the source. When an update is available, `changelog_url` points to the notes at that commit.
+- `telegram://changelog` and `tg-mcp update --changelog` read the notes **bundled with the installed version**. They work offline.
+- `tg-mcp update --check --json` runs an independent check from the command line. It needs no Telegram login or environment file. A successful check exits 0 even if a newer version exists. Check `status` for `available`. Errors exit 1.
+
+| `TG_UPDATE_CHECK` | Server behavior |
+| --- | --- |
+| `manual` (default) | Check only on an explicit `health(check_updates=true)` request. |
+| `daily` | Also check in the background on startup and every 24 hours. Log available updates. |
+| `off` | Disable GitHub access for server update checks, including explicit requests. |
+
+The server shares one check across concurrent calls. It caches successes for an hour and failures for five minutes. Checks publish a change to subscribers of `telegram://health`. A restart clears the cache. Status is `not_checked`, `disabled`, `unavailable`, `up_to_date`, `available` or `ahead`. A development build can be ahead of the latest tag.
+
+## Before installing
+
+1. Read the [changelog](../CHANGELOG.md). Check the configured tools and the data paths in your environment file.
+2. Disconnect stdio clients or stop the HTTP server. Keep each session under one process.
+3. Save a private backup of your configuration, session files and databases. Use the actual paths from your configuration. For example, from a directory with the default `data/` layout and the SQLite CLI installed, run the following.
+
+```bash
+set -euo pipefail
+umask 077
+backup="$(mktemp -d "$HOME/tg-mcp-backup.XXXXXXXX")"
+for db in mirror.sqlite3 watches.sqlite3; do
+  if [[ -f "data/$db" ]]; then
+    sqlite3 -readonly "data/$db" ".backup '$backup/$db'"
+    sqlite3 -readonly "$backup/$db" 'PRAGMA integrity_check'
+  fi
+done
+printf 'Database backup in %s\n' "$backup"
+```
+
+This example copies only the databases. Keep backup directories outside all transfer roots. Check for `ok` from each integrity check.
+
+## Install from 1.3 onward
+
+For a standalone `uv tool` install, use the same OS user and tool directories as the original installation.
+
+```bash
+tg-mcp update
+tg-mcp update --apply
+tg-mcp --version
+tg-mcp doctor --offline --env-file "$HOME/.config/tg-mcp/.env"
+```
+
+For a Git checkout, use `.venv/bin/tg-mcp` in place of `tg-mcp`. The updater accepts a clean `main` branch with the official origin. It checks the annotated or lightweight tag target, verifies project metadata, fast-forwards to the selected commit and runs `uv sync --locked --inexact`. It refuses to overwrite ignored files. If Git advanced but dependency sync failed, fix the reported problem and rerun `uv sync --locked --inexact` before starting the server.
+
+For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It never starts or restarts services.
+
+## From 1.2 or earlier
+
+The `update` subcommand first ships with 1.3. Complete the [backup steps](#before-installing) first.
+
+- Set `TELEGRAM_EXPOSED_TOOLS=read-only` for the first start. An explicit `all` now enables deletion, forwarding, bot interactions and dialog changes. Enable `watch` by name if you need existing watches to resume.
+- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.0`.
+- For a clean Git checkout on `main` with the official origin, run the following from the repository root.
+
+```bash
+git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0
+git merge --ff-only --no-overwrite-ignore 'v1.3.0^{commit}'
+uv sync --locked
+.venv/bin/tg-mcp --version
+```
+
+Regenerate old `uvx` stdio snippets with `tg-mcp config --mode stdio --env-file /absolute/path/to/.env` from the installed environment. A new snippet launches the installation you just updated. Use an absolute `TG_DATA_DIR` to keep the same mirror when the client changes working directories.
+
+## After installing
+
+Run `doctor --offline` with your environment file. Reconnect the stdio client or start the service, then refresh discovery and check `health()`. The first 1.3 start migrates the mirror and rebuilds full-text search in a transaction. The first complete scan establishes dialog membership. Coverage stays conservative after pruning, and missing metadata returns as messages are read again.
+
+For rollback, stop the server. Reinstall the previous tag in a clean environment and restore its matching database backup before connecting it to Telegram. Keep the failed upgrade's database and WAL sidecars together for diagnosis.
+
+## Publishing a stable version
+
+Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile, the [changelog](../CHANGELOG.md) and installation examples in sync. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`. Tag the tested commit on `main` with a new `vMAJOR.MINOR.PATCH` and push the tag. Treat published tags as immutable. Confirm the public version with `tg-mcp update --json`.

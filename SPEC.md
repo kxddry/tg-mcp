@@ -6,11 +6,19 @@ The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbl
 
 ## Runtime and discovery
 
-- Python 3.13+, Telethon 1.46+, MCP Python SDK v2, protocol `2026-07-28`. Use `uv sync --locked`. The entry point in `cli.py` supports `init`, `config`, `doctor`, `--transport http|stdio`, host, port, log level and an environment file.
+- Python 3.13+, Telethon 1.46+, MCP Python SDK v2, protocol `2026-07-28`. Use `uv sync --locked`. The entry point in `cli.py` supports `init`, `auth`, `config`, `doctor`, `update` and `serve`. The server accepts `--transport http|stdio`, host, port, log level and an environment file. A new wizard configuration defaults to an absolute data path beside the environment file. Stdio snippets use the installed launcher.
 - `config.py` discovers account labels, session paths, expected usernames, allowed peers, paths, transport and service settings. See [.env.example](.env.example). `server.build_server` constructs `AppContext`, the client pool, mirror, rate limiter, event and resource subscription buses, optional watch dispatcher and optional speech worker. Lifespan starts the pool and syncer and drains or cancels background tasks before closing stores.
 - `transport.py` serves stateless Streamable HTTP with JSON responses on `/mcp` and a process check on `/healthz`. `stdio` uses the same server and policy. Discovery has private five-minute cache hints. Refresh client discovery after changing exposure or `TG_TOOL_PREFIX`.
 - `tools/registry.py` generates the server instructions, Pydantic tool schemas, annotations, timeout wrapper and resources. The server rejects unknown top-level arguments before dispatch and advertises closed schemas. The compact JSON representation of all 14 schemas has an 18 KiB test budget. `health` and `telegram://health` describe the effective tool set, account status, sync, worker state, memory and rate limits. `telegram://schema` and `telegram://inbox` require `sql` and unrestricted chat access.
 - Ordinary tool results start with a JSON text block containing `ok`, either `data` or `error`, and `meta`. Media can append JPEG blocks. Metadata can include account, elapsed time, timeout, returned and scanned counts, rate budget, truncation and continuation fields. Inspect per-account and per-item errors even on a successful outer response. The default call timeout is 55 seconds. A timeout does not establish whether Telegram committed a mutation.
+
+## Versions and updates
+
+`health` and `telegram://health` include `data.updates` with `current`, `latest`, `mode`, `checked_at` and `status`. `telegram://changelog` serves the packaged Markdown on every deployment. The GitHub check is a strict boolean `health(check_updates=true)`. The ordinary health tool, resource and batch step only read local status. The server exposes no install operation.
+
+`TG_UPDATE_CHECK` accepts `manual` (default), `daily` and `off`. Daily mode starts one cancellable task for startup and 24-hour checks. `updates.py` chooses the highest stable `vMAJOR.MINOR.PATCH` among the first 100 repository tags. It validates the 40-character commit ID and constructs its own links. Concurrent requests share a one-hour success cache or a five-minute failure cache per process. Completed checks publish a health resource update. Failures report `unavailable` without invalidating the rest of health.
+
+`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` upgrades a supported installation to a newer stable commit and runs the installed executable to verify the result. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
 
 ## Capabilities
 
@@ -26,7 +34,7 @@ The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbl
 | `media` | Inspect, view, sheet, transcribe, get info or explicitly enable a sandboxed download. |
 | `wait` | Poll the bounded event bus with a sequence position, restart identity and optional settling time. |
 | `batch` | Compose enabled reads with bounded fan-out, filtering, projection and references. |
-| `health` | Inspect actual availability, cost and runtime state. |
+| `health` | Inspect runtime state and version, optionally check for stable tags. |
 
 Five independent optional tools cover `draft`, `send`, `message_action`, `triage` and `watch`. Enabling one does not authorize another. Within a tool all its actions share that grant, subject to the additional transfer and cross-tool checks below.
 
@@ -74,7 +82,7 @@ Five independent optional tools cover `draft`, `send`, `message_action`, `triage
 | `transcripts` | Keyed by account, chat and message. Negative IDs distinguish stories. Only nonblank text is cached. |
 | `drafts.topic_id` | Zero represents an unscoped draft. Forum General is 1. |
 
-`messages_fts` indexes text, sender, filename, MIME, reply quote, polls, todos, counts and recent reactions, saved tags, actions and links. The tokenizer includes symbol and modifier categories for emoji. `transcripts_fts` indexes speech separately. Join each index by `rowid` to its own table. Include `account` and `chat_id` in other joins and filter `is_deleted=0` for current messages. Metadata matching is lexical, so JSON keys can match too. Use SQLite JSON functions for exact fields. The [README](README.md#mirror-and-batching) includes an executable query.
+`messages_fts` indexes text, sender, filename, MIME, reply quote, polls, todos, counts and recent reactions, saved tags, actions and links. The tokenizer includes symbol and modifier categories for emoji. `transcripts_fts` indexes speech separately. Join each index by `rowid` to its own table. Include `account` and `chat_id` in other joins and filter `is_deleted=0` for current messages. Metadata matching is lexical, so JSON keys can match too. Use SQLite JSON functions for exact fields. The [tool guide](docs/guide.md#mirror-and-batching) includes an executable query.
 
 ### Synchronization and rate budgets
 

@@ -64,6 +64,14 @@ Use stdio or keep `MCP_HOST=127.0.0.1`. A nonempty `TELEGRAM_MCP_HTTP_TOKEN` ena
 
 Use a dedicated unprivileged user, private directories, a restrictive umask and `0600` for environment files and sessions. Protect SQLite files, WAL sidecars, temporary storage, backups and logs. Retention limits active rows. Old database pages and backups may still contain deleted data. Restore from a consistent SQLite backup if an upgrade must be rolled back.
 
+## Checking and installing updates
+
+`TG_UPDATE_CHECK=manual` is the default. Only an explicit `health(check_updates=true)` contacts GitHub. `daily` also checks on startup and every 24 hours. Choose `off` to prevent server-side checks. The public tags request goes to a fixed HTTPS endpoint on `api.github.com`. GitHub sees the server's IP and a generic `tg-mcp` user agent. The request sends no Telegram metadata, tokens or local version. Redirects and environment proxies are disabled. The response is limited to 128 KiB and the check to five seconds. The server reads version and commit identifiers only. The changelog resource reads installed files.
+
+MCP cannot run the installer, even with `TELEGRAM_EXPOSED_TOOLS=all`. Only the operator's local `tg-mcp update --apply` can change the installation. It verifies the tag target with Git, pins the commit and checks the resulting executable version. A Git checkout must be clean, on `main` and able to fast-forward. A uv tool must belong to the current tool directory and use the official repository. Installing code trusts the upstream repository, GitHub, your host's Git and uv configuration and the dependency sources. Tag and commit checks do not prove publisher identity cryptographically. Use a reviewed build if you require independent provenance.
+
+Stop the server and keep a private, consistent backup before upgrading. The CLI leaves service lifecycle and rollback to the operator. Follow the [update guide](docs/updating.md).
+
 ## Reporting a vulnerability
 
 Report privately through [GitHub Security Advisories](https://github.com/kxddry/tg-mcp/security/advisories/new). Include the affected version or commit, a minimal reproduction with synthetic data, impact and any proposed mitigation. Keep credentials, session material and private Telegram content out of the report.
