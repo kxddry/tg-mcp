@@ -2,6 +2,15 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.3.1 (2026-12-15)
+
+### Fixed
+
+- Asking for Saved Messages tags on an account with no tags now returns `saved_tags: []`. The same call can still return source chats and their next cursor.
+- Empty contacts, Saved Messages sources and call histories handle Telegram's `NotModified` replies. If Telegram reports more sources or messages but omits their contents, the server reports `DIALOG_STATE_UNAVAILABLE` so clients can distinguish missing data from an empty page.
+
+This patch keeps the 1.3.0 permissions and database schema. Users upgrading from 1.2 should also review the 1.3.0 migration notes below.
+
 ## 1.3.0 (2026-12-15)
 
 ### Before you upgrade
@@ -44,4 +53,4 @@ Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintai
 - Read live dialogs, messages, profiles, stories and media. Query a local SQLite FTS5 mirror, run read pipelines and subscribe to inbox changes.
 - Manage drafts, send messages and deliver signed webhook events with chat and file access controls.
 
-[Compare 1.2.0 to 1.3.0](https://github.com/kxddry/tg-mcp/compare/v1.2.0...v1.3.0) · [Compare 1.1.0 to 1.2.0](https://github.com/kxddry/tg-mcp/compare/v1.1.0...v1.2.0) · [First release](https://github.com/kxddry/tg-mcp/tree/v1.1.0)
+[Compare 1.3.0 to 1.3.1](https://github.com/kxddry/tg-mcp/compare/v1.3.0...v1.3.1) · [Compare 1.2.0 to 1.3.0](https://github.com/kxddry/tg-mcp/compare/v1.2.0...v1.3.0) · [Compare 1.1.0 to 1.2.0](https://github.com/kxddry/tg-mcp/compare/v1.1.0...v1.2.0) · [First release](https://github.com/kxddry/tg-mcp/tree/v1.1.0)

@@ -58,12 +58,12 @@ For standalone installations, the updater checks the owning uv environment, laun
 The `update` subcommand first ships with 1.3. Complete the [backup steps](#before-installing) first.
 
 - Set `TELEGRAM_EXPOSED_TOOLS=read-only` for the first start. An explicit `all` now enables deletion, forwarding, bot interactions and dialog changes. Enable `watch` by name if you need existing watches to resume.
-- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.0`.
+- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.1`.
 - For a clean Git checkout on `main` with the official origin, run the following from the repository root.
 
 ```bash
-git fetch origin refs/tags/v1.3.0:refs/tags/v1.3.0
-git merge --ff-only --no-overwrite-ignore 'v1.3.0^{commit}'
+git fetch origin refs/tags/v1.3.1:refs/tags/v1.3.1
+git merge --ff-only --no-overwrite-ignore 'v1.3.1^{commit}'
 uv sync --locked
 .venv/bin/tg-mcp --version
 ```

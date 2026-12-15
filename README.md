@@ -22,7 +22,7 @@ That's the actual JPEG from one `media(action="inspect")` call on a synthetic cl
 Get [uv](https://docs.astral.sh/uv/), Git and an API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Sign in with your Telegram user account by phone or QR. Install `ffmpeg` and `ffprobe` for video grids and audio extraction.
 
 ```bash
-uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.0
+uv tool install git+https://github.com/kxddry/tg-mcp@v1.3.1
 umask 077
 mkdir -p "$HOME/.config/tg-mcp"
 cd "$HOME/.config/tg-mcp"
