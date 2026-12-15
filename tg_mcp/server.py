@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -132,14 +133,20 @@ def build_server(
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer[AppContext]) -> AsyncGenerator[AppContext]:
+        update_task = None
         try:
             if webhooks is not None:
                 await webhooks.start()
             await pool.start()
             if start_syncer:
                 await syncer.start()
+            if config.update_check == "daily":
+                update_task = asyncio.create_task(ctx.updates.monitor(), name="tg-update-check")
             yield ctx
         finally:
+            if update_task is not None:
+                update_task.cancel()
+                await asyncio.gather(update_task, return_exceptions=True)
             try:
                 await syncer.stop()
             except Exception:

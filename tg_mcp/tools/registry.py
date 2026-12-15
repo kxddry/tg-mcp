@@ -32,6 +32,7 @@ from tg_mcp.tools.triage import tg_triage_impl
 from tg_mcp.tools.wait_tools import tg_wait_impl
 from tg_mcp.tools.watch_tools import tg_watch_impl
 from tg_mcp.tools.write_tools import tg_draft_impl, tg_send_impl
+from tg_mcp.updates import changelog
 
 
 def _compact_optional(schema: dict[str, Any]) -> None:
@@ -81,7 +82,12 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         lines.append(
             f'Use account="all" with {multi}. Other account-specific calls use the default when omitted.'
         )
-    lines.append(f"Check `{prefix}health` for connectivity, policy, transcription and rate budgets.")
+    updates = (
+        "Checks disabled." if config and config.update_check == "off" else "check_updates=true checks GitHub."
+    )
+    lines.append(
+        f"Use `{prefix}health` for policy, connectivity, rate limits and version. {updates} Installed notes at telegram://changelog."
+    )
     if "sql" in enabled:
         lines.extend(
             [
@@ -568,22 +574,22 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
     if "health" in exposed:
         health_name = ctx.config.tool_name("health")
 
+        check_enabled = ctx.config.update_check != "off"
+
         @server.tool(
             name=health_name,
-            description=(
-                "Show accounts, mirror coverage, rate budgets, enabled tools, STT, watches, uptime and process "
-                "RSS."
-            ),
+            description="Accounts, mirror, limits, policy, STT, watches, RSS and version. "
+            + ("check_updates queries GitHub." if check_enabled else "Update checks disabled."),
             annotations=ToolAnnotations(
                 read_only_hint=True,
                 destructive_hint=False,
                 idempotent_hint=True,
-                open_world_hint=False,
+                open_world_hint=check_enabled,
             ),
             structured_output=False,
         )
-        async def health_tool() -> str:
-            return await _run_tool(ctx, tg_health_impl)
+        async def health_tool(check_updates: StrictBool = False) -> str:
+            return await _run_tool(ctx, tg_health_impl, check_updates=check_updates)
 
         registered.append(health_name)
 
@@ -998,7 +1004,7 @@ def register_resources(server: MCPServer[Any], ctx: AppContext) -> list[str]:
         name="telegram_health",
         description=(
             "Live server diagnostics: connected accounts, mirror stats, syncer status, "
-            "FloodGate budgets, and active security policy."
+            "FloodGate budgets, policy and cached update status."
         ),
         mime_type="application/json",
     )
@@ -1006,6 +1012,17 @@ def register_resources(server: MCPServer[Any], ctx: AppContext) -> list[str]:
         return await _run_tool(ctx, tg_health_impl)
 
     registered.append("telegram://health")
+
+    @server.resource(
+        "telegram://changelog",
+        name="telegram_changelog",
+        description="Release notes and upgrade guidance bundled with the running server.",
+        mime_type="text/markdown",
+    )
+    async def telegram_changelog_resource() -> str:
+        return await asyncio.to_thread(changelog)
+
+    registered.append("telegram://changelog")
 
     if "sql" in ctx.config.security.registered_tools and not ctx.policy.enabled:
 

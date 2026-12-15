@@ -132,6 +132,7 @@ class AppConfig:
     connection_check_interval_sec: float = 60.0
     env_file: Path | None = None
     session_dir: Path = field(default_factory=Path.cwd)
+    update_check: str = "manual"
 
     def account_map(self) -> dict[str, AccountConfig]:
         return {a.label: a for a in self.accounts}
@@ -410,6 +411,9 @@ def load_config(
         default_account = accounts[0].label
 
     tool_prefix = parse_tool_prefix(merged.get("TG_TOOL_PREFIX"))
+    update_check = merged.get("TG_UPDATE_CHECK", "").strip().lower() or "manual"
+    if update_check not in {"manual", "daily", "off"}:
+        raise ValueError("TG_UPDATE_CHECK must be manual, daily or off.")
     exposed_tools, allow_download, allow_file_send = parse_exposed_tools(
         merged.get("TELEGRAM_EXPOSED_TOOLS"),
         tool_prefix=tool_prefix,
@@ -516,4 +520,5 @@ def load_config(
         connection_check_interval_sec=float(merged.get("TELEGRAM_CONNECTION_CHECK_INTERVAL", "60")),
         env_file=resolved_env_file,
         session_dir=session_dir,
+        update_check=update_check,
     )

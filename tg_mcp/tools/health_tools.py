@@ -32,7 +32,9 @@ def _rss_mb() -> float:
     return round(usage / 1024.0, 2)
 
 
-async def tg_health_impl(ctx: AppContext, *, timer: CallTimer) -> str:
+async def tg_health_impl(ctx: AppContext, *, timer: CallTimer, check_updates: bool = False) -> str:
+    if check_updates:
+        await ctx.updates.check()
     accounts = ctx.pool.account_statuses() if ctx.pool is not None else []
     mirror_stats: dict[str, Any] = await asyncio.to_thread(ctx.mirror.stats) if ctx.mirror is not None else {}
     syncer_status: dict[str, Any] = ctx.syncer.status() if ctx.syncer is not None else {}
@@ -51,6 +53,7 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer) -> str:
         buffered_events = 0
 
     data: dict[str, Any] = {
+        "updates": ctx.updates.status(),
         "default_account": ctx.config.default_account,
         "accounts": accounts,
         "mirror": mirror_stats,

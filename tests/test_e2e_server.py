@@ -32,6 +32,7 @@ from telethon import events, utils
 from telethon.helpers import TotalList
 from telethon.tl import functions, types
 
+from tg_mcp import __version__
 from tg_mcp.config import (
     ALL_TOOLS,
     READ_TOOLS,
@@ -1210,7 +1211,7 @@ class TestLifespanAuthAndHandshake:
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
-                        "openWorldHint": False,
+                        "openWorldHint": True,
                     },
                     "draft": {
                         "readOnlyHint": False,
@@ -2420,7 +2421,12 @@ class TestMcpV2ProtocolResourcesAndSubscriptions:
                 assert res_list["ttlMs"] == 300_000
                 assert res_list["cacheScope"] == "private"
                 uris = {r["uri"] for r in res_list["resources"]}
-                assert uris == {"telegram://health", "telegram://schema", "telegram://inbox"}
+                assert uris == {
+                    "telegram://health",
+                    "telegram://changelog",
+                    "telegram://schema",
+                    "telegram://inbox",
+                }
 
                 # 4. resources/read telegram://health
                 r_health = await http.post(
@@ -2443,6 +2449,27 @@ class TestMcpV2ProtocolResourcesAndSubscriptions:
                 health_payload = json.loads(health_content["text"])
                 assert health_payload["ok"] is True
                 assert health_payload["data"]["default_account"] == "main"
+                assert health_payload["data"]["updates"]["current"] == __version__
+                assert health_payload["data"]["updates"]["status"] == "not_checked"
+
+                notes = await http.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": "changelog",
+                        "method": "resources/read",
+                        "params": {"uri": "telegram://changelog", "_meta": _META_2026_07_28},
+                    },
+                    headers={
+                        **headers_2026,
+                        "Mcp-Method": "resources/read",
+                        "Mcp-Name": "telegram://changelog",
+                    },
+                )
+                assert notes.status_code == 200
+                entry = notes.json()["result"]["contents"][0]
+                assert entry["mimeType"] == "text/markdown"
+                assert f"## {__version__} (" in entry["text"]
 
                 # 5. resources/read telegram://schema
                 r_schema = await http.post(
@@ -2534,7 +2561,7 @@ class TestMcpV2ProtocolResourcesAndSubscriptions:
                 )
                 assert r_res_list.status_code == 200
                 uris = {r["uri"] for r in r_res_list.json()["result"]["resources"]}
-                assert uris == {"telegram://health"}
+                assert uris == {"telegram://health", "telegram://changelog"}
                 assert "telegram://schema" not in uris
                 assert "telegram://inbox" not in uris
 

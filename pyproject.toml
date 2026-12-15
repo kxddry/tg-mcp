@@ -40,6 +40,7 @@ dependencies = [
     "pillow>=13.0.0",
     "pypdf>=7.0.0",
     "defusedxml>=0.7.1",
+    "packaging>=25.0",
 ]
 
 [project.urls]
@@ -66,7 +67,7 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 module-name = "tg_mcp"
-source-include = [".env.example", ".python-version", "Dockerfile", "SECURITY.md", "SPEC.md", "tests/*.py", "uv.lock"]
+source-include = [".env.example", ".python-version", "Dockerfile", "CHANGELOG.md", "SECURITY.md", "SPEC.md", "tests/*.py", "uv.lock"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

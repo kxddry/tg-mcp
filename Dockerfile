@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project
 
 # Copy project source and install tg-mcp into /app/.venv.
-COPY README.md LICENSE ./
+COPY README.md CHANGELOG.md LICENSE ./
 COPY tg_mcp ./tg_mcp
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable

@@ -15,6 +15,7 @@ from tg_mcp.audit import AuditLogger
 from tg_mcp.config import AppConfig
 from tg_mcp.cursors import Cursors
 from tg_mcp.security import ChatAccessPolicy, PathSandbox
+from tg_mcp.updates import UpdateChecker
 
 
 @dataclass
@@ -34,11 +35,15 @@ class AppContext:
     cursors: Cursors = field(default_factory=Cursors)
     decode_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     folder_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    updates: UpdateChecker = field(init=False)
     _decoder: ThreadPoolExecutor = field(
         default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="tg-decode"),
         init=False,
         repr=False,
     )
+
+    def __post_init__(self) -> None:
+        self.updates = UpdateChecker(self.config.update_check, self.subscriptions)
 
     async def decode[T](self, fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
         """Reuse one allocator for large images and share the memory budget with FFmpeg."""

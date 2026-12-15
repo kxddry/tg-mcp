@@ -1973,7 +1973,8 @@ async def test_registered_tools_match_health_resources_and_instructions(tmp_path
 
     srv, ctx, c = make_env(tmp_path, exposed_spec=spec, allowed_chats=rules, tool_prefix="tg_")
     try:
-        assert register_resources(srv, ctx) == ["telegram://health"]
+        assert register_resources(srv, ctx) == ["telegram://health", "telegram://changelog"]
+        assert "telegram://changelog" in srv.instructions
         tools = {t.name for t in await srv.list_tools()}
         health = await call_json(srv, "tg_health", {})
         assert set(health["data"]["security"]["exposed_tools"]) == tools
