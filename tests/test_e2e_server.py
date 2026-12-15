@@ -864,7 +864,7 @@ class RealisticFakeTelegramClient:
             key = (cid, top_id)
             if request.message:
                 self._drafts[key] = FakeDraftRecord(
-                    entity=peer,
+                    entity=self.entities_by_id[cid],
                     chat_id=cid,
                     message=request.message,
                     date=datetime.now(UTC),

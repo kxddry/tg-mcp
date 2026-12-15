@@ -142,3 +142,46 @@ async def test_send_refuses_audit_failure_wrong_chat_and_disallowed_side_effect(
         assert result["error"]["code"] == code
     assert not c.sent_messages and not c.saved_drafts
     other.mirror.close()
+
+
+async def test_rejected_draft_update_preserves_cached_draft_and_successful_send(tmp_path):
+    srv, ctx, client = make_env(tmp_path)
+    client.entities[201] = t.User(201, access_hash=15)
+    target = {"chat": 201}
+    assert (await call_json(srv, "draft", {**target, "action": "save", "text": "old draft"}))["ok"]
+
+    async def reject(req, default):
+        assert isinstance(req, fn.messages.SaveDraftRequest)
+        assert req.peer.user_id == 201 and bytes(req)
+        return False
+
+    _install_hooked_client(ctx, reject)
+    for args in ({"action": "save", "text": "new draft"}, {"action": "clear"}):
+        result = await call_json(srv, "draft", {**target, **args})
+        assert result["error"]["code"] == "WRITE_REJECTED"
+
+    sent = await call_json(srv, "send", {**target, "text": "delivered", "clear_draft": True})
+    assert sent["data"]["sent"] and not sent["data"]["draft_cleared"]
+    row = ctx.mirror._conn.execute("SELECT text FROM drafts WHERE chat_id=201").fetchone()
+    assert row[0] == "old draft"
+    log = [json.loads(line) for line in ctx.audit.path.read_text().splitlines()]
+    assert [r["ok"] for r in log if r["tool"] == "draft"] == [None, True, None, False, None, False]
+    ctx.mirror.close()
+
+
+@pytest.mark.parametrize(
+    "tool,args", [("draft", {"action": "save", "text": "x"}), ("send", {"msg_id": 8, "reaction": "👍"})]
+)
+async def test_reactions_and_drafts_reject_changed_input_peer(tmp_path, tool, args):
+    srv, ctx, c = make_env(tmp_path)
+    c.entities[201] = t.User(201, access_hash=15)
+    c.messages_by_chat[201] = [NS(id=8, chat_id=201)]
+
+    async def wrong_peer(entity):
+        return t.InputPeerUser(202, 77)
+
+    c.get_input_entity = wrong_peer
+    result = await call_json(srv, tool, {"chat": 201, **args})
+    assert result["error"]["code"] == "PEER_MISMATCH"
+    assert not c.saved_drafts and not c.sent_reactions
+    ctx.mirror.close()

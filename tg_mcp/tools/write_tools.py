@@ -261,10 +261,8 @@ async def _send_reaction_request(
     reactions: list[Any],
     big: bool = False,
 ) -> Any:
-    get_input = getattr(client, "get_input_entity", None)
-    peer = await get_input(entity) if callable(get_input) else entity
     request = functions.messages.SendReactionRequest(
-        peer=peer,
+        peer=await input_peer(client, entity),
         msg_id=int(msg_id),
         big=True if big else None,
         reaction=reactions,
@@ -435,6 +433,23 @@ async def _send_files(
     result = await client(request)
     ids = sent_ids(result, [m.random_id for m in group])
     return _extract_sent_message(client, request, result, peer), ids
+
+
+async def _save_draft(
+    client: Any,
+    entity: Any,
+    reply: types.InputReplyToMessage | None,
+    message: str = "",
+    entities: list[Any] | None = None,
+) -> None:
+    request = functions.messages.SaveDraftRequest(
+        peer=await input_peer(client, entity),
+        message=message,
+        reply_to=reply,
+        entities=entities,
+    )
+    if await client(request) is not True:
+        raise TgMcpError("WRITE_REJECTED", "Telegram did not confirm the draft update.")
 
 
 async def tg_draft_impl(
@@ -625,23 +640,7 @@ async def tg_draft_impl(
             tool="draft", action=act, account=label, chat_id=cid, ok=None, detail={"topic_id": topic_id}
         )
         reply_header = _build_draft_reply(reply_to if act == "save" else None, topic_id, is_forum=is_forum)
-        if act == "save":
-            await client(
-                functions.messages.SaveDraftRequest(
-                    peer=entity,
-                    message=draft_msg,
-                    reply_to=reply_header,
-                    entities=draft_entities,
-                )
-            )
-        else:
-            await client(
-                functions.messages.SaveDraftRequest(
-                    peer=entity,
-                    message="",
-                    reply_to=reply_header,
-                )
-            )
+        await _save_draft(client, entity, reply_header, draft_msg, draft_entities)
 
         if act == "save":
             now_iso = utc_iso(datetime.now(UTC))
@@ -947,16 +946,8 @@ async def tg_send_impl(
             try:
                 await ctx.floodgate.acquire(label, "draft", peer_key=str(cid))
                 if callable(client):
-                    get_input = getattr(client, "get_input_entity", None)
-                    input_peer = await get_input(entity) if callable(get_input) else entity
                     draft_reply = _build_draft_reply(None, topic_id, is_forum=is_forum)
-                    await client(
-                        functions.messages.SaveDraftRequest(
-                            peer=input_peer,
-                            message="",
-                            reply_to=draft_reply,
-                        )
-                    )
+                    await _save_draft(client, entity, draft_reply)
                     if cid is not None:
                         await _sync_draft_delete(ctx.mirror, label, cid, topic_id, is_forum=is_forum)
                     draft_cleared = True
