@@ -1154,74 +1154,74 @@ class TestLifespanAuthAndHandshake:
 
                 # Clean ToolAnnotations check on all 10 tools
                 expected_annotations: dict[str, dict[str, bool]] = {
-                    "tg_sql": {
+                    "sql": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": False,
                     },
-                    "tg_chats": {
+                    "chats": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_messages": {
+                    "messages": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_search": {
+                    "search": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_people": {
+                    "people": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_media": {
+                    "media": {
                         # allow_media_download=True -> readOnlyHint is False
                         "readOnlyHint": False,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_wait": {
+                    "wait": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_batch": {
+                    "batch": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_health": {
+                    "health": {
                         "readOnlyHint": True,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": False,
                     },
-                    "tg_draft": {
+                    "draft": {
                         "readOnlyHint": False,
                         "destructiveHint": False,
                         "idempotentHint": True,
                         "openWorldHint": True,
                     },
-                    "tg_send": {
+                    "send": {
                         "readOnlyHint": False,
                         "destructiveHint": False,
                         "idempotentHint": False,
                         "openWorldHint": True,
                     },
-                    "tg_watch": {
+                    "watch": {
                         "readOnlyHint": False,
                         "destructiveHint": False,
                         "idempotentHint": False,
@@ -1266,7 +1266,7 @@ class TestStatelessDirectCalls:
                         "jsonrpc": "2.0",
                         "id": 101,
                         "method": "tools/call",
-                        "params": {"name": "tg_health", "arguments": {}},
+                        "params": {"name": "health", "arguments": {}},
                     },
                     headers=MCP_HEADERS,
                 )
@@ -1288,7 +1288,7 @@ class TestStatelessDirectCalls:
                             "id": 102,
                             "method": "tools/call",
                             "params": {
-                                "name": "tg_chats",
+                                "name": "chats",
                                 "arguments": {"limit": 10},
                             },
                         },
@@ -1345,7 +1345,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # -----------------------------------------------------------
                 # 1. tg_health: connected accounts, mirror stats, syncer, FloodGate
                 # -----------------------------------------------------------
-                health = await call_tool_json(http, "tg_health", {}, req_id=next_id())
+                health = await call_tool_json(http, "health", {}, req_id=next_id())
                 assert health["ok"] is True
                 hdata = health["data"]
 
@@ -1402,7 +1402,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # -----------------------------------------------------------
                 chats_list = await call_tool_json(
                     http,
-                    "tg_chats",
+                    "chats",
                     {"include_last_message": True, "limit": 20, "sync_to_db": True},
                     req_id=next_id(),
                 )
@@ -1419,7 +1419,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Single-chat inspect with include=["full"]
                 chat_inspect = await call_tool_json(
                     http,
-                    "tg_chats",
+                    "chats",
                     {"chat": fake_client.work_group_id, "include": ["full"]},
                     req_id=next_id(),
                 )
@@ -1438,7 +1438,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Confirm muted channel's older msg 301 is NOT yet in mirror (boot sync skipped muted backfill)
                 pre_check = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": "SELECT msg_id FROM messages WHERE chat_id = ? AND msg_id = ?",
                         "params": [fake_client.muted_channel_id, 301],
@@ -1450,7 +1450,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 muted_msgs = await call_tool_json(
                     http,
-                    "tg_messages",
+                    "messages",
                     {"chat": fake_client.muted_channel_id, "limit": 10, "sync_to_db": True},
                     req_id=next_id(),
                 )
@@ -1464,7 +1464,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Also fetch Alice DM messages
                 alice_msgs = await call_tool_json(
                     http,
-                    "tg_messages",
+                    "messages",
                     {"chat": fake_client.alice_id, "limit": 10, "sync_to_db": True},
                     req_id=next_id(),
                 )
@@ -1476,7 +1476,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # -----------------------------------------------------------
                 join_res = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": (
                             "SELECT c.title, c.chat_type, m.msg_id, m.text "
@@ -1502,7 +1502,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Cyrillic FTS5 MATCH query against synced + upserted messages
                 fts_res = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": (
                             "SELECT c.title, m.msg_id, m.text "
@@ -1523,7 +1523,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Read-only SQL guard blocks writes
                 sql_write = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {"sql": "DELETE FROM messages WHERE msg_id = 101"},
                     req_id=next_id(),
                 )
@@ -1536,7 +1536,7 @@ class TestFullTenToolWorkflowOverHttp:
                 wait_task = asyncio.create_task(
                     call_tool_json(
                         http,
-                        "tg_wait",
+                        "wait",
                         {
                             "account": "main",
                             "after_seq": -1,
@@ -1585,7 +1585,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Immediately query SQLite mirror via tg_sql + Cyrillic FTS5
                 live_sql = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": (
                             "SELECT m.msg_id, m.text, c.last_msg_id "
@@ -1620,7 +1620,7 @@ class TestFullTenToolWorkflowOverHttp:
                 )
                 resume_wait = await call_tool_json(
                     http,
-                    "tg_wait",
+                    "wait",
                     {
                         "account": "main",
                         "after_seq": last_seq,
@@ -1640,7 +1640,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Confirm FTS5 updated for edited message and is_deleted=1 set for deleted message
                 fts_edited = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": (
                             "SELECT m.msg_id, m.text "
@@ -1655,7 +1655,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 del_check = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {
                         "sql": "SELECT is_deleted FROM messages WHERE chat_id = ? AND msg_id = ?",
                         "params": [fake_client.alice_id, emitted_2.id],
@@ -1669,7 +1669,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # -----------------------------------------------------------
                 p_resolve = await call_tool_json(
                     http,
-                    "tg_people",
+                    "people",
                     {"action": "resolve", "query": "@alice_dev"},
                     req_id=next_id(),
                 )
@@ -1682,7 +1682,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 p_profile = await call_tool_json(
                     http,
-                    "tg_people",
+                    "people",
                     {"action": "profile", "query": "@alice_dev"},
                     req_id=next_id(),
                 )
@@ -1693,7 +1693,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 p_photos = await call_tool_json(
                     http,
-                    "tg_people",
+                    "people",
                     {"action": "photos", "query": "@alice_dev"},
                     req_id=next_id(),
                 )
@@ -1705,7 +1705,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 p_stories = await call_tool_json(
                     http,
-                    "tg_people",
+                    "people",
                     {"action": "stories", "query": "@alice_dev", "story_scope": "active"},
                     req_id=next_id(),
                 )
@@ -1721,7 +1721,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 p_feed = await call_tool_json(
                     http,
-                    "tg_people",
+                    "people",
                     {"action": "stories", "story_scope": "feed"},
                     req_id=next_id(),
                 )
@@ -1734,7 +1734,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # -----------------------------------------------------------
                 view_raw = await call_tool_raw(
                     http,
-                    "tg_media",
+                    "media",
                     {"chat": fake_client.alice_id, "msg_id": 102, "action": "view"},
                     req_id=next_id(),
                 )
@@ -1762,7 +1762,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Contact sheet over HTTP also returns text JSON + inline JPEG
                 sheet_raw = await call_tool_raw(
                     http,
-                    "tg_media",
+                    "media",
                     {"chat": fake_client.alice_id, "story_ids": [77], "action": "sheet"},
                     req_id=next_id(),
                 )
@@ -1777,7 +1777,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Download media into sandboxed subdir
                 dl_res = await call_tool_json(
                     http,
-                    "tg_media",
+                    "media",
                     {
                         "chat": fake_client.alice_id,
                         "msg_id": 102,
@@ -1796,7 +1796,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Download traversal rejected cleanly
                 dl_escape = await call_tool_json(
                     http,
-                    "tg_media",
+                    "media",
                     {
                         "chat": fake_client.alice_id,
                         "msg_id": 102,
@@ -1818,7 +1818,7 @@ class TestFullTenToolWorkflowOverHttp:
                 )
                 check_res = await call_tool_json(
                     http,
-                    "tg_search",
+                    "search",
                     {"query": "Python", "scope": "public_posts", "check_only": True},
                     req_id=next_id(),
                 )
@@ -1840,7 +1840,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Actual search spends a free slot and returns public posts + pagination cursor
                 pub_res = await call_tool_json(
                     http,
-                    "tg_search",
+                    "search",
                     {"query": "Python", "scope": "public_posts", "check_only": False, "limit": 5},
                     req_id=next_id(),
                 )
@@ -1860,7 +1860,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Paginate using next_cursor
                 pub_page2 = await call_tool_json(
                     http,
-                    "tg_search",
+                    "search",
                     {
                         "query": "Python",
                         "scope": "public_posts",
@@ -1890,7 +1890,7 @@ class TestFullTenToolWorkflowOverHttp:
                 )
                 stars_guard = await call_tool_json(
                     http,
-                    "tg_search",
+                    "search",
                     {"query": "Python", "scope": "public_posts", "check_only": False},
                     req_id=next_id(),
                 )
@@ -1911,7 +1911,7 @@ class TestFullTenToolWorkflowOverHttp:
                 draft_secret_text = "Черновик ответа: секретный_маркер_черновика_777"
                 d_save = await call_tool_json(
                     http,
-                    "tg_draft",
+                    "draft",
                     {
                         "action": "save",
                         "chat": fake_client.alice_id,
@@ -1927,7 +1927,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 d_list1 = await call_tool_json(
                     http,
-                    "tg_draft",
+                    "draft",
                     {"action": "list"},
                     req_id=next_id(),
                 )
@@ -1940,7 +1940,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Draft also mirrored into SQLite drafts table
                 draft_sql = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {"sql": "SELECT chat_id, text, reply_to_id FROM drafts"},
                     req_id=next_id(),
                 )
@@ -1949,7 +1949,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 d_clear = await call_tool_json(
                     http,
-                    "tg_draft",
+                    "draft",
                     {"action": "clear", "chat": fake_client.alice_id},
                     req_id=next_id(),
                 )
@@ -1959,7 +1959,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Draft immediately removed from SQLite mirror before list is called
                 draft_sql_after = await call_tool_json(
                     http,
-                    "tg_sql",
+                    "sql",
                     {"sql": "SELECT chat_id FROM drafts"},
                     req_id=next_id(),
                 )
@@ -1968,7 +1968,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 d_list2 = await call_tool_json(
                     http,
-                    "tg_draft",
+                    "draft",
                     {"action": "list"},
                     req_id=next_id(),
                 )
@@ -1981,7 +1981,7 @@ class TestFullTenToolWorkflowOverHttp:
                 msg_secret_text = "Отчёт готов: приватный_текст_сообщения_999"
                 s_text = await call_tool_json(
                     http,
-                    "tg_send",
+                    "send",
                     {
                         "chat": fake_client.alice_id,
                         "text": msg_secret_text,
@@ -1999,7 +1999,7 @@ class TestFullTenToolWorkflowOverHttp:
 
                 s_file = await call_tool_json(
                     http,
-                    "tg_send",
+                    "send",
                     {
                         "chat": fake_client.alice_id,
                         "file_path": str(allowed_file),
@@ -2016,7 +2016,7 @@ class TestFullTenToolWorkflowOverHttp:
                 # Outside-root file path MUST be rejected cleanly before sending
                 s_bad_file = await call_tool_json(
                     http,
-                    "tg_send",
+                    "send",
                     {
                         "chat": fake_client.alice_id,
                         "file_path": str(outside_file),
@@ -2035,11 +2035,11 @@ class TestFullTenToolWorkflowOverHttp:
 
                 entries = read_audit_lines(audit_path)
                 assert [(e["tool"], e["action"], e["ok"]) for e in entries] == [
-                    ("tg_draft", "save", True),
-                    ("tg_draft", "clear", True),
-                    ("tg_send", "send_message", True),
-                    ("tg_send", "send_file", True),
-                    ("tg_send", "send_file", False),
+                    ("draft", "save", True),
+                    ("draft", "clear", True),
+                    ("send", "send_message", True),
+                    ("send", "send_file", True),
+                    ("send", "send_file", False),
                 ]
                 assert entries[0]["detail"]["chars"] == len(draft_secret_text)
                 assert entries[2]["detail"]["message_id"] == s_text["data"]["message_id"]
@@ -2072,14 +2072,14 @@ class TestSecurityPoliciesOverHttp:
                 assert r_list.status_code == 200
                 tools = {t["name"]: t for t in r_list.json()["result"]["tools"]}
                 assert set(tools.keys()) == set(READ_TOOLS)
-                assert "tg_draft" not in tools
-                assert "tg_send" not in tools
+                assert "draft" not in tools
+                assert "send" not in tools
                 # In read-only mode, allow_media_download=False so tg_media is readOnlyHint=True
-                assert tools["tg_media"]["annotations"]["readOnlyHint"] is True
+                assert tools["media"]["annotations"]["readOnlyHint"] is True
 
                 dl_blocked = await call_tool_json(
                     http,
-                    "tg_media",
+                    "media",
                     {"chat": 2001, "msg_id": 102, "action": "download"},
                     req_id=2,
                 )
@@ -2116,14 +2116,14 @@ class TestSecurityPoliciesOverHttp:
                 )
                 assert listed.status_code == 200
                 listed_names = {t["name"] for t in listed.json()["result"]["tools"]}
-                assert "tg_sql" not in listed_names
+                assert "sql" not in listed_names
                 sql_call = await http.post(
                     "/mcp",
                     json={
                         "jsonrpc": "2.0",
                         "id": 101,
                         "method": "tools/call",
-                        "params": {"name": "tg_sql", "arguments": {"sql": "SELECT 1"}},
+                        "params": {"name": "sql", "arguments": {"sql": "SELECT 1"}},
                     },
                     headers=MCP_HEADERS,
                 )
@@ -2131,14 +2131,14 @@ class TestSecurityPoliciesOverHttp:
                 assert sql_call.json()["result"]["isError"] is True
 
                 # tg_chats only exposes Alice (2001)
-                chats_res = await call_tool_json(http, "tg_chats", {"limit": 20}, req_id=2)
+                chats_res = await call_tool_json(http, "chats", {"limit": 20}, req_id=2)
                 assert chats_res["ok"] is True
                 assert [c["id"] for c in chats_res["data"]["chats"]] == [fake_client.alice_id]
 
                 # tg_messages on disallowed chat is rejected
                 msg_denied = await call_tool_json(
                     http,
-                    "tg_messages",
+                    "messages",
                     {"chat": fake_client.work_group_id},
                     req_id=3,
                 )
@@ -2148,7 +2148,7 @@ class TestSecurityPoliciesOverHttp:
                 # tg_send on disallowed chat is rejected & audited
                 send_denied = await call_tool_json(
                     http,
-                    "tg_send",
+                    "send",
                     {"chat": fake_client.work_group_id, "text": "blocked"},
                     req_id=4,
                 )
@@ -2177,7 +2177,7 @@ class TestSecurityPoliciesOverHttp:
                 )
                 wait_res = await call_tool_json(
                     http,
-                    "tg_wait",
+                    "wait",
                     {"after_seq": seq_before, "timeout": 1.0, "include_text": True},
                     req_id=5,
                 )
@@ -2223,7 +2223,7 @@ class TestCleanLifespanShutdown:
                     transport=httpx.ASGITransport(app=app),
                     base_url=BASE_URL,
                 ) as http:
-                    res = await call_tool_json(http, "tg_health", {})
+                    res = await call_tool_json(http, "health", {})
                     assert res["ok"] is True
 
             # Give the event loop a tick to finalize any cancelled callbacks
@@ -2314,7 +2314,7 @@ class TestMcpV2ProtocolResourcesAndSubscriptions:
                 assert tools_res["ttlMs"] == 300_000
                 assert tools_res["cacheScope"] == "private"
                 by_name = {t["name"]: t for t in tools_res["tools"]}
-                assert by_name["tg_sql"]["annotations"] == {
+                assert by_name["sql"]["annotations"] == {
                     "readOnlyHint": True,
                     "destructiveHint": False,
                     "idempotentHint": True,

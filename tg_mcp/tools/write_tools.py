@@ -1,4 +1,4 @@
-"""Write-boundary MCP tool implementations: tg_draft and tg_send."""
+"""Write-boundary MCP tool implementations: draft and send."""
 
 from __future__ import annotations
 
@@ -480,7 +480,7 @@ async def tg_draft_impl(
     reply_to: int | None = None,
     topic_id: int | None = None,
 ) -> str:
-    require_tool_enabled(ctx.config.security, "tg_draft")
+    require_tool_enabled(ctx.config.security, "draft")
     act = (action or "list").strip().lower()
     if act not in {"list", "save", "clear"}:
         raise TgMcpError("INVALID_ARGUMENT", f"Unsupported action '{action}'. Use list, save, or clear.")
@@ -707,7 +707,7 @@ async def tg_draft_impl(
                 )
             await _audit_log(
                 ctx,
-                tool="tg_draft",
+                tool="draft",
                 action="save",
                 account=label,
                 chat_id=cid,
@@ -725,7 +725,7 @@ async def tg_draft_impl(
             await _sync_draft_delete(ctx.mirror, label, cid, topic_id, is_forum=is_forum)
         await _audit_log(
             ctx,
-            tool="tg_draft",
+            tool="draft",
             action="clear",
             account=label,
             chat_id=cid,
@@ -742,7 +742,7 @@ async def tg_draft_impl(
         err = unwrap_error(exc, account=label, category="draft", floodgate=ctx.floodgate)
         await _audit_log(
             ctx,
-            tool="tg_draft",
+            tool="draft",
             action=act,
             account=label,
             chat_id=cid if cid is not None else chat,
@@ -767,7 +767,7 @@ async def tg_send_impl(
     schedule_at: str | None = None,
     clear_draft: bool = False,
 ) -> str:
-    require_tool_enabled(ctx.config.security, "tg_send")
+    require_tool_enabled(ctx.config.security, "send")
     action_name = "send_file" if file_path else "send_message"
     label = account or ctx.config.default_account
     cid: int | None = None
@@ -871,7 +871,7 @@ async def tg_send_impl(
 
         await _audit_log(
             ctx,
-            tool="tg_send",
+            tool="send",
             action=action_name,
             account=label,
             chat_id=cid,
@@ -916,7 +916,7 @@ async def tg_send_impl(
         err = unwrap_error(exc, account=label, category="write", floodgate=ctx.floodgate)
         await _audit_log(
             ctx,
-            tool="tg_send",
+            tool="send",
             action=action_name,
             account=label,
             chat_id=cid if cid is not None else chat,

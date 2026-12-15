@@ -1,6 +1,6 @@
 [project]
 name = "tg-mcp"
-version = "1.1.0"
+version = "1.2.0"
 description = "Agent-first Telegram MCP server (MCP SDK v2 / 2026-07-28): 12 wide tools, SQLite FTS5 mirror, declarative batching, and debounced webhook watches"
 readme = "README.md"
 license = "MIT"

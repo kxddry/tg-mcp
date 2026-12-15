@@ -1211,7 +1211,7 @@ class WebhookDispatcher:
             if delivered:
                 self._store.mark_fired(watch_id, disable=is_one_shot, error=None)
                 self._audit.log(
-                    tool="tg_watch",
+                    tool="watch",
                     action="fire",
                     account=account,
                     chat_id=chat_id,
@@ -1229,7 +1229,7 @@ class WebhookDispatcher:
             else:
                 self._store.mark_fired(watch_id, disable=False, error=error or "delivery failed")
                 self._audit.log(
-                    tool="tg_watch",
+                    tool="watch",
                     action="fire",
                     account=account,
                     chat_id=chat_id,
@@ -1289,7 +1289,7 @@ class WebhookDispatcher:
 
         redacted_url = redact_webhook_url(str(watch["webhook_url"]))
         self._audit.log(
-            tool="tg_watch",
+            tool="watch",
             action="test",
             account=account,
             chat_id=chat_id,

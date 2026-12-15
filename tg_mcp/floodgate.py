@@ -296,7 +296,7 @@ class FloodGate:
             return self._snapshot_locked(account, category, now)
 
     def status_all(self) -> dict[str, dict[str, dict[str, Any]]]:
-        """Return visible quota status for all known accounts and categories (for `tg_health`)."""
+        """Return visible quota status for all known accounts and categories (for `health`)."""
         with self._lock:
             now = self._clock()
             # Opportunistically clean expired peer windows to keep long-running memory flat.

@@ -1,4 +1,4 @@
-"""Bounded in-memory live EventBus for Telethon updates and `tg_wait`."""
+"""Bounded in-memory live EventBus for Telethon updates and `wait`."""
 
 from __future__ import annotations
 

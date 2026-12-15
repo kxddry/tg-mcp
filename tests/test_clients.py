@@ -119,7 +119,7 @@ def _make_config(
         accounts=accounts,
         default_account=default_account or accounts[0].label,
         security=SecurityConfig(
-            exposed_tools=frozenset({"tg_health"}),
+            exposed_tools=frozenset({"health"}),
             allow_media_download=False,
             allow_file_send=False,
             allowed_chat_rules=(),
@@ -917,7 +917,7 @@ async def test_resolve_peer_tme_links_and_bare_title_rejection() -> None:
         with pytest.raises(TgMcpError) as exc_info:
             await pool.resolve_peer(client, "main", bad_title)
         assert exc_info.value.code == "INVALID_CHAT"
-        assert "tg_chats or tg_sql" in exc_info.value.message
+        assert "chats or sql" in exc_info.value.message
     assert client.entity_calls == [-1001234567890]
     assert gate.snapshot("main", "resolve").remaining == 2
 

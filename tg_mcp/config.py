@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,28 +12,30 @@ from dotenv import dotenv_values
 
 READ_TOOLS: frozenset[str] = frozenset(
     {
-        "tg_sql",
-        "tg_chats",
-        "tg_messages",
-        "tg_search",
-        "tg_people",
-        "tg_media",
-        "tg_wait",
-        "tg_batch",
-        "tg_health",
+        "sql",
+        "chats",
+        "messages",
+        "search",
+        "people",
+        "media",
+        "wait",
+        "batch",
+        "health",
     }
 )
-WRITE_TOOLS: frozenset[str] = frozenset({"tg_draft", "tg_send", "tg_watch"})
+WRITE_TOOLS: frozenset[str] = frozenset({"draft", "send", "watch"})
 ALL_TOOLS: frozenset[str] = READ_TOOLS | WRITE_TOOLS
+
+_TOOL_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 # Backward-compatible mapping from legacy chigwell/telegram-mcp TELEGRAM_EXPOSED_TOOLS names
 _LEGACY_TOOL_MAP: dict[str, set[str]] = {
-    "save_draft": {"tg_draft"},
-    "clear_draft": {"tg_draft"},
-    "send_message": {"tg_send"},
-    "send_file": {"tg_send"},
-    "reply_to_message": {"tg_send"},
-    "download_media": {"tg_media"},
+    "save_draft": {"draft"},
+    "clear_draft": {"draft"},
+    "send_message": {"send"},
+    "send_file": {"send"},
+    "reply_to_message": {"send"},
+    "download_media": {"media"},
 }
 
 
@@ -115,6 +118,7 @@ class AppConfig:
     mirror: MirrorConfig
     http: HttpConfig
     webhooks: WebhookSettings | None = None
+    tool_prefix: str = ""
     tool_timeout_sec: float = 55.0
     connect_timeout_sec: float = 20.0
     connection_check_interval_sec: float = 60.0
@@ -123,6 +127,9 @@ class AppConfig:
 
     def account_map(self) -> dict[str, AccountConfig]:
         return {a.label: a for a in self.accounts}
+
+    def tool_name(self, canonical: str) -> str:
+        return f"{self.tool_prefix}{canonical}"
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
@@ -137,8 +144,42 @@ def _parse_csv(raw: str | None) -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
-def parse_exposed_tools(raw: str | None) -> tuple[frozenset[str], bool, bool]:
-    """Parse TELEGRAM_EXPOSED_TOOLS into (tool_names, allow_media_download, allow_file_send)."""
+def parse_tool_prefix(raw: str | None) -> str:
+    """Validate optional TG_TOOL_PREFIX (empty string by default)."""
+    if raw is None:
+        return ""
+    prefix = raw.strip()
+    if not prefix:
+        return ""
+    if not _TOOL_PREFIX_RE.match(prefix):
+        raise ValueError(
+            f"Invalid TG_TOOL_PREFIX '{raw}'. Expected 1-32 characters matching [A-Za-z0-9_-] or empty."
+        )
+    return prefix
+
+
+def _normalize_canonical_tool(key: str, *, tool_prefix: str = "") -> str | None:
+    if key in ALL_TOOLS:
+        return key
+    if tool_prefix:
+        lower_prefix = tool_prefix.lower()
+        if key.startswith(lower_prefix):
+            stripped = key[len(lower_prefix) :]
+            if stripped in ALL_TOOLS:
+                return stripped
+    if key.startswith("tg_"):
+        stripped = key[3:]
+        if stripped in ALL_TOOLS:
+            return stripped
+    return None
+
+
+def parse_exposed_tools(
+    raw: str | None,
+    *,
+    tool_prefix: str = "",
+) -> tuple[frozenset[str], bool, bool]:
+    """Parse TELEGRAM_EXPOSED_TOOLS into (canonical_tool_names, allow_media_download, allow_file_send)."""
     spec = (raw or "all").strip()
     if not spec or spec.lower() == "all":
         return ALL_TOOLS, True, True
@@ -159,11 +200,12 @@ def parse_exposed_tools(raw: str | None) -> tuple[frozenset[str], bool, bool]:
 
     for item in extras:
         key = item.lower()
-        if key in ALL_TOOLS:
-            tools.add(key)
-            if key == "tg_media":
+        canonical = _normalize_canonical_tool(key, tool_prefix=tool_prefix)
+        if canonical is not None:
+            tools.add(canonical)
+            if canonical == "media":
                 allow_download = True
-            if key == "tg_send":
+            if canonical == "send":
                 allow_file_send = True
         elif key in _LEGACY_TOOL_MAP:
             tools.update(_LEGACY_TOOL_MAP[key])
@@ -174,8 +216,8 @@ def parse_exposed_tools(raw: str | None) -> tuple[frozenset[str], bool, bool]:
         elif key == "read-only":
             tools.update(READ_TOOLS)
 
-    # Always expose tg_health so callers and operators can diagnose configuration.
-    tools.add("tg_health")
+    # Always expose health so callers and operators can diagnose configuration.
+    tools.add("health")
     return frozenset(tools), allow_download, allow_file_send
 
 
@@ -305,9 +347,13 @@ def load_config(
     else:
         default_account = accounts[0].label
 
-    exposed_tools, allow_download, allow_file_send = parse_exposed_tools(merged.get("TELEGRAM_EXPOSED_TOOLS"))
+    tool_prefix = parse_tool_prefix(merged.get("TG_TOOL_PREFIX"))
+    exposed_tools, allow_download, allow_file_send = parse_exposed_tools(
+        merged.get("TELEGRAM_EXPOSED_TOOLS"),
+        tool_prefix=tool_prefix,
+    )
     if _parse_bool(merged.get("TG_WEBHOOK_ENABLED"), default=False):
-        exposed_tools = exposed_tools | frozenset({"tg_watch"})
+        exposed_tools = exposed_tools | frozenset({"watch"})
 
     roots_raw = _parse_csv(merged.get("TELEGRAM_ALLOWED_ROOTS"))
     allowed_roots = tuple(Path(r).expanduser().resolve() for r in roots_raw)
@@ -394,6 +440,7 @@ def load_config(
         mirror=mirror,
         http=http,
         webhooks=webhooks,
+        tool_prefix=tool_prefix,
         tool_timeout_sec=float(merged.get("TELEGRAM_TOOL_TIMEOUT_SECONDS", "55")),
         connect_timeout_sec=float(merged.get("TELEGRAM_DIRECT_CONNECT_TIMEOUT", "20")),
         connection_check_interval_sec=float(merged.get("TELEGRAM_CONNECTION_CHECK_INTERVAL", "60")),

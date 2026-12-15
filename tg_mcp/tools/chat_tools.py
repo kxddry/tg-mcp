@@ -1,4 +1,4 @@
-"""Dialog listing, folder filtering, forum reconciliation, and chat inspection: tg_chats."""
+"""Dialog listing, folder filtering, forum reconciliation, and chat inspection: chats."""
 
 from __future__ import annotations
 

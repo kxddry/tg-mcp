@@ -1,4 +1,4 @@
-"""Read-only SQLite query sandbox for tg_sql with authorizer, VM step limit, and size caps."""
+"""Read-only SQLite query sandbox for sql with authorizer, VM step limit, and size caps."""
 
 from __future__ import annotations
 
@@ -219,7 +219,7 @@ def execute_readonly_sql(
     if effective_policy is not None and effective_policy.enabled:
         raise TgMcpError(
             "SQL_DISABLED_WITH_CHAT_ALLOWLIST",
-            "tg_sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is active; use tg_chats and tg_messages.",
+            "sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is active; use chats and messages.",
         )
 
     if max_rows < 1:

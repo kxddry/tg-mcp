@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tg_mcp.audit import AuditLogger
-from tg_mcp.config import ALL_TOOLS, READ_TOOLS, load_config, parse_exposed_tools
+from tg_mcp.config import ALL_TOOLS, READ_TOOLS, load_config, parse_exposed_tools, parse_tool_prefix
 from tg_mcp.models import TgMcpError
 from tg_mcp.security import (
     ChatAccessPolicy,
@@ -39,44 +39,78 @@ class TestExposedToolsParsing:
         assert tools == READ_TOOLS
         assert dl is False
         assert sf is False
-        assert "tg_send" not in tools
-        assert "tg_draft" not in tools
+        assert "send" not in tools
+        assert "draft" not in tools
 
     def test_legacy_read_only_plus_spec(self) -> None:
         raw = "read-only+download_media,send_file,send_message,save_draft,clear_draft"
         tools, dl, sf = parse_exposed_tools(raw)
-        assert tools == READ_TOOLS | {"tg_draft", "tg_send"}
-        assert "tg_watch" not in tools
+        assert tools == READ_TOOLS | {"draft", "send"}
+        assert "watch" not in tools
         assert dl is True
         assert sf is True
 
     def test_legacy_send_message_without_send_file(self) -> None:
         tools, dl, sf = parse_exposed_tools("read-only+send_message,save_draft")
-        assert tools == READ_TOOLS | {"tg_send", "tg_draft"}
+        assert tools == READ_TOOLS | {"send", "draft"}
         assert dl is False
         assert sf is False
 
     def test_explicit_subset_always_includes_health(self) -> None:
-        tools, dl, sf = parse_exposed_tools("tg_chats,tg_messages")
-        assert tools == frozenset({"tg_chats", "tg_messages", "tg_health"})
+        tools, dl, sf = parse_exposed_tools("chats,messages")
+        assert tools == frozenset({"chats", "messages", "health"})
         assert dl is False
         assert sf is False
+
+    def test_accepts_canonical_legacy_tg_prefix_and_custom_prefix(self) -> None:
+        tools_new, dl_new, sf_new = parse_exposed_tools("read-only+draft,watch,media,send")
+        assert tools_new == READ_TOOLS | {"draft", "watch", "send"}
+        assert dl_new is True
+        assert sf_new is True
+
+        tools_tg, dl_tg, sf_tg = parse_exposed_tools("read-only+tg_draft,tg_watch,tg_media,tg_send")
+        assert tools_tg == READ_TOOLS | {"draft", "watch", "send"}
+        assert dl_tg is True
+        assert sf_tg is True
+
+        tools_sub, dl_sub, sf_sub = parse_exposed_tools("tg_chats,tg_messages")
+        assert tools_sub == frozenset({"chats", "messages", "health"})
+        assert dl_sub is False
+        assert sf_sub is False
+
+        tools_custom, dl_custom, sf_custom = parse_exposed_tools(
+            "read-only+my_draft,my_media", tool_prefix="my_"
+        )
+        assert tools_custom == READ_TOOLS | {"draft"}
+        assert dl_custom is True
+        assert sf_custom is False
+
+    def test_tool_prefix_validation(self) -> None:
+        assert parse_tool_prefix(None) == ""
+        assert parse_tool_prefix("") == ""
+        assert parse_tool_prefix("   ") == ""
+        assert parse_tool_prefix("tg_") == "tg_"
+        assert parse_tool_prefix("custom-1_") == "custom-1_"
+        with pytest.raises(ValueError, match="Invalid TG_TOOL_PREFIX"):
+            parse_tool_prefix("bad prefix!")
+        with pytest.raises(ValueError, match="Invalid TG_TOOL_PREFIX"):
+            parse_tool_prefix("a" * 33)
 
     def test_legacy_get_drafts_and_forward_message_do_not_grant_write_tools(self) -> None:
         tools_drafts, dl1, sf1 = parse_exposed_tools("read-only+get_drafts")
         assert tools_drafts == READ_TOOLS
-        assert "tg_draft" not in tools_drafts
+        assert "draft" not in tools_drafts
         assert dl1 is False
         assert sf1 is False
 
         tools_fwd, dl2, sf2 = parse_exposed_tools("read-only+forward_message")
         assert tools_fwd == READ_TOOLS
-        assert "tg_send" not in tools_fwd
+        assert "send" not in tools_fwd
         assert dl2 is False
         assert sf2 is False
 
         tools_reply, dl3, sf3 = parse_exposed_tools("read-only+reply_to_message")
-        assert tools_reply == READ_TOOLS | {"tg_send"}
+        assert tools_reply == READ_TOOLS | {"send"}
         assert dl3 is False
         assert sf3 is False
 
@@ -138,7 +172,9 @@ class TestLoadConfig:
         assert work.session_path is None
         assert work.expected_username == "work_bot"
 
-        assert cfg.security.exposed_tools == READ_TOOLS | {"tg_draft", "tg_send"}
+        assert cfg.security.exposed_tools == READ_TOOLS | {"draft", "send"}
+        assert cfg.tool_prefix == ""
+        assert cfg.tool_name("chats") == "chats"
         assert cfg.security.allow_media_download is True
         assert cfg.security.allow_file_send is True
         assert cfg.security.allowed_chat_rules == ("-100123456:42", "@team_chat")
@@ -502,9 +538,9 @@ class TestSecurityHelpersAndAuditLogger:
                 "TELEGRAM_EXPOSED_TOOLS": "read-only",
             }
         )
-        require_tool_enabled(cfg.security, "tg_chats")
+        require_tool_enabled(cfg.security, "chats")
         with pytest.raises(TgMcpError) as exc:
-            require_tool_enabled(cfg.security, "tg_send")
+            require_tool_enabled(cfg.security, "send")
         assert exc.value.code == "TOOL_DISABLED"
 
     def test_audit_logger_jsonl_and_thread_safety(self, tmp_path: Path) -> None:
@@ -513,7 +549,7 @@ class TestSecurityHelpersAndAuditLogger:
         assert audit.path == log_path
 
         audit.log(
-            tool="tg_send",
+            tool="send",
             action="send_message",
             account="personal",
             chat_id=-100123,
@@ -521,7 +557,7 @@ class TestSecurityHelpersAndAuditLogger:
             detail={"msg_id": 55, "has_file": False},
         )
         audit.log(
-            tool="tg_draft",
+            tool="draft",
             action="clear",
             account="work",
             chat_id=42,
@@ -533,7 +569,7 @@ class TestSecurityHelpersAndAuditLogger:
         def _worker(idx: int) -> None:
             for j in range(10):
                 audit.log(
-                    tool="tg_send",
+                    tool="send",
                     action="send_message",
                     account="personal",
                     chat_id=idx * 100 + j,
@@ -550,7 +586,7 @@ class TestSecurityHelpersAndAuditLogger:
         assert len(lines) == 42
 
         first = json.loads(lines[0])
-        assert first["tool"] == "tg_send"
+        assert first["tool"] == "send"
         assert first["action"] == "send_message"
         assert first["account"] == "personal"
         assert first["chat_id"] == -100123

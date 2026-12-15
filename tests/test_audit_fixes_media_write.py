@@ -109,7 +109,7 @@ async def test_pil_max_image_pixels_and_decompression_bomb_blocked(tmp_path: Pat
     ]
     client.media_bytes[1] = bomb_bytes
 
-    res = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 1, "action": "view"})
+    res = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": "view"})
     assert res["ok"] is False
     assert res["error"]["code"] == "IMAGE_DECODE_ERROR"
     ctx.mirror.close()
@@ -149,31 +149,31 @@ async def test_size_caps_enforced_before_download_for_view_inspect_transcribe_sh
     client.media_bytes[6] = make_png_bytes(400, 400)
 
     # 1) view
-    r_view = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 1, "action": "view"})
+    r_view = await call_json(srv, "media", {"chat": 101, "msg_id": 1, "action": "view"})
     assert r_view["ok"] is False
     assert r_view["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_view["error"]["detail"]["max_bytes"] == media_tools.MAX_VIEW_BYTES
 
     # 2) inspect PDF
-    r_pdf = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 2, "action": "inspect"})
+    r_pdf = await call_json(srv, "media", {"chat": 101, "msg_id": 2, "action": "inspect"})
     assert r_pdf["ok"] is False
     assert r_pdf["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_pdf["error"]["detail"]["max_bytes"] == media_tools.MAX_INSPECT_BYTES
 
     # 3) inspect text
-    r_txt = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 3, "action": "inspect"})
+    r_txt = await call_json(srv, "media", {"chat": 101, "msg_id": 3, "action": "inspect"})
     assert r_txt["ok"] is False
     assert r_txt["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_txt["error"]["detail"]["max_bytes"] == media_tools.MAX_INSPECT_BYTES
 
     # 4) transcribe
-    r_stt = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 4, "action": "transcribe"})
+    r_stt = await call_json(srv, "media", {"chat": 101, "msg_id": 4, "action": "transcribe"})
     assert r_stt["ok"] is False
     assert r_stt["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_stt["error"]["detail"]["max_bytes"] == media_tools.MAX_TRANSCRIBE_BYTES
 
     # 5) sheet with only oversized item -> MEDIA_TOO_LARGE
-    r_sheet_only = await call_json(srv, "tg_media", {"chat": 101, "msg_ids": [5], "action": "sheet"})
+    r_sheet_only = await call_json(srv, "media", {"chat": 101, "msg_ids": [5], "action": "sheet"})
     assert r_sheet_only["ok"] is False
     assert r_sheet_only["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_sheet_only["error"]["detail"]["max_bytes"] == media_tools.MAX_SHEET_ITEM_BYTES
@@ -183,7 +183,7 @@ async def test_size_caps_enforced_before_download_for_view_inspect_transcribe_sh
     assert dl_calls == []
 
     # 6) sheet with [oversized, ok] skips oversized without downloading it and renders ok item
-    r_sheet_mix = await srv.call_tool("tg_media", {"chat": 101, "msg_ids": [5, 6], "action": "sheet"})
+    r_sheet_mix = await srv.call_tool("media", {"chat": 101, "msg_ids": [5, 6], "action": "sheet"})
     meta = json.loads(r_sheet_mix.content[0].text)
     assert meta["ok"] is True
     assert meta["data"]["labels"] == ["#6"]
@@ -211,7 +211,7 @@ async def test_inspect_oversized_video_skips_full_download_and_uses_thumbnail(
     client.thumb_bytes[77] = make_png_bytes(320, 180, (40, 80, 120))
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
 
-    res = await srv.call_tool("tg_media", {"chat": 101, "msg_id": 77, "action": "inspect"})
+    res = await srv.call_tool("media", {"chat": 101, "msg_id": 77, "action": "inspect"})
     assert len(res.content) == 2 and isinstance(res.content[1], ImageContent)
     meta = json.loads(res.content[0].text)
     assert meta["ok"] is True
@@ -275,12 +275,12 @@ async def test_download_to_temp_file_never_uses_file_eq_bytes_and_streams_stt(
 
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", StreamingCheckAsyncClient)
 
-    assert (await call_json(srv, "tg_media", {"chat": 101, "msg_id": 10, "action": "inspect"}))["ok"] is True
-    assert (await call_json(srv, "tg_media", {"chat": 101, "msg_id": 11, "action": "inspect"}))["ok"] is True
-    r_stt = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 12, "action": "transcribe"})
+    assert (await call_json(srv, "media", {"chat": 101, "msg_id": 10, "action": "inspect"}))["ok"] is True
+    assert (await call_json(srv, "media", {"chat": 101, "msg_id": 11, "action": "inspect"}))["ok"] is True
+    r_stt = await call_json(srv, "media", {"chat": 101, "msg_id": 12, "action": "transcribe"})
     assert r_stt["ok"] is True and r_stt["data"]["transcript"] == "Streamed OK"
     assert seen_file_obj_is_io is True
-    assert len((await srv.call_tool("tg_media", {"chat": 101, "msg_id": 14, "action": "view"})).content) == 2
+    assert len((await srv.call_tool("media", {"chat": 101, "msg_id": 14, "action": "view"})).content) == 2
 
     # Every single download_media call MUST pass a string path, NEVER `file=bytes`!
     dl_calls = [c[1] for c in client.calls if c[0] == "download_media"]
@@ -291,7 +291,7 @@ async def test_download_to_temp_file_never_uses_file_eq_bytes_and_streams_stt(
 
     # Post-download size cap works even when metadata omits size (both disk path & bytes fallback!)
     monkeypatch.setattr(media_tools, "MAX_INSPECT_BYTES", 512)
-    r_over_disk = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 13, "action": "inspect"})
+    r_over_disk = await call_json(srv, "media", {"chat": 101, "msg_id": 13, "action": "inspect"})
     assert r_over_disk["ok"] is False
     assert r_over_disk["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_over_disk["error"]["detail"] == {"size": 2048, "max_bytes": 512}
@@ -303,7 +303,7 @@ async def test_download_to_temp_file_never_uses_file_eq_bytes_and_streams_stt(
         return b"y" * 1024
 
     client.download_media = bytes_returning_download  # type: ignore[method-assign]
-    r_over_bytes = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 13, "action": "inspect"})
+    r_over_bytes = await call_json(srv, "media", {"chat": 101, "msg_id": 13, "action": "inspect"})
     assert r_over_bytes["ok"] is False
     assert r_over_bytes["error"]["code"] == "MEDIA_TOO_LARGE"
     assert r_over_bytes["error"]["detail"] == {"size": 1024, "max_bytes": 512}
@@ -351,7 +351,7 @@ async def test_sheet_processes_one_by_one_small_tiles_and_closes_images(
 
     monkeypatch.setattr(media_tools, "_build_contact_sheet", spy_build)
 
-    res = await srv.call_tool("tg_media", {"chat": 101, "msg_ids": [1, 2], "action": "sheet"})
+    res = await srv.call_tool("media", {"chat": 101, "msg_ids": [1, 2], "action": "sheet"})
     assert len(res.content) == 2 and isinstance(res.content[1], ImageContent)
     assert len(captured_tiles) == 2
     # All tile images must be closed after tg_media finishes (LOW #31).
@@ -453,20 +453,20 @@ async def test_video_profile_photo_view_sheet_inspect_and_download_mp4(tmp_path:
     client.thumb_bytes[9001] = make_png_bytes(640, 640, (90, 140, 220))
 
     # view / inspect / sheet MUST pass static thumb and return valid JPEG ImageContent!
-    v_res = await srv.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "view"})
+    v_res = await srv.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "view"})
     assert len(v_res.content) == 2 and isinstance(v_res.content[1], ImageContent)
 
-    i_res = await srv.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "inspect"})
+    i_res = await srv.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "inspect"})
     assert len(i_res.content) == 2 and isinstance(i_res.content[1], ImageContent)
 
-    s_res = await srv.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
+    s_res = await srv.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
     assert len(s_res.content) == 2 and isinstance(s_res.content[1], ImageContent)
 
     for _, call_args in [c for c in client.calls if c[0] == "download_media"]:
         assert call_args["thumb"] is static_size
 
     # download MUST save with .mp4 extension (NOT .jpg!) and keep MP4 bytes intact.
-    dl = await call_json(srv, "tg_media", {"chat": 101, "profile_photo_index": 0, "action": "download"})
+    dl = await call_json(srv, "media", {"chat": 101, "profile_photo_index": 0, "action": "download"})
     assert dl["ok"] is True
     saved = Path(dl["data"]["path"])
     assert saved.suffix == ".mp4"
@@ -507,36 +507,34 @@ async def test_download_no_mkdir_side_effect_on_denied_or_invalid_target(tmp_pat
 
     # 1) Denied chat -> no mkdir
     r1 = await call_json(
-        srv, "tg_media", {"chat": 999, "msg_id": 1, "action": "download", "subdir": "denied_chat"}
+        srv, "media", {"chat": 999, "msg_id": 1, "action": "download", "subdir": "denied_chat"}
     )
     assert r1["ok"] is False and r1["error"]["code"] == "CHAT_ACCESS_DENIED"
     assert not (dl_root / "denied_chat").exists()
 
     # 2) Denied topic -> no mkdir
     r2 = await call_json(
-        srv, "tg_media", {"chat": cid, "msg_id": 1, "action": "download", "subdir": "denied_topic"}
+        srv, "media", {"chat": cid, "msg_id": 1, "action": "download", "subdir": "denied_topic"}
     )
     assert r2["ok"] is False and r2["error"]["code"] == "TOPIC_ACCESS_DENIED"
     assert not (dl_root / "denied_topic").exists()
 
     # 3) Missing message -> no mkdir
     r3 = await call_json(
-        srv, "tg_media", {"chat": cid, "msg_id": 404, "action": "download", "subdir": "missing_msg"}
+        srv, "media", {"chat": cid, "msg_id": 404, "action": "download", "subdir": "missing_msg"}
     )
     assert r3["ok"] is False and r3["error"]["code"] == "MESSAGE_NOT_FOUND"
     assert not (dl_root / "missing_msg").exists()
 
     # 4) Text-only message (no media) -> no mkdir
-    r4 = await call_json(
-        srv, "tg_media", {"chat": cid, "msg_id": 2, "action": "download", "subdir": "no_media"}
-    )
+    r4 = await call_json(srv, "media", {"chat": cid, "msg_id": 2, "action": "download", "subdir": "no_media"})
     assert r4["ok"] is False and r4["error"]["code"] == "NO_MEDIA"
     assert not (dl_root / "no_media").exists()
 
     # 5) Rate-limited by FloodGate -> no mkdir
     ctx.floodgate.record_flood_wait("main", "media", 60.0)
     r5 = await call_json(
-        srv, "tg_media", {"chat": cid, "msg_id": 3, "action": "download", "subdir": "rate_limited"}
+        srv, "media", {"chat": cid, "msg_id": 3, "action": "download", "subdir": "rate_limited"}
     )
     assert r5["ok"] is False and r5["error"]["code"] == "RATE_LIMITED"
     assert not (dl_root / "rate_limited").exists()
@@ -563,7 +561,7 @@ async def test_download_blocks_preexisting_symlink_and_downloads_via_temp_dir(tm
     symlink_dest = sub_dir / "101_msg_12_report.txt"
     os.symlink(victim, symlink_dest)
 
-    res = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "sub"})
+    res = await call_json(srv, "media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "sub"})
     assert res["ok"] is False
     assert res["error"]["code"] == "SYMLINK_NOT_ALLOWED"
     assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
@@ -575,9 +573,7 @@ async def test_download_blocks_preexisting_symlink_and_downloads_via_temp_dir(tm
     assert not Path(dl_calls[0]["file"]).resolve().is_relative_to(sub_dir.resolve())
 
     # Untrusted filename with traversal components is sanitized strictly inside dest_dir
-    res2 = await call_json(
-        srv, "tg_media", {"chat": 101, "msg_id": 13, "action": "download", "subdir": "sub"}
-    )
+    res2 = await call_json(srv, "media", {"chat": 101, "msg_id": 13, "action": "download", "subdir": "sub"})
     assert res2["ok"] is True
     saved = Path(res2["data"]["path"])
     assert saved.parent == sub_dir.resolve()
@@ -630,7 +626,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
         raise err
 
     client.download_media = flood_wait_download  # type: ignore[method-assign]
-    r_sheet = await call_json(srv, "tg_media", {"chat": 101, "msg_ids": [1, 2], "action": "sheet"})
+    r_sheet = await call_json(srv, "media", {"chat": 101, "msg_ids": [1, 2], "action": "sheet"})
     assert r_sheet["ok"] is False
     assert r_sheet["error"]["code"] == "FLOOD_WAIT"
     assert dl_attempts == 1  # stopped immediately, did NOT keep looping!
@@ -649,9 +645,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
         raise err
 
     client.download_media = flood_prem_download  # type: ignore[method-assign]
-    r_story_sheet = await call_json(
-        srv, "tg_media", {"chat": 101, "story_ids": [501, 502], "action": "sheet"}
-    )
+    r_story_sheet = await call_json(srv, "media", {"chat": 101, "story_ids": [501, 502], "action": "sheet"})
     assert r_story_sheet["ok"] is False
     assert r_story_sheet["error"]["code"] == "FLOOD_WAIT"
     assert dl_attempts == 1
@@ -669,7 +663,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
         raise TgMcpError("RATE_LIMITED", "Rate limited", retry_after_sec=12.0)
 
     client.download_media = rate_limited_download  # type: ignore[method-assign]
-    r_av_sheet = await call_json(srv, "tg_media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
+    r_av_sheet = await call_json(srv, "media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
     assert r_av_sheet["ok"] is False
     assert r_av_sheet["error"]["code"] == "RATE_LIMITED"
     assert dl_attempts == 1
@@ -679,7 +673,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
     dl_attempts = 0
     client.download_media = flood_wait_download  # type: ignore[method-assign]
-    r_insp = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 3, "action": "inspect"})
+    r_insp = await call_json(srv, "media", {"chat": 101, "msg_id": 3, "action": "inspect"})
     assert r_insp["ok"] is False
     assert r_insp["error"]["code"] == "FLOOD_WAIT"
     assert dl_attempts == 1
@@ -804,21 +798,21 @@ async def test_mirror_calls_offloaded_to_worker_thread_in_media_and_write_tools(
         monkeypatch.setattr(ctx.mirror, method_name, _wrap(orig, method_name))
 
     # Media transcribe (miss -> get + save, then hit -> get)
-    t1 = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    t1 = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert t1["ok"] is True and t1["data"]["cached"] is False
-    t2 = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    t2 = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert t2["ok"] is True and t2["data"]["cached"] is True
 
     # Draft save, list (replace_drafts_for_account), clear (delete_draft)
-    assert (await call_json(srv, "tg_draft", {"action": "save", "chat": 101, "text": "hi"}))["ok"] is True
+    assert (await call_json(srv, "draft", {"action": "save", "chat": 101, "text": "hi"}))["ok"] is True
     client.drafts = [
         types.UpdateDraftMessage(
             peer=types.PeerUser(user_id=101),
             draft=types.DraftMessage(message="hi", date=datetime(2026, 12, 14, 12, 0, tzinfo=UTC)),
         )
     ]
-    assert (await call_json(srv, "tg_draft", {"action": "list"}))["ok"] is True
-    assert (await call_json(srv, "tg_draft", {"action": "clear", "chat": 101}))["ok"] is True
+    assert (await call_json(srv, "draft", {"action": "list"}))["ok"] is True
+    assert (await call_json(srv, "draft", {"action": "clear", "chat": 101}))["ok"] is True
 
     called_methods = {name for name, _ in observed}
     assert called_methods == {
@@ -869,18 +863,18 @@ async def test_story_item_deleted_and_skipped_rejected_with_story_not_found(tmp_
     for sid in (701, 702, 703):
         for act in ("info", "view", "inspect", "download"):
             ctx.floodgate = FloodGate()
-            res = await call_json(srv, "tg_media", {"chat": 101, "story_id": sid, "action": act})
+            res = await call_json(srv, "media", {"chat": 101, "story_id": sid, "action": act})
             assert res["ok"] is False, f"story {sid} action={act} should have failed"
             assert res["error"]["code"] == "STORY_NOT_FOUND"
 
     # Sheet with only deleted/skipped stories -> STORY_NOT_FOUND
     ctx.floodgate = FloodGate()
-    s_dead = await call_json(srv, "tg_media", {"chat": 101, "story_ids": [701, 702], "action": "sheet"})
+    s_dead = await call_json(srv, "media", {"chat": 101, "story_ids": [701, 702], "action": "sheet"})
     assert s_dead["ok"] is False
     assert s_dead["error"]["code"] == "STORY_NOT_FOUND"
 
     # Sheet mixing deleted + valid story skips deleted cleanly and renders valid story
-    s_mix = await srv.call_tool("tg_media", {"chat": 101, "story_ids": [701, 704], "action": "sheet"})
+    s_mix = await srv.call_tool("media", {"chat": 101, "story_ids": [701, 704], "action": "sheet"})
     assert len(s_mix.content) == 2 and isinstance(s_mix.content[1], ImageContent)
     s_meta = json.loads(s_mix.content[0].text)
     assert s_meta["data"]["labels"] == ["story#704"]
@@ -958,27 +952,27 @@ async def test_tg_send_and_draft_block_cross_topic_reply_allowlist_bypass(tmp_pa
     ok_file.write_text("hello", encoding="utf-8")
 
     # 1) Cross-topic reply_to=99 (belongs to forbidden topic 20) while claiming topic_id=10 -> DENIED!
-    b1 = await call_json(srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 99, "text": "bypass"})
+    b1 = await call_json(srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 99, "text": "bypass"})
     assert b1["ok"] is False and b1["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # 2) Reply to message with topic_id=None while claiming topic_id=10 -> DENIED!
-    b2 = await call_json(srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 88, "text": "bypass"})
+    b2 = await call_json(srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 88, "text": "bypass"})
     assert b2["ok"] is False and b2["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # 3) Reply to nonexistent message -> DENIED (fail-closed)!
-    b3 = await call_json(srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 777, "text": "bypass"})
+    b3 = await call_json(srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 777, "text": "bypass"})
     assert b3["ok"] is False and b3["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # 4) File send bypass attempt -> DENIED!
     b4 = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 99, "file_path": str(ok_file), "text": "f"}
+        srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 99, "file_path": str(ok_file), "text": "f"}
     )
     assert b4["ok"] is False and b4["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # 5) Draft bypass attempt -> DENIED!
     b5 = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": cid, "topic_id": 10, "reply_to": 99, "text": "draft bypass"},
     )
     assert b5["ok"] is False and b5["error"]["code"] == "TOPIC_ACCESS_DENIED"
@@ -989,7 +983,7 @@ async def test_tg_send_and_draft_block_cross_topic_reply_allowlist_bypass(tmp_pa
 
     # 6) reply_to == topic_id gracefully skips get_messages and succeeds!
     ok_starter = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 10, "text": "in topic 10"}
+        srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 10, "text": "in topic 10"}
     )
     assert ok_starter["ok"] is True
     assert client.sent_messages[-1]["reply_to"] == 10
@@ -1021,7 +1015,7 @@ async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_moc
     # 1) Text reply inside forum topic sends SendMessageRequest with BOTH reply_to_msg_id=55 and top_msg_id=10
     res_txt = await call_json(
         srv,
-        "tg_send",
+        "send",
         {
             "chat": cid,
             "topic_id": 10,
@@ -1047,7 +1041,7 @@ async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_moc
     ok_file.write_text("hi", encoding="utf-8")
     res_file = await call_json(
         srv,
-        "tg_send",
+        "send",
         {
             "chat": cid,
             "topic_id": 10,
@@ -1088,7 +1082,7 @@ async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_moc
     simple_mock = SimpleNonCallableMock()
     ctx.pool.client = simple_mock
     res_fb = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 10, "reply_to": 55, "text": "mock fallback"}
+        srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 55, "text": "mock fallback"}
     )
     assert res_fb["ok"] is True
     assert res_fb["data"]["message_id"] == 9999
@@ -1137,20 +1131,20 @@ async def test_media_forum_general_topic_1_access_and_sheet(tmp_path: Path) -> N
     client.media_bytes[3] = make_png_bytes(400, 400, (100, 100, 100))
 
     # General topic (1) messages succeed for info, view, and sheet
-    info1 = await call_json(srv, "tg_media", {"chat": cid, "msg_id": 1, "action": "info"})
+    info1 = await call_json(srv, "media", {"chat": cid, "msg_id": 1, "action": "info"})
     assert info1["ok"] is True
-    view2 = await srv.call_tool("tg_media", {"chat": cid, "msg_id": 2, "action": "view"})
+    view2 = await srv.call_tool("media", {"chat": cid, "msg_id": 2, "action": "view"})
     assert len(view2.content) == 2 and isinstance(view2.content[1], ImageContent)
-    sheet_ok = await srv.call_tool("tg_media", {"chat": cid, "msg_ids": [1, 2], "action": "sheet"})
+    sheet_ok = await srv.call_tool("media", {"chat": cid, "msg_ids": [1, 2], "action": "sheet"})
     assert len(sheet_ok.content) == 2 and isinstance(sheet_ok.content[1], ImageContent)
     assert json.loads(sheet_ok.content[0].text)["data"]["labels"] == ["#1", "#2"]
 
     # Topic 20 message is blocked on both single view and sheet
-    denied_single = await call_json(srv, "tg_media", {"chat": cid, "msg_id": 3, "action": "info"})
+    denied_single = await call_json(srv, "media", {"chat": cid, "msg_id": 3, "action": "info"})
     assert denied_single["ok"] is False
     assert denied_single["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
-    denied_sheet = await call_json(srv, "tg_media", {"chat": cid, "msg_ids": [3], "action": "sheet"})
+    denied_sheet = await call_json(srv, "media", {"chat": cid, "msg_ids": [3], "action": "sheet"})
     assert denied_sheet["ok"] is False
     assert denied_sheet["error"]["code"] == "TOPIC_ACCESS_DENIED"
     ctx.mirror.close()
@@ -1168,12 +1162,12 @@ async def test_media_sheet_requires_explicit_target_no_silent_avatar_trap(tmp_pa
     client.media_bytes[902] = make_png_bytes(300, 300, (30, 20, 10))
 
     # Calling action="sheet" with no explicit target MUST fail fast with INVALID_ARGUMENT
-    r_empty = await call_json(srv, "tg_media", {"chat": 101, "action": "sheet"})
+    r_empty = await call_json(srv, "media", {"chat": 101, "action": "sheet"})
     assert r_empty["ok"] is False
     assert r_empty["error"]["code"] == "INVALID_ARGUMENT"
     assert "msg_ids" in r_empty["error"]["message"]
 
-    r_empty_list = await call_json(srv, "tg_media", {"chat": 101, "msg_ids": [], "action": "sheet"})
+    r_empty_list = await call_json(srv, "media", {"chat": 101, "msg_ids": [], "action": "sheet"})
     assert r_empty_list["ok"] is False
     assert r_empty_list["error"]["code"] == "INVALID_ARGUMENT"
 
@@ -1183,7 +1177,7 @@ async def test_media_sheet_requires_explicit_target_no_silent_avatar_trap(tmp_pa
     assert media_snap.remaining == media_snap.max_calls
 
     # Explicit profile_photo_index=0 still builds the avatar contact sheet
-    r_explicit = await srv.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
+    r_explicit = await srv.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
     assert len(r_explicit.content) == 2 and isinstance(r_explicit.content[1], ImageContent)
     assert json.loads(r_explicit.content[0].text)["data"]["labels"] == ["avatar#0", "avatar#1"]
     ctx.mirror.close()
@@ -1282,7 +1276,7 @@ async def test_media_view_rejects_non_image_media_with_actionable_errors(tmp_pat
 
     # Audio/voice -> actionable transcribe/download error
     for mid in (1, 2):
-        res = await call_json(srv, "tg_media", {"chat": 101, "msg_id": mid, "action": "view"})
+        res = await call_json(srv, "media", {"chat": 101, "msg_id": mid, "action": "view"})
         assert res["ok"] is False
         assert res["error"]["code"] == "MEDIA_NOT_IMAGE"
         assert "transcribe" in res["error"]["message"]
@@ -1291,7 +1285,7 @@ async def test_media_view_rejects_non_image_media_with_actionable_errors(tmp_pat
     # PDF, video, video_note, poll, webpage, animated sticker -> actionable inspect/download error
     for mid in (3, 4, 5, 6, 7, 8):
         ctx.floodgate = FloodGate()
-        res = await call_json(srv, "tg_media", {"chat": 101, "msg_id": mid, "action": "view"})
+        res = await call_json(srv, "media", {"chat": 101, "msg_id": mid, "action": "view"})
         assert res["ok"] is False, f"msg {mid} should have been rejected on view"
         assert res["error"]["code"] == "MEDIA_NOT_IMAGE"
         assert "inspect" in res["error"]["message"]
@@ -1303,7 +1297,7 @@ async def test_media_view_rejects_non_image_media_with_actionable_errors(tmp_pat
     # Static sticker, image document, and photo remain viewable!
     ctx.floodgate = FloodGate()
     for mid in (9, 10, 11):
-        res_ok = await srv.call_tool("tg_media", {"chat": 101, "msg_id": mid, "action": "view"})
+        res_ok = await srv.call_tool("media", {"chat": 101, "msg_id": mid, "action": "view"})
         assert len(res_ok.content) == 2 and isinstance(res_ok.content[1], ImageContent)
     ctx.mirror.close()
 
@@ -1328,14 +1322,14 @@ async def test_media_download_never_generates_leading_dash_filename(tmp_path: Pa
     client.media_bytes[42] = b"%PDF-1.4\n"
     client.media_bytes[43] = b"safe"
 
-    r1 = await call_json(srv, "tg_media", {"chat": cid, "msg_id": 42, "action": "download"})
+    r1 = await call_json(srv, "media", {"chat": cid, "msg_id": 42, "action": "download"})
     assert r1["ok"] is True
     p1 = Path(r1["data"]["path"])
     assert not p1.name.startswith("-")
     assert p1.name == f"c{abs(cid)}_msg_42_report.pdf"
     assert p1.exists()
 
-    r2 = await call_json(srv, "tg_media", {"chat": cid, "msg_id": 43, "action": "download"})
+    r2 = await call_json(srv, "media", {"chat": cid, "msg_id": 43, "action": "download"})
     assert r2["ok"] is True
     p2 = Path(r2["data"]["path"])
     assert not p2.name.startswith("-")
@@ -1375,10 +1369,10 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
     ctx_no_stt.mirror.save_transcript("main", 101, 21, "whisper-1", "Cached round note")
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: None)
 
-    r_vid = await srv_no_stt.call_tool("tg_media", {"chat": 101, "msg_id": 20, "action": "inspect"})
+    r_vid = await srv_no_stt.call_tool("media", {"chat": 101, "msg_id": 20, "action": "inspect"})
     assert json.loads(r_vid.content[0].text)["data"]["transcript"] == "Cached video transcript"
 
-    r_vn = await srv_no_stt.call_tool("tg_media", {"chat": 101, "msg_id": 21, "action": "inspect"})
+    r_vn = await srv_no_stt.call_tool("media", {"chat": 101, "msg_id": 21, "action": "inspect"})
     assert json.loads(r_vn.content[0].text)["data"]["transcript"] == "Cached round note"
     ctx_no_stt.mirror.close()
 
@@ -1427,7 +1421,7 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTTClient)
     monkeypatch.setattr("tg_mcp.tools.media_tools._extract_video_frames", fake_extract_frames)
 
-    res = await srv.call_tool("tg_media", {"chat": 101, "msg_id": 22, "action": "inspect"})
+    res = await srv.call_tool("media", {"chat": 101, "msg_id": 22, "action": "inspect"})
     assert len(res.content) == 2 and isinstance(res.content[1], ImageContent)
     meta = json.loads(res.content[0].text)
     assert meta["ok"] is True
@@ -1471,14 +1465,14 @@ async def test_media_transcribe_checks_config_before_floodgate_and_enriches_data
 
     monkeypatch.setattr(ctx_unconf.floodgate, "acquire", spy_acquire)
 
-    r_miss = await call_json(srv_unconf, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    r_miss = await call_json(srv_unconf, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert r_miss["ok"] is False
     assert r_miss["error"]["code"] == "TRANSCRIBE_UNCONFIGURED"
     assert acquire_calls == []
 
     # Part B: Unconfigured STT cache HIT succeeds without calling FloodGate and includes chat_id/msg_id
     ctx_unconf.mirror.save_transcript("main", 101, 14, "whisper-1", "Already cached audio")
-    r_hit = await call_json(srv_unconf, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    r_hit = await call_json(srv_unconf, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert r_hit["ok"] is True
     assert r_hit["data"]["cached"] is True
     assert r_hit["data"]["transcript"] == "Already cached audio"
@@ -1530,14 +1524,14 @@ async def test_media_transcribe_checks_config_before_floodgate_and_enriches_data
 
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTT)
 
-    r_msg = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    r_msg = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert r_msg["ok"] is True
     assert r_msg["data"]["chat_id"] == 101
     assert r_msg["data"]["msg_id"] == 14
     assert r_msg["data"]["duration"] == 7.5
     assert r_msg["data"]["cached"] is False
 
-    r_story = await call_json(srv, "tg_media", {"chat": 101, "story_id": 505, "action": "transcribe"})
+    r_story = await call_json(srv, "media", {"chat": 101, "story_id": 505, "action": "transcribe"})
     assert r_story["ok"] is True
     assert r_story["data"]["chat_id"] == 101
     assert r_story["data"]["story_id"] == 505
@@ -1576,7 +1570,7 @@ async def test_forum_general_topic_1_send_and_draft_reply_semantics(tmp_path: Pa
     ok_file.write_text("general file", encoding="utf-8")
 
     # 1) Plain text send to General topic 1 passes reply_to=None (NOT 1!) and omits /1/ in link
-    s_plain = await call_json(srv, "tg_send", {"chat": cid, "topic_id": 1, "text": "hello general"})
+    s_plain = await call_json(srv, "send", {"chat": cid, "topic_id": 1, "text": "hello general"})
     assert s_plain["ok"] is True
     assert client.sent_messages[-1]["reply_to"] is None
     assert s_plain["data"]["topic_id"] == 1
@@ -1585,32 +1579,28 @@ async def test_forum_general_topic_1_send_and_draft_reply_semantics(tmp_path: Pa
 
     # 2) File send to General topic 1 without reply_to passes reply_to=None (NOT 1!)
     s_file = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 1, "file_path": str(ok_file), "text": "att"}
+        srv, "send", {"chat": cid, "topic_id": 1, "file_path": str(ok_file), "text": "att"}
     )
     assert s_file["ok"] is True
     assert client.sent_files[-1]["reply_to"] is None
 
     # 3) Reply inside General topic 1 to plain msg #88 and reply msg #89 succeeds cleanly
-    s_rep1 = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 1, "reply_to": 88, "text": "reply to 88"}
-    )
+    s_rep1 = await call_json(srv, "send", {"chat": cid, "topic_id": 1, "reply_to": 88, "text": "reply to 88"})
     assert s_rep1["ok"] is True
     assert client.sent_messages[-1]["reply_to"] == 88
 
-    s_rep2 = await call_json(
-        srv, "tg_send", {"chat": cid, "topic_id": 1, "reply_to": 89, "text": "reply to 89"}
-    )
+    s_rep2 = await call_json(srv, "send", {"chat": cid, "topic_id": 1, "reply_to": 89, "text": "reply to 89"})
     assert s_rep2["ok"] is True
     assert client.sent_messages[-1]["reply_to"] == 89
 
     # 4) Cross-topic reply to topic 20 msg #99 while claiming General topic 1 is DENIED
-    s_cross = await call_json(srv, "tg_send", {"chat": cid, "topic_id": 1, "reply_to": 99, "text": "cross"})
+    s_cross = await call_json(srv, "send", {"chat": cid, "topic_id": 1, "reply_to": 99, "text": "cross"})
     assert s_cross["ok"] is False
     assert s_cross["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # 5) Draft in General topic 1 without reply_to -> SaveDraftRequest.reply_to is None
     d_plain = await call_json(
-        srv, "tg_draft", {"action": "save", "chat": cid, "topic_id": 1, "text": "general draft"}
+        srv, "draft", {"action": "save", "chat": cid, "topic_id": 1, "text": "general draft"}
     )
     assert d_plain["ok"] is True
     assert client.saved_drafts[-1].reply_to is None
@@ -1618,7 +1608,7 @@ async def test_forum_general_topic_1_send_and_draft_reply_semantics(tmp_path: Pa
     # 6) Draft reply inside General topic 1 -> InputReplyToMessage(reply_to_msg_id=88, top_msg_id=None)
     d_rep = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": cid, "topic_id": 1, "reply_to": 88, "text": "general draft reply"},
     )
     assert d_rep["ok"] is True
@@ -1629,7 +1619,7 @@ async def test_forum_general_topic_1_send_and_draft_reply_semantics(tmp_path: Pa
     # 7) Draft cross-topic reply to topic 20 msg #99 is DENIED
     d_cross = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": cid, "topic_id": 1, "reply_to": 99, "text": "bad draft"},
     )
     assert d_cross["ok"] is False
@@ -1775,7 +1765,7 @@ async def test_tg_draft_list_peer_upsert_all_accounts_and_chat_filter(tmp_path: 
     )
 
     # 1) account="all" collects drafts across all ready runtimes tagged with "account"
-    res_all = await call_json(srv, "tg_draft", {"action": "list", "account": "all"})
+    res_all = await call_json(srv, "draft", {"action": "list", "account": "all"})
     assert res_all["ok"] is True
     assert res_all["meta"]["account"] == "all"
     assert res_all["meta"]["returned"] == 3
@@ -1790,14 +1780,14 @@ async def test_tg_draft_list_peer_upsert_all_accounts_and_chat_filter(tmp_path: 
     assert by_key[("agency", 401)]["chat_username"] == "lead_bob"
 
     # Also verify account="*" works identically
-    res_star = await call_json(srv, "tg_draft", {"action": "list", "account": "*"})
+    res_star = await call_json(srv, "draft", {"action": "list", "account": "*"})
     assert res_star["ok"] is True and len(res_star["data"]["drafts"]) == 3
 
     # 2) Verify drafts LEFT JOIN chats in SQL ALWAYS has recipient title & username,
     #    AND existing dialog stats on personal chat 201 were preserved!
     sql_join = await call_json(
         srv,
-        "tg_sql",
+        "sql",
         {
             "sql": (
                 "SELECT d.account, d.chat_id, d.chat_title, d.chat_username, "
@@ -1826,7 +1816,7 @@ async def test_tg_draft_list_peer_upsert_all_accounts_and_chat_filter(tmp_path: 
     # User peers were also upserted into mirror.contacts!
     sql_contacts = await call_json(
         srv,
-        "tg_sql",
+        "sql",
         {"sql": "SELECT account, user_id, username FROM contacts ORDER BY account, user_id"},
     )
     assert sql_contacts["data"]["rows"] == [
@@ -1835,18 +1825,16 @@ async def test_tg_draft_list_peer_upsert_all_accounts_and_chat_filter(tmp_path: 
     ]
 
     # 3) chat filter on single account returns only that chat while preserving other drafts in mirror
-    res_filtered = await call_json(srv, "tg_draft", {"action": "list", "account": "personal", "chat": 201})
+    res_filtered = await call_json(srv, "draft", {"action": "list", "account": "personal", "chat": 201})
     assert res_filtered["ok"] is True
     assert [(d["account"], d["chat_id"]) for d in res_filtered["data"]["drafts"]] == [("personal", 201)]
     # Mirror still has BOTH personal drafts (not wiped by chat filter!)
-    sql_cnt = await call_json(
-        srv, "tg_sql", {"sql": "SELECT COUNT(*) FROM drafts WHERE account = 'personal'"}
-    )
+    sql_cnt = await call_json(srv, "sql", {"sql": "SELECT COUNT(*) FROM drafts WHERE account = 'personal'"})
     assert sql_cnt["data"]["rows"] == [[2]]
 
     # 4) chat filter with account="all" skips accounts without that peer and returns matching account's draft
     res_all_filtered = await call_json(
-        srv, "tg_draft", {"action": "list", "account": "all", "chat": "@lead_bob"}
+        srv, "draft", {"action": "list", "account": "all", "chat": "@lead_bob"}
     )
     assert res_all_filtered["ok"] is True
     assert [(d["account"], d["chat_id"]) for d in res_all_filtered["data"]["drafts"]] == [("agency", 401)]
@@ -1861,7 +1849,7 @@ async def test_tg_draft_save_parse_mode_and_mirror_peer_upsert(tmp_path: Path) -
     # 1) Markdown parse_mode parses formatting entities for SaveDraftRequest
     r_md = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": 202, "text": "**Urgent** __update__", "parse_mode": "md"},
     )
     assert r_md["ok"] is True
@@ -1873,7 +1861,7 @@ async def test_tg_draft_save_parse_mode_and_mirror_peer_upsert(tmp_path: Path) -
     # Mirror has both the peer in chats and title/username/type on drafts
     sql_res = await call_json(
         srv,
-        "tg_sql",
+        "sql",
         {
             "sql": (
                 "SELECT d.text, d.chat_title, d.chat_username, d.chat_type, c.title, c.username "
@@ -1889,7 +1877,7 @@ async def test_tg_draft_save_parse_mode_and_mirror_peer_upsert(tmp_path: Path) -
     # 2) HTML parse_mode parses tags + TextUrl entities
     r_html = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {
             "action": "save",
             "chat": 202,
@@ -1907,7 +1895,7 @@ async def test_tg_draft_save_parse_mode_and_mirror_peer_upsert(tmp_path: Path) -
     # 3) Plain parse_mode preserves literal markers with no entities
     r_plain = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": 202, "text": "**literal**", "parse_mode": "plain"},
     )
     assert r_plain["ok"] is True
@@ -1946,7 +1934,7 @@ async def test_tg_send_clear_draft_and_enriched_response_fields(tmp_path: Path) 
     # 1) Scheduled send with clear_draft=True clears Telegram + mirror draft and returns rich fields
     res_pub = await call_json(
         srv,
-        "tg_send",
+        "send",
         {
             "chat": pub_cid,
             "topic_id": 10,
@@ -1971,11 +1959,11 @@ async def test_tg_send_clear_draft_and_enriched_response_fields(tmp_path: Path) 
     assert client.saved_drafts[0].message == ""
     assert isinstance(client.saved_drafts[0].reply_to, types.InputReplyToMessage)
     assert client.saved_drafts[0].reply_to.top_msg_id == 10
-    sql_left = await call_json(srv, "tg_sql", {"sql": "SELECT COUNT(*) FROM drafts"})
+    sql_left = await call_json(srv, "sql", {"sql": "SELECT COUNT(*) FROM drafts"})
     assert sql_left["data"]["rows"] == [[0]]
 
     # 2) Private supergroup without schedule/clear_draft returns /c/<bare>/<msg_id> link & draft_cleared=False
-    res_priv = await call_json(srv, "tg_send", {"chat": priv_cid, "text": "internal note"})
+    res_priv = await call_json(srv, "send", {"chat": priv_cid, "text": "internal note"})
     assert res_priv["ok"] is True
     pdata = res_priv["data"]
     assert pdata["account"] == "main"
@@ -1995,7 +1983,7 @@ async def test_tg_send_clear_draft_and_enriched_response_fields(tmp_path: Path) 
     fail_client.entities[priv_cid] = priv_group
     ctx.pool.client = fail_client
     res_fail_clear = await call_json(
-        srv, "tg_send", {"chat": priv_cid, "text": "still sent", "clear_draft": True}
+        srv, "send", {"chat": priv_cid, "text": "still sent", "clear_draft": True}
     )
     assert res_fail_clear["ok"] is True
     assert res_fail_clear["data"]["sent"] is True

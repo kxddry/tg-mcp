@@ -52,7 +52,7 @@ _TME_LINK_RE = re.compile(
 _USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 _INVALID_CHAT_MESSAGE = (
     "Chat identifier must be a numeric chat_id, @username, +phone, t.me link, or alias. "
-    "Use tg_chats or tg_sql to find a chat_id by title."
+    "Use chats or sql to find a chat_id by title."
 )
 _PHONE_CLEAN_RE = re.compile(r"[\s\-()]+")
 _NOT_FOUND_VALUE_MARKERS = (

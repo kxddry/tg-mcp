@@ -1,4 +1,4 @@
-# tg-mcp Architecture Specification (v1.1)
+# tg-mcp Architecture Specification (v1.2)
 
 Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 
@@ -6,7 +6,7 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 2. **One concise MCP server `instructions` block** generated dynamically from configured accounts (no boilerplate boosters inside every tool description).
 3. **Hard security boundaries enforced in Python code**: `TELEGRAM_EXPOSED_TOOLS`, `TELEGRAM_ALLOWED_CHAT_IDS` (including `chat_id:topic_id`), `TELEGRAM_ALLOWED_ROOTS`, `TELEGRAM_EXPECTED_USERNAME_*`, `AuditLogger`, `FloodGate`, SQLite read-only authorizer, and webhook SSRF validation.
 4. **Honest resource signals** in every tool response (`meta`: `account`, `elapsed_ms`, `timeout_ms`, `returned`, `scanned`, `truncated`, `next_cursor`, `rate_limit`).
-5. **Hybrid read path**: local SQLite WAL + FTS5 mirror (`tg_sql`) continuously updated by live Telethon handlers + live MTProto tools (`tg_chats`, `tg_messages`, `tg_search`, `tg_people`, `tg_media`, `tg_wait`, `tg_batch`).
+5. **Hybrid read path**: local SQLite WAL + FTS5 mirror (`sql`) continuously updated by live Telethon handlers + live MTProto tools (`chats`, `messages`, `search`, `people`, `media`, `wait`, `batch`).
 6. **Modern stack**: Python 3.13+, `uv_build`, `mcp >= 2.3.0` (`MCPServer`, protocol `2026-07-28`, SEP-2549 `cache_hints`, `InMemorySubscriptionBus`, Streamable HTTP + stateless JSON-RPC + `stdio`), `telethon >= 1.46.0`.
 
 ## Package Layout and Module Contracts
@@ -14,7 +14,7 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 ### Core Configuration, Models, Security, and Audit
 
 - `tg_mcp/models.py`: `RateLimitSnapshot`, `EventRecord`, `TgMcpError`, `CallTimer`, `ok_response`, `err_response`.
-- `tg_mcp/config.py`: `AppConfig`, `AccountConfig`, `TranscribeConfig`, `MirrorConfig`, `SecurityConfig`, `HttpConfig`, `WebhookSettings`, `load_config`, `parse_exposed_tools`, `READ_TOOLS` (9), `WRITE_TOOLS` (3: `tg_draft`, `tg_send`, `tg_watch`), `ALL_TOOLS` (12).
+- `tg_mcp/config.py`: `AppConfig` (with optional `TG_TOOL_PREFIX`, default `""`), `AccountConfig`, `TranscribeConfig`, `MirrorConfig`, `SecurityConfig`, `HttpConfig`, `WebhookSettings`, `load_config`, `parse_exposed_tools` (accepts canonical unprefixed names, legacy `tg_*` names, and old chigwell names), `parse_tool_prefix`, `READ_TOOLS` (9), `WRITE_TOOLS` (3: `draft`, `send`, `watch`), `ALL_TOOLS` (12).
 - `tg_mcp/security.py`: `sanitize_text`, `sanitize_name`, `ChatAccessPolicy` (numeric IDs, `@usernames`, `chat_id:topic_id`), `PathSandbox`, `verify_bearer_token`, `require_tool_enabled`.
 - `tg_mcp/audit.py`: `AuditLogger` (append-only JSONL audit log for writes, downloads, and webhook lifecycle/deliveries).
 
@@ -48,7 +48,7 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 ### Persistent Webhook Watches
 
 - `tg_mcp/webhooks.py`:
-  - `WatchStore`: isolated SQLite database (`watches.sqlite3`, mode `0600`) separate from `mirror.sqlite3` so `tg_sql` cannot access raw `webhook_url` or `hmac_secret` values.
+  - `WatchStore`: isolated SQLite database (`watches.sqlite3`, mode `0600`) separate from `mirror.sqlite3` so `sql` cannot access raw `webhook_url` or `hmac_secret` values.
   - `validate_webhook_url`: enforces `TG_WEBHOOK_ALLOWED_HOSTS`, `https://` for non-loopback targets, optional `http://` loopback, and pre-request DNS/IP SSRF blocking (loopback rebinding, private, reserved, link-local, multicast, unspecified, IPv4-mapped IPv6).
   - `WebhookDispatcher`: matches incoming `EventRecord`s by account/chat/topic/sender/direction/`contains` (substring or ReDoS-screened `/regex/`), debounces bursts via `settle_sec` per `(watch_id, account, chat_id)`, handles `one_shot` and `ttl_sec`, signs bodies with HMAC-SHA256 (`X-TG-MCP-Signature`, `X-Webhook-Signature`), posts with `follow_redirects=False` and bounded retries, redacts URLs in API responses and `audit.jsonl`, and supports `send_test`.
 
@@ -56,17 +56,17 @@ Design principles (from Anthropic *Unhobbling Agent Harnesses*):
 
 - `tg_mcp/tools/context.py`: `AppContext` runtime container.
 - `tg_mcp/tools/serializers.py`: Telethon-to-dict serializers, link/custom-emoji/topic extractors, folder matching, error unwrapping.
-- `tg_mcp/tools/sql_tools.py`: `tg_sql`.
-- `tg_mcp/tools/chat_tools.py`: `tg_chats` (multi-account fan-out, folder filters, global mute inheritance, forum topic unread reconciliation, `include` sections).
-- `tg_mcp/tools/message_tools.py`: `tg_messages` (single chat/topic including General `topic_id=1`, `unread_only`, `around_id`, multi-chat `chats`/`after_map` batch up to 20 chats).
-- `tg_mcp/tools/search_tools.py`: `tg_search` (`my_chats`, `public_chats`, quota-checked `public_posts`) and `tg_people` (`resolve`, `profile`, `contacts`, `aliases`, `common_chats`, `photos`, `stories`).
-- `tg_mcp/tools/media_tools.py`: `tg_media` (`info`, inline JPEG `view`, contact-sheet `sheet` including `chat="feed"` stories feed and date-range chat photo grids, multi-peer `targets=[...]`, `inspect`, SQLite-cached STT `transcribe`, `O_NOFOLLOW` atomic `download`).
-- `tg_mcp/tools/wait_tools.py`: `tg_wait` (in-memory event bus long-poll with `settle_sec`).
-- `tg_mcp/tools/batch_tools.py`: `tg_batch` (declarative read-only pipeline up to 8 steps, `$step.path` / `$item.field`, `for_each`, `where`, `select`, hard `max_bytes` trimming, FloodGate partial stops, zero `eval`/`exec`).
-- `tg_mcp/tools/health_tools.py`: `tg_health`.
-- `tg_mcp/tools/write_tools.py`: `tg_draft` (`list`, `save`, `clear`) and `tg_send` (text/file/reply/topic/silent/schedule/clear_draft).
-- `tg_mcp/tools/watch_tools.py`: `tg_watch` (`list`, `create`, `delete`, `test`).
-- `tg_mcp/tools/registry.py`: `build_server_instructions`, `register_tools` (policy-filtered registration with `ToolAnnotations`), and `register_resources` (`telegram://health`, `telegram://schema`, `telegram://inbox`).
+- `tg_mcp/tools/sql_tools.py`: `sql`.
+- `tg_mcp/tools/chat_tools.py`: `chats` (multi-account fan-out, folder filters, global mute inheritance, forum topic unread reconciliation, `include` sections).
+- `tg_mcp/tools/message_tools.py`: `messages` (single chat/topic including General `topic_id=1`, `unread_only`, `around_id`, multi-chat `chats`/`after_map` batch up to 20 chats).
+- `tg_mcp/tools/search_tools.py`: `search` (`my_chats`, `public_chats`, quota-checked `public_posts`) and `people` (`resolve`, `profile`, `contacts`, `aliases`, `common_chats`, `photos`, `stories`).
+- `tg_mcp/tools/media_tools.py`: `media` (`info`, inline JPEG `view`, contact-sheet `sheet` including `chat="feed"` stories feed and date-range chat photo grids, multi-peer `targets=[...]`, `inspect`, SQLite-cached STT `transcribe`, `O_NOFOLLOW` atomic `download`).
+- `tg_mcp/tools/wait_tools.py`: `wait` (in-memory event bus long-poll with `settle_sec`).
+- `tg_mcp/tools/batch_tools.py`: `batch` (declarative read-only pipeline up to 8 steps, `$step.path` / `$item.field`, `for_each`, `where`, `select`, hard `max_bytes` trimming, FloodGate partial stops, zero `eval`/`exec`).
+- `tg_mcp/tools/health_tools.py`: `health`.
+- `tg_mcp/tools/write_tools.py`: `draft` (`list`, `save`, `clear`) and `send` (text/file/reply/topic/silent/schedule/clear_draft).
+- `tg_mcp/tools/watch_tools.py`: `watch` (`list`, `create`, `delete`, `test`).
+- `tg_mcp/tools/registry.py`: `build_server_instructions`, `register_tools` (policy-filtered registration honoring `TG_TOOL_PREFIX` and `ToolAnnotations`), and `register_resources` (`telegram://health`, `telegram://schema`, `telegram://inbox`).
 
 ### Server, Transport, and CLI
 

@@ -1,4 +1,4 @@
-"""Search and people/profile inspection tool implementations: tg_search and tg_people."""
+"""Search and people/profile inspection tool implementations: search and people."""
 
 from __future__ import annotations
 

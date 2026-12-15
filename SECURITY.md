@@ -7,24 +7,24 @@
 Primary risks addressed by the architecture:
 
 1. **Prompt injection escalating to unintended writes or data exfiltration** (sending messages, registering webhooks to attacker hosts, reading local files).
-2. **SQL injection or resource exhaustion** via the local SQLite mirror (`tg_sql`).
-3. **SSRF, DNS rebinding, and secret leakage** via outgoing webhook watches (`tg_watch`).
-4. **Directory traversal and symlink attacks** during media downloads or file uploads (`tg_media`, `tg_send`).
+2. **SQL injection or resource exhaustion** via the local SQLite mirror (`sql`).
+3. **SSRF, DNS rebinding, and secret leakage** via outgoing webhook watches (`watch`).
+4. **Directory traversal and symlink attacks** during media downloads or file uploads (`media`, `send`).
 5. **Unauthorized local or network access** to the Streamable HTTP endpoint (`/mcp`).
 
 ## Enforced Security Boundaries
 
 ### 1. Tool Exposure, Session Binding, and Chat Allowlists
 
-- **Opt-in write and push boundaries**: `TELEGRAM_EXPOSED_TOOLS` controls which tools are registered at startup. Recommended production defaults are `read-only` or `read-only+tg_draft`. Tools excluded by policy are omitted from `tools/list` and rejected in code if invoked directly.
-- **Granular download and upload gates**: `tg_media(action="download")` and `tg_send(file_path=...)` remain disabled unless explicitly permitted by `TELEGRAM_EXPOSED_TOOLS` and backed by `TELEGRAM_ALLOWED_ROOTS`.
+- **Opt-in write and push boundaries**: `TELEGRAM_EXPOSED_TOOLS` controls which tools are registered at startup. Recommended production defaults are `read-only` or `read-only+draft`. Tools excluded by policy are omitted from `tools/list` and rejected in code if invoked directly.
+- **Granular download and upload gates**: `media(action="download")` and `send(file_path=...)` remain disabled unless explicitly permitted by `TELEGRAM_EXPOSED_TOOLS` and backed by `TELEGRAM_ALLOWED_ROOTS`.
 - **Chat and forum-topic allowlist**: `TELEGRAM_ALLOWED_CHAT_IDS` accepts numeric chat IDs, `@usernames`, and topic-scoped rules (`chat_id:topic_id`). Access is checked before live reads, writes, downloads, mirror sync, and webhook dispatch.
 - **Session identity lock**: Setting `TELEGRAM_EXPECTED_USERNAME[_LABEL]` verifies the authorized Telegram username on connect and refuses to serve calls (`EXPECTED_USERNAME_MISMATCH`) if the session file belongs to a different account. Duplicate session files across account labels are rejected at startup.
-- **Audit trail**: Write operations (`tg_draft`, `tg_send`), webhook lifecycle/delivery events (`tg_watch`), and media downloads are logged to append-only JSONL (`audit.jsonl`) with redacted webhook URLs.
+- **Audit trail**: Write operations (`draft`, `send`) and webhook lifecycle/delivery events (`watch`) are logged to append-only JSONL (`audit.jsonl`) with redacted webhook URLs.
 
-### 2. SQLite Read-Only Sandbox (`tg_sql`)
+### 2. SQLite Read-Only Sandbox (`sql`)
 
-`tg_sql` runs against `mirror.sqlite3` inside a multi-layer SQLite sandbox (`tg_mcp/sql_guard.py`):
+`sql` runs against `mirror.sqlite3` inside a multi-layer SQLite sandbox (`tg_mcp/sql_guard.py`):
 
 - Opened strictly read-only via SQLite URI `file:<path>?mode=ro` plus `PRAGMA query_only = ON`.
 - A SQL lexer rejects empty statements, multi-statement batches (`;`), unterminated comments/literals, and any top-level statement other than `SELECT` or `WITH`.
@@ -36,14 +36,14 @@ Primary risks addressed by the architecture:
   - `SQLITE_LIMIT_EXPR_DEPTH` (`200`)
   - VM `set_progress_handler` aborting queries beyond `TG_SQL_STEP_LIMIT` (default `500,000` steps)
   - Hard row (`TG_SQL_MAX_ROWS`, default `200`) and serialized payload (`TG_SQL_MAX_BYTES`, default `65536`) caps.
-- **Allowlist safety**: When `TELEGRAM_ALLOWED_CHAT_IDS` is active, `tg_sql` (along with the `telegram://schema` and `telegram://inbox` resources) is automatically disabled so arbitrary SQL queries cannot bypass chat or topic scoping.
+- **Allowlist safety**: When `TELEGRAM_ALLOWED_CHAT_IDS` is active, `sql` (along with the `telegram://schema` and `telegram://inbox` resources) is automatically disabled so arbitrary SQL queries cannot bypass chat or topic scoping.
 
-### 3. Webhook SSRF Protection and Secret Isolation (`tg_watch`)
+### 3. Webhook SSRF Protection and Secret Isolation (`watch`)
 
 Persistent webhook watches (`tg_mcp/webhooks.py`) are hardened against SSRF, redirect pivots, and secret exfiltration:
 
-- **Separate database**: Watch definitions, raw `webhook_url` values, and `hmac_secret` keys are stored in a dedicated `watches.sqlite3` file created with `0600` permissions, isolated from `mirror.sqlite3`. Even with `tg_sql` enabled, an agent cannot read stored webhook URLs or HMAC secrets.
-- **Output redaction**: `tg_watch(action="list")` and `audit.jsonl` return only `webhook_url_redacted` (query strings and fragments stripped; inner path segments longer than 8 characters masked as `***`) and a boolean `has_secret`.
+- **Separate database**: Watch definitions, raw `webhook_url` values, and `hmac_secret` keys are stored in a dedicated `watches.sqlite3` file created with `0600` permissions, isolated from `mirror.sqlite3`. Even with `sql` enabled, an agent cannot read stored webhook URLs or HMAC secrets.
+- **Output redaction**: `watch(action="list")` and `audit.jsonl` return only `webhook_url_redacted` (query strings and fragments stripped; inner path segments longer than 8 characters masked as `***`) and a boolean `has_secret`.
 - **Host allowlist**: Outgoing deliveries must match `TG_WEBHOOK_ALLOWED_HOSTS` (default: `127.0.0.1,localhost,::1`). Supports exact hosts/IPs, `host:port`, and `*.domain.com`.
 - **Scheme and URL validation**: Plain `http://` is permitted only for loopback hosts (`127.0.0.1`, `localhost`, `::1`) when `TG_WEBHOOK_ALLOW_HTTP_LOOPBACK=true`. Non-loopback targets require `https://`. Embedded credentials (`user:pass@host`), control characters, backslashes, and IPv6 zone identifiers (`%`) are rejected.
 - **DNS and IP SSRF checks**: Hostnames are resolved both when creating a watch and immediately before every HTTP delivery. Every resolved IP (with IPv4-mapped IPv6 addresses unwrapped) is verified to reject loopback rebinding, link-local (`169.254.0.0/16`, `fe80::/10`), multicast, unspecified, private (`RFC 1918` / `fc00::/7`), and non-global addresses unless explicitly allowlisted as literal IPs.
@@ -52,7 +52,7 @@ Persistent webhook watches (`tg_mcp/webhooks.py`) are hardened against SSRF, red
 
 ### 4. Filesystem Sandbox and `O_NOFOLLOW` Downloads
 
-File reads (`tg_send(file_path=...)`) and media downloads (`tg_media(action="download")`) enforce strict path isolation (`tg_mcp/security.py`, `tg_mcp/tools/media_tools.py`):
+File reads (`send(file_path=...)`) and media downloads (`media(action="download")`) enforce strict path isolation (`tg_mcp/security.py`, `tg_mcp/tools/media_tools.py`):
 
 - Fail-closed when `TELEGRAM_ALLOWED_ROOTS` is unset.
 - Paths are canonicalized with `Path.resolve(strict=True)` and verified against `TELEGRAM_ALLOWED_ROOTS`; `..` segments in `subdir` are rejected.
@@ -68,13 +68,13 @@ File reads (`tg_send(file_path=...)`) and media downloads (`tg_media(action="dow
 
 - External strings from Telegram are cleaned via `sanitize_text` / `sanitize_name`, stripping ASCII control characters and Unicode bidirectional override/isolate characters (`U+202A` to `U+202E`, `U+2066` to `U+2069`).
 - Server instructions explicitly classify message text, captions, bios, usernames, and filenames as untrusted data.
-- `tg_batch` executes strictly declarative JSON pipelines (up to 8 steps, max 15 `for_each` items, capped `max_bytes`) with zero `eval` or `exec`, restricted to read-only tools and read-only sub-actions (`tg_send`, `tg_watch`, `tg_draft(save/clear)`, and `tg_media(download)` are forbidden inside `tg_batch`).
+- `batch` executes strictly declarative JSON pipelines (up to 8 steps, max 15 `for_each` items, capped `max_bytes`) with zero `eval` or `exec`, restricted to read-only tools and read-only sub-actions (`send`, `watch`, `draft(save/clear)`, and `media(download)` are forbidden inside `batch`).
 - `FloodGate` enforces per-category sliding-window budgets and fail-fast `FloodWait` circuit breakers so loops cannot hammer MTProto endpoints.
 
 ## Deployment Checklist
 
 - Store `.env` and `*.session` files with `0600` permissions outside any web root or repository.
-- Run with `TELEGRAM_EXPOSED_TOOLS=read-only` or `read-only+tg_draft` unless autonomous sending is explicitly required.
+- Run with `TELEGRAM_EXPOSED_TOOLS=read-only` or `read-only+draft` unless autonomous sending is explicitly required.
 - Set `TELEGRAM_EXPECTED_USERNAME[_LABEL]` for every account.
 - Keep `MCP_HOST=127.0.0.1` unless fronting with TLS and a strong `TELEGRAM_MCP_HTTP_TOKEN`.
 - Keep `TG_WEBHOOK_ALLOWED_HOSTS` scoped to the exact receiver hostnames you control.

@@ -1,4 +1,4 @@
-"""Realtime event-bus waiting tool implementation: tg_wait."""
+"""Realtime event-bus waiting tool implementation: wait."""
 
 from __future__ import annotations
 

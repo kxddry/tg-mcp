@@ -36,7 +36,7 @@ from tg_mcp.floodgate import FloodGate
 from tg_mcp.mirror import MirrorStore
 from tg_mcp.security import ChatAccessPolicy, PathSandbox
 from tg_mcp.tools.context import AppContext
-from tg_mcp.tools.registry import SERVER_INSTRUCTIONS, register_tools
+from tg_mcp.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions, register_tools
 
 # ---------------------------------------------------------------------------
 # Helpers: synthetic images, PDFs, fake Telethon client & fake ClientPool
@@ -513,8 +513,9 @@ def make_env(
     allowed_roots: tuple[Path, ...] | None = None,
     transcribe_api_key: str = "",
     tool_timeout_sec: float = 15.0,
+    tool_prefix: str = "",
 ) -> tuple[MCPServer, AppContext, FakeTelegramClient]:
-    exposed, allow_dl, allow_send = parse_exposed_tools(exposed_spec)
+    exposed, allow_dl, allow_send = parse_exposed_tools(exposed_spec, tool_prefix=tool_prefix)
     roots = (tmp_path / "sandbox",) if allowed_roots is None else allowed_roots
     for r in roots:
         r.mkdir(parents=True, exist_ok=True)
@@ -542,6 +543,7 @@ def make_env(
         ),
         mirror=MirrorConfig(db_path=db_path),
         http=HttpConfig(),
+        tool_prefix=tool_prefix,
         tool_timeout_sec=tool_timeout_sec,
     )
     client = FakeTelegramClient()
@@ -563,7 +565,7 @@ def make_env(
         sandbox=sandbox,
         audit=audit,
     )
-    server = MCPServer("telegram", instructions=SERVER_INSTRUCTIONS)
+    server = MCPServer("telegram", instructions=build_server_instructions(cfg))
     register_tools(server, ctx)
     return server, ctx, client
 
@@ -585,14 +587,28 @@ async def test_tool_registration_filtering_and_schema_budget(tmp_path: Path) -> 
     srv_ro, ctx_ro, _ = make_env(tmp_path / "ro", exposed_spec="read-only")
     tools_ro = {t.name for t in await srv_ro.list_tools()}
     assert tools_ro == set(READ_TOOLS)
-    assert "tg_draft" not in tools_ro and "tg_send" not in tools_ro
+    assert "draft" not in tools_ro and "send" not in tools_ro
     ctx_ro.mirror.close()
 
-    srv_draft, ctx_draft, _ = make_env(tmp_path / "dr", exposed_spec="read-only+tg_draft")
+    srv_draft, ctx_draft, _ = make_env(tmp_path / "dr", exposed_spec="read-only+draft")
     tools_draft = {t.name for t in await srv_draft.list_tools()}
-    assert tools_draft == set(READ_TOOLS) | {"tg_draft"}
-    assert "tg_send" not in tools_draft
+    assert tools_draft == set(READ_TOOLS) | {"draft"}
+    assert "send" not in tools_draft
     ctx_draft.mirror.close()
+
+    # Optional TG_TOOL_PREFIX (e.g. "tg_") prefixes registered tools, health output, and instructions.
+    srv_pref, ctx_pref, _ = make_env(tmp_path / "pref", exposed_spec="read-only+tg_draft", tool_prefix="tg_")
+    tools_pref = {t.name for t in await srv_pref.list_tools()}
+    assert tools_pref == {f"tg_{t}" for t in (READ_TOOLS | {"draft"})}
+    assert "tg_send" not in tools_pref
+    pref_instructions = build_server_instructions(ctx_pref.config)
+    assert "`tg_chats`" in pref_instructions
+    assert "`tg_health`" in pref_instructions
+    pref_health = await call_json(srv_pref, "tg_health", {})
+    assert pref_health["ok"] is True
+    assert pref_health["data"]["security"]["tool_prefix"] == "tg_"
+    assert "tg_draft" in pref_health["data"]["security"]["exposed_tools"]
+    ctx_pref.mirror.close()
 
     srv_all, ctx_all, _ = make_env(tmp_path / "all", exposed_spec="all")
     all_tools = await srv_all.list_tools()
@@ -643,7 +659,7 @@ async def test_tg_sql_reads_and_fts_and_allowlist_guard(tmp_path: Path) -> None:
 
     out = await call_json(
         srv,
-        "tg_sql",
+        "sql",
         {
             "sql": "SELECT m.msg_id, m.text FROM messages m JOIN messages_fts f ON m.rowid = f.rowid WHERE messages_fts MATCH ?",
             "params": ["Invoice"],
@@ -656,7 +672,7 @@ async def test_tg_sql_reads_and_fts_and_allowlist_guard(tmp_path: Path) -> None:
     assert out["meta"]["truncated"] is False
 
     # Mutating SQL rejected cleanly as structured JSON error
-    bad = await call_json(srv, "tg_sql", {"sql": "DELETE FROM messages"})
+    bad = await call_json(srv, "sql", {"sql": "DELETE FROM messages"})
     assert bad["ok"] is False
     assert bad["error"]["code"]
     ctx.mirror.close()
@@ -667,7 +683,7 @@ async def test_tg_sql_reads_and_fts_and_allowlist_guard(tmp_path: Path) -> None:
 
     srv2, ctx2, _ = make_env(tmp_path / "restricted", allowed_chats=("100",))
     tools_restricted = {t.name for t in await srv2.list_tools()}
-    assert "tg_sql" not in tools_restricted
+    assert "sql" not in tools_restricted
     with pytest.raises(TgMcpError) as exc_sql:
         await tg_sql_impl(ctx2, timer=CallTimer(15.0), sql="SELECT 1")
     assert exc_sql.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
@@ -724,7 +740,7 @@ async def test_tg_chats_filters_after_scanning_and_folders(tmp_path: Path) -> No
 
     res = await call_json(
         srv,
-        "tg_chats",
+        "chats",
         {"unread_only": True, "unmuted_only": True, "limit": 3, "include_last_message": True},
     )
     assert res["ok"] is True
@@ -735,7 +751,7 @@ async def test_tg_chats_filters_after_scanning_and_folders(tmp_path: Path) -> No
     assert res["meta"]["truncated"] is True
 
     # Folder listing & filtering
-    fres = await call_json(srv, "tg_chats", {"folder": "Work", "include": ["folders"], "limit": 10})
+    fres = await call_json(srv, "chats", {"folder": "Work", "include": ["folders"], "limit": 10})
     assert fres["ok"] is True
     assert [c["id"] for c in fres["data"]["chats"]] == [26]
     assert fres["data"]["folders"][0]["title"] == "Work"
@@ -785,7 +801,7 @@ async def test_tg_chats_single_chat_includes_and_topic_scope(tmp_path: Path) -> 
 
     out = await call_json(
         srv,
-        "tg_chats",
+        "chats",
         {"chat": "@dev_forum", "include": ["full", "topics", "admins", "banned", "stats"]},
     )
     assert out["ok"] is True
@@ -797,7 +813,7 @@ async def test_tg_chats_single_chat_includes_and_topic_scope(tmp_path: Path) -> 
 
     # Disallowed chat blocked
     client.entities["other"] = types.User(id=888, first_name="Other", username="other")
-    denied = await call_json(srv, "tg_chats", {"chat": "@other"})
+    denied = await call_json(srv, "chats", {"chat": "@other"})
     assert denied["ok"] is False
     assert denied["error"]["code"] == "CHAT_ACCESS_DENIED"
     ctx.mirror.close()
@@ -871,7 +887,7 @@ async def test_tg_messages_filters_reactions_buttons_and_around(tmp_path: Path) 
 
     res = await call_json(
         srv,
-        "tg_messages",
+        "messages",
         {
             "chat": cid,
             "around_id": 5,
@@ -892,13 +908,13 @@ async def test_tg_messages_filters_reactions_buttons_and_around(tmp_path: Path) 
     assert m5["read_by"][0]["user_id"] == 77
 
     # Check kind="photos" passes InputMessagesFilterPhotos
-    await call_json(srv, "tg_messages", {"chat": cid, "kind": "photos", "limit": 5})
+    await call_json(srv, "messages", {"chat": cid, "kind": "photos", "limit": 5})
     iter_calls = [c[1] for c in client.calls if c[0] == "iter_messages"]
     assert iter_calls[-1]["filter"] is types.InputMessagesFilterPhotos
 
     # Check kind="files" passes InputMessagesFilterDocument and kind="scheduled" passes scheduled=True
-    await call_json(srv, "tg_messages", {"chat": cid, "kind": "files"})
-    await call_json(srv, "tg_messages", {"chat": cid, "kind": "scheduled"})
+    await call_json(srv, "messages", {"chat": cid, "kind": "files"})
+    await call_json(srv, "messages", {"chat": cid, "kind": "scheduled"})
     iter_calls = [c[1] for c in client.calls if c[0] == "iter_messages"]
     assert iter_calls[-2]["filter"] is types.InputMessagesFilterDocument
     assert iter_calls[-1]["scheduled"] is True
@@ -917,9 +933,7 @@ async def test_tg_search_public_posts_quota_no_stars_and_cursor(tmp_path: Path) 
     srv, ctx, client = make_env(tmp_path)
 
     # Case 1: check_only=True returns quota without calling SearchPostsRequest
-    res = await call_json(
-        srv, "tg_search", {"query": "ai agents", "scope": "public_posts", "check_only": True}
-    )
+    res = await call_json(srv, "search", {"query": "ai agents", "scope": "public_posts", "check_only": True})
     assert res["ok"] is True
     assert res["data"]["scope"] == "public_posts"
     assert res["data"]["results"] == []
@@ -930,7 +944,7 @@ async def test_tg_search_public_posts_quota_no_stars_and_cursor(tmp_path: Path) 
     client.public_posts_flood = types.SearchPostsFlood(
         total_daily=10, remains=0, stars_amount=10, query_is_free=False, wait_till=None
     )
-    res_no = await call_json(srv, "tg_search", {"query": "ai agents", "scope": "public_posts"})
+    res_no = await call_json(srv, "search", {"query": "ai agents", "scope": "public_posts"})
     assert res_no["ok"] is True
     assert res_no["data"]["scope"] == "public_posts"
     assert res_no["data"]["reason"] == "no_free_search_slots"
@@ -965,7 +979,7 @@ async def test_tg_search_public_posts_quota_no_stars_and_cursor(tmp_path: Path) 
         users=[],
         next_rate=1765700000,
     )
-    res_ok = await call_json(srv, "tg_search", {"query": "MCP", "scope": "public_posts", "limit": 5})
+    res_ok = await call_json(srv, "search", {"query": "MCP", "scope": "public_posts", "limit": 5})
     assert res_ok["ok"] is True
     assert res_ok["data"]["scope"] == "public_posts"
     assert len(res_ok["data"]["results"]) == 1
@@ -976,7 +990,7 @@ async def test_tg_search_public_posts_quota_no_stars_and_cursor(tmp_path: Path) 
     assert search_reqs[-1].allow_paid_stars is None
 
     # Pass cursor back on page 2
-    await call_json(srv, "tg_search", {"query": "MCP", "scope": "public_posts", "cursor": cursor})
+    await call_json(srv, "search", {"query": "MCP", "scope": "public_posts", "cursor": cursor})
     search_reqs = [c[1] for c in client.calls if isinstance(c[1], functions.channels.SearchPostsRequest)]
     assert search_reqs[-1].offset_rate == 1765700000
     assert search_reqs[-1].offset_id == 42
@@ -984,7 +998,7 @@ async def test_tg_search_public_posts_quota_no_stars_and_cursor(tmp_path: Path) 
 
     # Case 4: PremiumAccountRequiredError handled cleanly
     client.public_posts_error = tl_errors.PremiumAccountRequiredError(request=None)
-    res_prem = await call_json(srv, "tg_search", {"query": "MCP", "scope": "public_posts"})
+    res_prem = await call_json(srv, "search", {"query": "MCP", "scope": "public_posts"})
     assert res_prem["ok"] is True
     assert res_prem["data"]["scope"] == "public_posts"
     assert res_prem["data"]["reason"] == "telegram_premium_required"
@@ -1048,7 +1062,7 @@ async def test_tg_people_profile_photos_stories_and_aliases(tmp_path: Path) -> N
     ctx.mirror.set_alias("main", 101, "designer", username="alice_dev", first_name="Alice")
 
     # Profile
-    prof = await call_json(srv, "tg_people", {"action": "profile", "query": "@alice_dev"})
+    prof = await call_json(srv, "people", {"action": "profile", "query": "@alice_dev"})
     assert prof["ok"] is True
     assert prof["data"]["status"] == "recently"
     assert prof["data"]["about"] == "Building agents"
@@ -1058,19 +1072,19 @@ async def test_tg_people_profile_photos_stories_and_aliases(tmp_path: Path) -> N
     assert prof["data"]["stories_max_id"] == 88
 
     # Profile photos
-    ph = await call_json(srv, "tg_people", {"action": "photos", "query": "@alice_dev"})
+    ph = await call_json(srv, "people", {"action": "photos", "query": "@alice_dev"})
     assert ph["ok"] is True
     assert ph["data"]["photos"][0]["id"] == 3001
     assert ph["data"]["photos"][0]["index"] == 0
 
     # Common chats
-    cc = await call_json(srv, "tg_people", {"action": "common_chats", "query": "@alice_dev"})
+    cc = await call_json(srv, "people", {"action": "common_chats", "query": "@alice_dev"})
     assert cc["ok"] is True
     assert cc["data"]["chats"][0]["title"] == "Shared Group"
 
     # Stories (active + feed)
     st_active = await call_json(
-        srv, "tg_people", {"action": "stories", "query": "@alice_dev", "story_scope": "active"}
+        srv, "people", {"action": "stories", "query": "@alice_dev", "story_scope": "active"}
     )
     assert st_active["ok"] is True
     s0 = st_active["data"]["stories"][0]
@@ -1078,12 +1092,12 @@ async def test_tg_people_profile_photos_stories_and_aliases(tmp_path: Path) -> N
     assert s0["caption"] == "Morning coffee"
     assert s0["views"] == 120 and s0["forwards"] == 3 and s0["pinned"] is True
 
-    st_feed = await call_json(srv, "tg_people", {"action": "stories", "story_scope": "feed"})
+    st_feed = await call_json(srv, "people", {"action": "stories", "story_scope": "feed"})
     assert st_feed["ok"] is True
     assert st_feed["data"]["stories"][0]["peer_username"] == "alice_dev"
 
     # Aliases
-    al = await call_json(srv, "tg_people", {"action": "aliases"})
+    al = await call_json(srv, "people", {"action": "aliases"})
     assert al["ok"] is True
     assert al["data"]["aliases"][0]["alias"] == "designer"
     ctx.mirror.close()
@@ -1193,7 +1207,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
     client.media_bytes[901] = make_png_bytes(500, 500, (100, 100, 100))
 
     # 1) view returns native [TextContent, ImageContent] resized to <= 1280px JPEG
-    view_res = await srv.call_tool("tg_media", {"chat": 101, "msg_id": 10, "action": "view"})
+    view_res = await srv.call_tool("media", {"chat": 101, "msg_id": 10, "action": "view"})
     assert len(view_res.content) == 2
     assert isinstance(view_res.content[0], TextContent)
     assert isinstance(view_res.content[1], ImageContent)
@@ -1203,25 +1217,25 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
     assert meta_json["data"]["width"] <= 1280 and meta_json["data"]["height"] <= 1280
 
     # 2) view works on story_id and profile_photo_index
-    story_view = await srv.call_tool("tg_media", {"chat": 101, "story_id": 501, "action": "view"})
+    story_view = await srv.call_tool("media", {"chat": 101, "story_id": 501, "action": "view"})
     assert len(story_view.content) == 2 and isinstance(story_view.content[1], ImageContent)
-    avatar_view = await srv.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "view"})
+    avatar_view = await srv.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "view"})
     assert len(avatar_view.content) == 2 and isinstance(avatar_view.content[1], ImageContent)
 
     # 3) contact sheet returns [TextContent, ImageContent] with labels
-    sheet_res = await srv.call_tool("tg_media", {"chat": 101, "msg_ids": [10, 11], "action": "sheet"})
+    sheet_res = await srv.call_tool("media", {"chat": 101, "msg_ids": [10, 11], "action": "sheet"})
     assert len(sheet_res.content) == 2 and isinstance(sheet_res.content[1], ImageContent)
     sheet_meta = json.loads(sheet_res.content[0].text)
     assert sheet_meta["data"]["labels"] == ["#10", "#11"]
 
     # 4) inspect PDF -> extracts text via pypdf
-    pdf_out = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 12, "action": "inspect"})
+    pdf_out = await call_json(srv, "media", {"chat": 101, "msg_id": 12, "action": "inspect"})
     assert pdf_out["ok"] is True
     assert pdf_out["data"]["kind"] == "pdf"
     assert "Quarterly Audit Passed 2026" in pdf_out["data"]["text"]
 
     # 5) inspect large UTF-8 text -> capped at 24KB with truncated=True
-    txt_out = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 13, "action": "inspect"})
+    txt_out = await call_json(srv, "media", {"chat": 101, "msg_id": 13, "action": "inspect"})
     assert txt_out["ok"] is True
     assert txt_out["data"]["kind"] == "text"
     assert txt_out["meta"]["truncated"] is True
@@ -1229,7 +1243,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
 
     # 6) inspect video without ffmpeg -> thumbnail ImageContent + ffmpeg_available=False
     monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: None)
-    vid_res = await srv.call_tool("tg_media", {"chat": 101, "msg_id": 15, "action": "inspect"})
+    vid_res = await srv.call_tool("media", {"chat": 101, "msg_id": 15, "action": "inspect"})
     assert len(vid_res.content) == 2 and isinstance(vid_res.content[1], ImageContent)
     vid_meta = json.loads(vid_res.content[0].text)
     assert vid_meta["data"]["ffmpeg_available"] is False
@@ -1255,14 +1269,14 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
 
     monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeAsyncClient)
 
-    t1 = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    t1 = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert t1["ok"] is True
     assert t1["data"]["transcript"] == "Deploy at five pm"
     assert t1["data"]["cached"] is False
     assert stt_calls == 1
 
     # Second call hits SQLite cache without calling STT endpoint!
-    t2 = await call_json(srv, "tg_media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
+    t2 = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert t2["ok"] is True
     assert t2["data"]["transcript"] == "Deploy at five pm"
     assert t2["data"]["cached"] is True
@@ -1270,7 +1284,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
 
     # 8) download saves inside sandbox and blocks traversal
     dl = await call_json(
-        srv, "tg_media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "invoices"}
+        srv, "media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "invoices"}
     )
     assert dl["ok"] is True
     saved_path = Path(dl["data"]["path"])
@@ -1278,7 +1292,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
     assert saved_path.is_relative_to(ctx.sandbox.roots[0])
 
     dl_esc = await call_json(
-        srv, "tg_media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "../../etc"}
+        srv, "media", {"chat": 101, "msg_id": 12, "action": "download", "subdir": "../../etc"}
     )
     assert dl_esc["ok"] is False
     assert dl_esc["error"]["code"] == "INVALID_SUBDIR"
@@ -1307,14 +1321,14 @@ async def test_tg_wait_and_tg_health(tmp_path: Path) -> None:
         )
 
     pub_task = asyncio.create_task(_publish_soon())
-    out = await call_json(srv, "tg_wait", {"after_seq": -1, "timeout": 2.0, "include_text": False})
+    out = await call_json(srv, "wait", {"after_seq": -1, "timeout": 2.0, "include_text": False})
     await pub_task
     assert out["ok"] is True
     assert len(out["data"]["events"]) == 1
     assert out["data"]["events"][0]["msg_id"] == 77
     assert "text" not in out["data"]["events"][0]
 
-    health = await call_json(srv, "tg_health", {})
+    health = await call_json(srv, "health", {})
     assert health["ok"] is True
     for key in (
         "default_account",
@@ -1354,7 +1368,7 @@ async def test_tg_draft_save_list_clear_and_audit(tmp_path: Path) -> None:
 
     saved = await call_json(
         srv,
-        "tg_draft",
+        "draft",
         {"action": "save", "chat": 202, "text": "Draft reply", "reply_to": 15},
     )
     assert saved["ok"] is True
@@ -1373,13 +1387,13 @@ async def test_tg_draft_save_list_clear_and_audit(tmp_path: Path) -> None:
             ),
         )
     ]
-    listed = await call_json(srv, "tg_draft", {"action": "list"})
+    listed = await call_json(srv, "draft", {"action": "list"})
     assert listed["ok"] is True
     assert listed["data"]["drafts"][0]["chat_id"] == 202
     assert listed["data"]["drafts"][0]["text"] == "Draft reply"
 
     # Clear draft
-    cleared = await call_json(srv, "tg_draft", {"action": "clear", "chat": 202})
+    cleared = await call_json(srv, "draft", {"action": "clear", "chat": 202})
     assert cleared["ok"] is True
     assert cleared["data"]["cleared"] is True
     assert client.saved_drafts[-1].message == ""
@@ -1387,8 +1401,8 @@ async def test_tg_draft_save_list_clear_and_audit(tmp_path: Path) -> None:
     # Audit log recorded save + clear without leaking message text
     lines = [json.loads(line) for line in ctx.audit.path.read_text(encoding="utf-8").splitlines()]
     assert [(entry["tool"], entry["action"], entry["ok"]) for entry in lines] == [
-        ("tg_draft", "save", True),
-        ("tg_draft", "clear", True),
+        ("draft", "save", True),
+        ("draft", "clear", True),
     ]
     assert "Draft reply" not in ctx.audit.path.read_text(encoding="utf-8")
     ctx.mirror.close()
@@ -1416,7 +1430,7 @@ async def test_tg_send_sandbox_allowlist_and_audit(tmp_path: Path) -> None:
     # 1) Text send to allowed chat succeeds
     sent = await call_json(
         srv,
-        "tg_send",
+        "send",
         {
             "chat": 303,
             "text": "Hello!",
@@ -1432,17 +1446,17 @@ async def test_tg_send_sandbox_allowlist_and_audit(tmp_path: Path) -> None:
     assert client.sent_messages[-1]["schedule"] is not None
 
     # 2) File send inside sandbox succeeds
-    sent_file = await call_json(srv, "tg_send", {"chat": 303, "file_path": str(ok_file), "text": "See file"})
+    sent_file = await call_json(srv, "send", {"chat": 303, "file_path": str(ok_file), "text": "See file"})
     assert sent_file["ok"] is True
     assert client.sent_files[-1]["file"] == str(ok_file.resolve())
 
     # 3) File send outside sandbox blocked
-    blocked_path = await call_json(srv, "tg_send", {"chat": 303, "file_path": str(bad_file)})
+    blocked_path = await call_json(srv, "send", {"chat": 303, "file_path": str(bad_file)})
     assert blocked_path["ok"] is False
     assert blocked_path["error"]["code"] == "PATH_OUTSIDE_ROOTS"
 
     # 4) Send to disallowed chat blocked
-    blocked_chat = await call_json(srv, "tg_send", {"chat": 404, "text": "hi"})
+    blocked_chat = await call_json(srv, "send", {"chat": 404, "text": "hi"})
     assert blocked_chat["ok"] is False
     assert blocked_chat["error"]["code"] == "CHAT_ACCESS_DENIED"
 
@@ -1466,7 +1480,7 @@ async def test_tool_timeout_and_error_wrapping(tmp_path: Path) -> None:
         return client.me
 
     client.get_me = slow_get_me  # type: ignore[method-assign]
-    timed = await call_json(srv, "tg_people", {"action": "profile"})
+    timed = await call_json(srv, "people", {"action": "profile"})
     assert timed["ok"] is False
     assert timed["error"]["code"] == "TIMEOUT"
 
@@ -1474,7 +1488,7 @@ async def test_tool_timeout_and_error_wrapping(tmp_path: Path) -> None:
         raise RuntimeError("unexpected crash")
 
     client.get_me = boom_get_me  # type: ignore[method-assign]
-    err = await call_json(srv, "tg_people", {"action": "profile"})
+    err = await call_json(srv, "people", {"action": "profile"})
     assert err["ok"] is False
     assert err["error"]["code"] in {"TELEGRAM_ERROR", "RuntimeError"}
     assert "unexpected crash" in err["error"]["message"]
@@ -1531,14 +1545,14 @@ async def test_tg_messages_dates_ids_stats_and_topic_denial(tmp_path: Path) -> N
     )
 
     # Disallowed topic blocked
-    denied = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 99})
+    denied = await call_json(srv, "messages", {"chat": cid, "topic_id": 99})
     assert denied["ok"] is False
     assert denied["error"]["code"] == "TOPIC_ACCESS_DENIED"
 
     # Date window YYYY-MM-DD + stats include
     dated = await call_json(
         srv,
-        "tg_messages",
+        "messages",
         {
             "chat": cid,
             "topic_id": 10,
@@ -1552,7 +1566,7 @@ async def test_tg_messages_dates_ids_stats_and_topic_denial(tmp_path: Path) -> N
     assert "views_graph" in dated["data"]["messages"][0]["stats"]
 
     # Exact ids fetch
-    by_ids = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 10, "ids": [1, 3]})
+    by_ids = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "ids": [1, 3]})
     assert by_ids["ok"] is True
     assert [m["id"] for m in by_ids["data"]["messages"]] == [1, 3]
     ctx.mirror.close()
@@ -1613,29 +1627,25 @@ async def test_tg_search_my_chats_and_public_chats_and_stories_scopes(tmp_path: 
     ]
 
     # my_chats enforces allowlist (drops chat 202)
-    my = await call_json(srv, "tg_search", {"query": "roadmap", "scope": "my_chats"})
+    my = await call_json(srv, "search", {"query": "roadmap", "scope": "my_chats"})
     assert my["ok"] is True
     assert [r["chat_id"] for r in my["data"]["results"]] == [101]
 
     # public_chats enforces allowlist when active (pyhub is not allowed)
-    pub_restricted = await call_json(srv, "tg_search", {"query": "python", "scope": "public_chats"})
+    pub_restricted = await call_json(srv, "search", {"query": "python", "scope": "public_chats"})
     assert pub_restricted["ok"] is True
     assert pub_restricted["data"]["results"] == []
 
     # pinned & archive stories + contacts filter (enforces allowlist: bob hidden, alice allowed) + resolve
-    p_st = await call_json(
-        srv, "tg_people", {"action": "stories", "query": "@alice", "story_scope": "pinned"}
-    )
+    p_st = await call_json(srv, "people", {"action": "stories", "query": "@alice", "story_scope": "pinned"})
     assert p_st["ok"] is True and p_st["data"]["stories"][0]["story_id"] == 81
-    a_st = await call_json(
-        srv, "tg_people", {"action": "stories", "query": "@alice", "story_scope": "archive"}
-    )
+    a_st = await call_json(srv, "people", {"action": "stories", "query": "@alice", "story_scope": "archive"})
     assert a_st["ok"] is True and a_st["data"]["stories"][0]["story_id"] == 82
-    cts_bob = await call_json(srv, "tg_people", {"action": "contacts", "query": "bob"})
+    cts_bob = await call_json(srv, "people", {"action": "contacts", "query": "bob"})
     assert cts_bob["ok"] is True and cts_bob["data"]["contacts"] == []
-    cts_alice = await call_json(srv, "tg_people", {"action": "contacts", "query": "alice"})
+    cts_alice = await call_json(srv, "people", {"action": "contacts", "query": "alice"})
     assert cts_alice["ok"] is True and [c["username"] for c in cts_alice["data"]["contacts"]] == ["alice"]
-    rsv = await call_json(srv, "tg_people", {"action": "resolve", "query": "@alice"})
+    rsv = await call_json(srv, "people", {"action": "resolve", "query": "@alice"})
     assert rsv["ok"] is True and rsv["data"]["id"] == 101
     ctx.mirror.close()
 
@@ -1654,7 +1664,7 @@ async def test_tg_search_my_chats_and_public_chats_and_stories_scopes(tmp_path: 
         ],
         [],
     )
-    pub = await call_json(srv_open, "tg_search", {"query": "python", "scope": "public_chats"})
+    pub = await call_json(srv_open, "search", {"query": "python", "scope": "public_chats"})
     assert pub["ok"] is True
     assert pub["data"]["results"][0]["username"] == "pyhub"
     ctx_open.mirror.close()
@@ -1675,14 +1685,14 @@ async def test_media_and_file_send_disabled_boundaries(tmp_path: Path) -> None:
     client_ro.media_bytes[901] = make_png_bytes(400, 400, (10, 20, 30))
     client_ro.media_bytes[902] = make_png_bytes(400, 400, (30, 20, 10))
 
-    dl_denied = await call_json(srv_ro, "tg_media", {"chat": 101, "msg_id": 1, "action": "download"})
+    dl_denied = await call_json(srv_ro, "media", {"chat": 101, "msg_id": 1, "action": "download"})
     assert dl_denied["ok"] is False
     assert dl_denied["error"]["code"] == "DOWNLOAD_DISABLED"
 
     # Profile photo sheet & info work even in read-only mode!
-    info_av = await call_json(srv_ro, "tg_media", {"chat": 101, "profile_photo_index": 0, "action": "info"})
+    info_av = await call_json(srv_ro, "media", {"chat": 101, "profile_photo_index": 0, "action": "info"})
     assert info_av["ok"] is True and info_av["data"]["target_type"] == "profile_photo"
-    av_sheet = await srv_ro.call_tool("tg_media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
+    av_sheet = await srv_ro.call_tool("media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
     assert len(av_sheet.content) == 2 and isinstance(av_sheet.content[1], ImageContent)
     assert json.loads(av_sheet.content[0].text)["data"]["labels"] == ["avatar#0", "avatar#1"]
     ctx_ro.mirror.close()
@@ -1692,7 +1702,7 @@ async def test_media_and_file_send_disabled_boundaries(tmp_path: Path) -> None:
     client_txt.entities[101] = alice
     f = ctx_txt.sandbox.roots[0] / "a.txt"
     f.write_text("hi", encoding="utf-8")
-    blocked = await call_json(srv_txt, "tg_send", {"chat": 101, "file_path": str(f)})
+    blocked = await call_json(srv_txt, "send", {"chat": 101, "file_path": str(f)})
     assert blocked["ok"] is False
     assert blocked["error"]["code"] == "FILE_SEND_DISABLED"
     ctx_txt.mirror.close()

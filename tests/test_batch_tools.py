@@ -610,12 +610,12 @@ async def test_tg_batch_three_account_morning_triage_pipeline(tmp_path: Path) ->
         steps=[
             {
                 "id": "unread",
-                "tool": "tg_chats",
+                "tool": "chats",
                 "args": {"account": "all", "unread_only": True},
             },
             {
                 "id": "unmuted_msgs",
-                "tool": "tg_messages",
+                "tool": "messages",
                 "for_each": "$unread.chats",
                 "where": {"is_muted": False},
                 "args": {"chat": "$item.id", "account": "$item.account", "limit": 5},
@@ -623,7 +623,7 @@ async def test_tg_batch_three_account_morning_triage_pipeline(tmp_path: Path) ->
             },
             {
                 "id": "incoming_only",
-                "tool": "tg_messages",
+                "tool": "messages",
                 "for_each": "$unread.chats",
                 "where": {"out": False},
                 "args": {"chat": "$item.id", "account": "$item.account", "limit": 5},
@@ -631,7 +631,7 @@ async def test_tg_batch_three_account_morning_triage_pipeline(tmp_path: Path) ->
             },
             {
                 "id": "drafts",
-                "tool": "tg_draft",
+                "tool": "draft",
                 "args": {"action": "list", "account": "all"},
             },
         ],
@@ -685,7 +685,7 @@ async def test_tg_batch_search_to_around_id_and_where_operators_and_templates(tm
         steps=[
             {
                 "id": "hits",
-                "tool": "tg_search",
+                "tool": "search",
                 "args": {"query": "invoice", "scope": "my_chats", "limit": 5},
                 "where": {
                     "text": {"contains": "INVOICE"},
@@ -696,7 +696,7 @@ async def test_tg_batch_search_to_around_id_and_where_operators_and_templates(tm
             },
             {
                 "id": "ctx",
-                "tool": "tg_messages",
+                "tool": "messages",
                 "for_each": "$hits.results",
                 "args": {
                     "chat": "${item.chat_id}",
@@ -707,7 +707,7 @@ async def test_tg_batch_search_to_around_id_and_where_operators_and_templates(tm
             },
             {
                 "id": "resolved",
-                "tool": "tg_people",
+                "tool": "people",
                 "for_each": "$hits.results",
                 "args": {"action": "resolve", "query": "@{$item.chat_username}"},
                 "select": ["id", "username"],
@@ -753,7 +753,7 @@ async def test_tg_batch_media_sheet_image_passthrough_and_two_image_cap(tmp_path
         steps=[
             {
                 "id": "sheet1",
-                "tool": "tg_media",
+                "tool": "media",
                 "args": {"chat": 101, "action": "sheet", "msg_ids": [10, 11]},
             }
         ],
@@ -771,9 +771,9 @@ async def test_tg_batch_media_sheet_image_passthrough_and_two_image_cap(tmp_path
     out3 = await tg_batch_impl(
         ctx,
         steps=[
-            {"id": "s1", "tool": "tg_media", "args": {"chat": 101, "action": "sheet", "msg_ids": [10]}},
-            {"id": "s2", "tool": "tg_media", "args": {"chat": 101, "action": "sheet", "msg_ids": [11]}},
-            {"id": "s3", "tool": "tg_media", "args": {"chat": 101, "action": "sheet", "msg_ids": [12]}},
+            {"id": "s1", "tool": "media", "args": {"chat": 101, "action": "sheet", "msg_ids": [10]}},
+            {"id": "s2", "tool": "media", "args": {"chat": 101, "action": "sheet", "msg_ids": [11]}},
+            {"id": "s3", "tool": "media", "args": {"chat": 101, "action": "sheet", "msg_ids": [12]}},
         ],
     )
     assert isinstance(out3, list)
@@ -791,14 +791,14 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     ctx, clients = _make_multi_env(tmp_path)
 
     forbidden_cases: list[list[dict[str, Any]]] = [
-        [{"id": "s1", "tool": "tg_send", "args": {"chat": 101, "text": "nope"}}],
-        [{"id": "s1", "tool": "tg_watch", "args": {}}],
-        [{"id": "s1", "tool": "tg_batch", "args": {"steps": []}}],
+        [{"id": "s1", "tool": "send", "args": {"chat": 101, "text": "nope"}}],
+        [{"id": "s1", "tool": "watch", "args": {}}],
+        [{"id": "s1", "tool": "batch", "args": {"steps": []}}],
         [{"id": "s1", "tool": "eval", "args": {}}],
-        [{"id": "s1", "tool": "tg_media", "args": {"chat": 101, "msg_id": 1, "action": "download"}}],
-        [{"id": "s1", "tool": "tg_media", "args": {"chat": 101, "msg_id": 1, "action": "view"}}],
-        [{"id": "s1", "tool": "tg_draft", "args": {"action": "save", "chat": 101, "text": "hi"}}],
-        [{"id": "s1", "tool": "tg_draft", "args": {"action": "clear", "chat": 101}}],
+        [{"id": "s1", "tool": "media", "args": {"chat": 101, "msg_id": 1, "action": "download"}}],
+        [{"id": "s1", "tool": "media", "args": {"chat": 101, "msg_id": 1, "action": "view"}}],
+        [{"id": "s1", "tool": "draft", "args": {"action": "save", "chat": 101, "text": "hi"}}],
+        [{"id": "s1", "tool": "draft", "args": {"action": "clear", "chat": 101}}],
     ]
     for bad_steps in forbidden_cases:
         with pytest.raises(TgMcpError) as exc_info:
@@ -813,10 +813,10 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
         await tg_batch_impl(
             ctx,
             steps=[
-                {"id": "m", "tool": "tg_messages", "args": {"chat": 101, "limit": 1}},
+                {"id": "m", "tool": "messages", "args": {"chat": 101, "limit": 1}},
                 {
                     "id": "smuggle",
-                    "tool": "tg_media",
+                    "tool": "media",
                     "for_each": "$m.messages",
                     "continue_on_error": True,
                     "args": {"chat": 101, "msg_id": 1, "action": "$item.text"},
@@ -831,7 +831,7 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     assert exc_empty.value.code == "INVALID_ARGUMENT"
 
     with pytest.raises(TgMcpError) as exc_too_many:
-        await tg_batch_impl(ctx, steps=[{"id": f"s{i}", "tool": "tg_health"} for i in range(9)])
+        await tg_batch_impl(ctx, steps=[{"id": f"s{i}", "tool": "health"} for i in range(9)])
     assert exc_too_many.value.code == "INVALID_ARGUMENT"
 
     # tg_sql automatically blocked when chat allowlist policy is enabled
@@ -839,7 +839,7 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     with pytest.raises(TgMcpError) as exc_sql:
         await tg_batch_impl(
             ctx_pol,
-            steps=[{"id": "q", "tool": "tg_sql", "args": {"sql": "SELECT 1"}}],
+            steps=[{"id": "q", "tool": "sql", "args": {"sql": "SELECT 1"}}],
         )
     assert exc_sql.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
     ctx_pol.mirror.close()
@@ -855,10 +855,10 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     capped_raw = await tg_batch_impl(
         ctx,
         steps=[
-            {"id": "c", "tool": "tg_chats", "args": {"limit": 30}},
+            {"id": "c", "tool": "chats", "args": {"limit": 30}},
             {
                 "id": "msgs",
-                "tool": "tg_messages",
+                "tool": "messages",
                 "for_each": "$c.chats",
                 "limit": 99,  # must clamp to 15!
                 "args": {"chat": "$item.id", "limit": 1},
@@ -884,7 +884,7 @@ async def test_tg_batch_max_bytes_truncation_floodgate_stop_and_timeout_budget(t
 
     trimmed_raw = await tg_batch_impl(
         ctx_b,
-        steps=[{"id": "big", "tool": "tg_messages", "args": {"chat": 101, "limit": 50}}],
+        steps=[{"id": "big", "tool": "messages", "args": {"chat": 101, "limit": 50}}],
         max_bytes=4096,
     )
     assert isinstance(trimmed_raw, str)
@@ -912,15 +912,15 @@ async def test_tg_batch_max_bytes_truncation_floodgate_stop_and_timeout_budget(t
     fg_raw = await tg_batch_impl(
         ctx_fg,
         steps=[
-            {"id": "c", "tool": "tg_chats", "args": {"unread_only": True}},
+            {"id": "c", "tool": "chats", "args": {"unread_only": True}},
             {
                 "id": "m",
-                "tool": "tg_messages",
+                "tool": "messages",
                 "for_each": "$c.chats",
                 "args": {"chat": "$item.id", "limit": 5},
             },
             # Must NOT execute once for_each stopped due to rate limit!
-            {"id": "h", "tool": "tg_health"},
+            {"id": "h", "tool": "health"},
         ],
     )
     assert isinstance(fg_raw, str)
@@ -939,7 +939,7 @@ async def test_tg_batch_max_bytes_truncation_floodgate_stop_and_timeout_budget(t
     t_raw = await tg_batch_impl(
         ctx_t,
         timer=near_expired,
-        steps=[{"id": "h", "tool": "tg_health"}],
+        steps=[{"id": "h", "tool": "health"}],
     )
     assert isinstance(t_raw, str)
     t_resp = json.loads(t_raw)
@@ -948,3 +948,44 @@ async def test_tg_batch_max_bytes_truncation_floodgate_stop_and_timeout_budget(t
     assert t_resp["meta"]["truncated"] is True
     assert t_resp["meta"]["stopped_reason"] == "timeout_budget"
     ctx_t.mirror.close()
+
+
+async def test_batch_accepts_legacy_tg_prefix_and_custom_tool_prefix_aliases(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    ctx, clients = _make_multi_env(tmp_path)
+    alice = _make_user(101, "Alice")
+    clients["personal"].entities[101] = alice
+    clients["personal"].dialogs.append(_make_dialog(alice, unread_count=1))
+
+    # Legacy tg_* aliases are accepted smoothly inside batch steps.
+    raw = await tg_batch_impl(
+        ctx,
+        steps=[
+            {"id": "c", "tool": "tg_chats", "args": {"limit": 5}, "select": ["id", "title"]},
+            {"id": "h", "tool": "tg_health"},
+        ],
+    )
+    assert isinstance(raw, str)
+    resp = json.loads(raw)
+    assert resp["ok"] is True
+    assert resp["data"]["results"]["c"]["chats"] == [{"id": 101, "title": "Alice"}]
+    assert resp["data"]["results"]["h"]["default_account"] == "personal"
+
+    # Legacy prefixed forbidden tools remain forbidden.
+    for forbidden in ("tg_send", "tg_watch", "tg_batch"):
+        with pytest.raises(TgMcpError) as exc_info:
+            await tg_batch_impl(ctx, steps=[{"id": "bad", "tool": forbidden}])
+        assert exc_info.value.code == "BATCH_TOOL_FORBIDDEN"
+
+    # Custom TG_TOOL_PREFIX (e.g. "my_") is also accepted in step.tool.
+    ctx_custom = replace(ctx, config=replace(ctx.config, tool_prefix="my_"))
+    raw_custom = await tg_batch_impl(
+        ctx_custom,
+        steps=[{"id": "h", "tool": "my_health"}],
+    )
+    assert isinstance(raw_custom, str)
+    resp_custom = json.loads(raw_custom)
+    assert resp_custom["ok"] is True
+    assert resp_custom["data"]["results"]["h"]["security"]["tool_prefix"] == "my_"
+    ctx.mirror.close()

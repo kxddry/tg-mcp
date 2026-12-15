@@ -1,4 +1,4 @@
-"""Read-only SQL/FTS5 mirror query tool implementation: tg_sql."""
+"""Read-only SQL/FTS5 mirror query tool implementation: sql."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ async def tg_sql_impl(
     if ctx.policy.enabled:
         raise TgMcpError(
             "SQL_DISABLED_WITH_CHAT_ALLOWLIST",
-            "tg_sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is set; use tg_chats and tg_messages.",
+            "sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is set; use chats and messages.",
         )
 
     from tg_mcp.sql_guard import execute_readonly_sql

@@ -1,4 +1,4 @@
-"""MCP tool implementation for persistent Telegram webhook watches: tg_watch."""
+"""MCP tool implementation for persistent Telegram webhook watches: watch."""
 
 from __future__ import annotations
 
@@ -214,7 +214,7 @@ async def tg_watch_impl(
         view = public_watch_view(row)
 
         ctx.audit.log(
-            tool="tg_watch",
+            tool="watch",
             action="create",
             account=watch_account,
             chat_id=resolved_chat_id,
@@ -255,7 +255,7 @@ async def tg_watch_impl(
             raise TgMcpError("WATCH_NOT_FOUND", f"Watch '{clean_id}' was not found.")
 
         ctx.audit.log(
-            tool="tg_watch",
+            tool="watch",
             action="delete",
             account=str(existing["account"]) if existing is not None else "*",
             chat_id=existing["chat_id"] if existing is not None else None,

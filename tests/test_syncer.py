@@ -1039,7 +1039,7 @@ async def test_syncer_registers_with_pool_for_late_recovery_and_offloads_mirror_
         accounts=(acc,),
         default_account="main",
         security=SecurityConfig(
-            exposed_tools=frozenset({"tg_health"}),
+            exposed_tools=frozenset({"health"}),
             allow_media_download=False,
             allow_file_send=False,
             allowed_chat_rules=(),

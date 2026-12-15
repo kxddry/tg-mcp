@@ -1,4 +1,4 @@
-"""Message retrieval tool implementation: tg_messages (single, multi-account, batch, unread_only)."""
+"""Message retrieval tool implementation: messages (single, multi-account, batch, unread_only)."""
 
 from __future__ import annotations
 

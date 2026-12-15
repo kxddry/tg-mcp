@@ -1,4 +1,4 @@
-"""Media tool implementation: tg_media (info, view, sheet, download, transcribe, inspect)."""
+"""Media tool implementation: media (info, view, sheet, download, transcribe, inspect)."""
 
 from __future__ import annotations
 

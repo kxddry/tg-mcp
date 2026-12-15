@@ -156,7 +156,7 @@ async def test_tg_messages_around_id_enforces_topic_policy(tmp_path: Path) -> No
 
     # Target message 50 belongs to disallowed topic 20 -> must NOT be leaked!
     denied = await call_json(
-        srv, "tg_messages", {"chat": cid, "topic_id": 10, "around_id": 50, "context_size": 2}
+        srv, "messages", {"chat": cid, "topic_id": 10, "around_id": 50, "context_size": 2}
     )
     assert denied["ok"] is False
     assert denied["error"]["code"] == "TOPIC_ACCESS_DENIED"
@@ -171,9 +171,7 @@ async def test_tg_messages_around_id_enforces_topic_policy(tmp_path: Path) -> No
             yield m
 
     client.iter_messages = leaky_iter_messages  # type: ignore[method-assign]
-    ok = await call_json(
-        srv, "tg_messages", {"chat": cid, "topic_id": 10, "around_id": 51, "context_size": 2}
-    )
+    ok = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "around_id": 51, "context_size": 2})
     assert ok["ok"] is True
     assert [m["id"] for m in ok["data"]["messages"]] == [48, 51, 52]
     ctx.mirror.close()
@@ -205,7 +203,7 @@ async def test_tg_messages_scheduled_filters_by_topic_and_policy(tmp_path: Path)
             yield m
 
     client.iter_messages = scheduled_ignores_reply_to  # type: ignore[method-assign]
-    res = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 10, "kind": "scheduled"})
+    res = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "kind": "scheduled"})
     assert res["ok"] is True
     assert [m["id"] for m in res["data"]["messages"]] == [101]
     ctx.mirror.close()
@@ -264,7 +262,7 @@ async def test_tg_messages_topic_search_and_filter_uses_search_request(tmp_path:
     # 1. topic_id + query -> uses SearchRequest with top_msg_id=10 & InputMessagesFilterEmpty
     r1 = await call_json(
         srv,
-        "tg_messages",
+        "messages",
         {"chat": cid, "topic_id": 10, "query": "invoice", "after_id": 100, "before_id": 500, "limit": 5},
     )
     assert r1["ok"] is True
@@ -281,7 +279,7 @@ async def test_tg_messages_topic_search_and_filter_uses_search_request(tmp_path:
     assert r1["data"]["messages"][0]["pinned"] is True
 
     # 2. topic_id + kind="photos" -> uses SearchRequest with InputMessagesFilterPhotos
-    r2 = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 10, "kind": "photos", "limit": 5})
+    r2 = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "kind": "photos", "limit": 5})
     assert r2["ok"] is True
     assert len(search_reqs) == 2
     assert search_reqs[1].top_msg_id == 10
@@ -296,7 +294,7 @@ async def test_tg_messages_topic_search_and_filter_uses_search_request(tmp_path:
         return await default_call(req)
 
     hooked._tl_hook = flood_call
-    r_err = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 10, "query": "invoice"})
+    r_err = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "query": "invoice"})
     assert r_err["ok"] is False
     assert r_err["error"]["code"] == "FLOOD_WAIT"
     ctx.mirror.close()
@@ -351,12 +349,12 @@ async def test_tg_messages_topic_search_fallback_for_simple_mock(tmp_path: Path)
 
     # FakeTelegramClient raises AssertionError on SearchRequest -> falls back cleanly to local filtering!
     res = await call_json(
-        srv, "tg_messages", {"chat": cid, "topic_id": 10, "query": "invoice", "kind": "photos"}
+        srv, "messages", {"chat": cid, "topic_id": 10, "query": "invoice", "kind": "photos"}
     )
     assert res["ok"] is True
     assert [m["id"] for m in res["data"]["messages"]] == [1]
 
-    res_pin = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 10, "kind": "pinned"})
+    res_pin = await call_json(srv, "messages", {"chat": cid, "topic_id": 10, "kind": "pinned"})
     assert res_pin["ok"] is True
     assert [m["id"] for m in res_pin["data"]["messages"]] == [2]
     ctx.mirror.close()
@@ -412,7 +410,7 @@ async def test_policy_enforced_across_tg_search_and_tg_people(tmp_path: Path) ->
         return await default_call(req)
 
     hooked = _install_hooked_client(ctx, contacts_search_found)
-    r_pub = await call_json(srv, "tg_search", {"query": "pub", "scope": "public_chats"})
+    r_pub = await call_json(srv, "search", {"query": "pub", "scope": "public_chats"})
     assert r_pub["ok"] is True
     # Only allowed global channel 910 returned; blocked channel 911 AND private users in my_results excluded!
     assert [x["username"] for x in r_pub["data"]["results"]] == ["allowed_pub"]
@@ -431,7 +429,7 @@ async def test_policy_enforced_across_tg_search_and_tg_people(tmp_path: Path) ->
         return await default_call(req)
 
     _install_hooked_client(ctx_open, open_found)
-    r_open = await call_json(srv_open, "tg_search", {"query": "pub", "scope": "public_chats"})
+    r_open = await call_json(srv_open, "search", {"query": "pub", "scope": "public_chats"})
     assert r_open["ok"] is True
     assert [x["username"] for x in r_open["data"]["results"]] == ["allowed_pub"]
     ctx_open.mirror.close()
@@ -458,24 +456,24 @@ async def test_policy_enforced_across_tg_search_and_tg_people(tmp_path: Path) ->
         users=[],
         next_rate=None,
     )
-    r_posts = await call_json(srv, "tg_search", {"query": "post", "scope": "public_posts"})
+    r_posts = await call_json(srv, "search", {"query": "post", "scope": "public_posts"})
     assert r_posts["ok"] is True
     assert [m["id"] for m in r_posts["data"]["results"]] == [1]
 
     # 3. tg_people single-target actions block bob (202) and allow alice (101)
     for act in ("resolve", "profile", "photos"):
-        denied = await call_json(srv, "tg_people", {"action": act, "query": "@bob"})
+        denied = await call_json(srv, "people", {"action": act, "query": "@bob"})
         assert denied["ok"] is False, f"expected {act} on @bob to be denied"
         assert denied["error"]["code"] == "CHAT_ACCESS_DENIED"
-        allowed = await call_json(srv, "tg_people", {"action": act, "query": "@alice"})
+        allowed = await call_json(srv, "people", {"action": act, "query": "@alice"})
         assert allowed["ok"] is True, f"expected {act} on @alice to succeed"
 
     # 4. tg_people list actions filter contacts and aliases
-    r_contacts = await call_json(srv, "tg_people", {"action": "contacts"})
+    r_contacts = await call_json(srv, "people", {"action": "contacts"})
     assert r_contacts["ok"] is True
     assert [c["id"] for c in r_contacts["data"]["contacts"]] == [101]
 
-    r_aliases = await call_json(srv, "tg_people", {"action": "aliases"})
+    r_aliases = await call_json(srv, "people", {"action": "aliases"})
     assert r_aliases["ok"] is True
     assert [a["alias"] for a in r_aliases["data"]["aliases"]] == ["good_alias"]
     ctx.mirror.close()
@@ -521,13 +519,13 @@ async def test_stats_prefers_client_get_stats_and_serializes_async_and_error(tmp
 
     client.get_stats = fake_get_stats  # type: ignore[attr-defined]
 
-    ch_res = await call_json(srv, "tg_chats", {"chat": cid, "include": ["stats"]})
+    ch_res = await call_json(srv, "chats", {"chat": cid, "include": ["stats"]})
     assert ch_res["ok"] is True
     assert ch_res["data"]["stats"]["followers"]["current"] == 1000.0
     assert ch_res["data"]["stats"]["views_graph"] == {"async_token": "chan_tok"}
     assert get_stats_calls[0] == (chan, None)
 
-    msg_res = await call_json(srv, "tg_messages", {"chat": cid, "ids": [55], "include": ["stats"]})
+    msg_res = await call_json(srv, "messages", {"chat": cid, "ids": [55], "include": ["stats"]})
     assert msg_res["ok"] is True
     st = msg_res["data"]["messages"][0]["stats"]
     assert st["views_graph"] == {"async_token": "async_tok_55"}
@@ -588,14 +586,14 @@ async def test_tg_people_profile_basic_group_and_full_users_matching(tmp_path: P
     _install_hooked_client(ctx, handle_call)
 
     # HIGH #10: basic group profile uses GetFullChatRequest(chat_id=333)
-    grp_prof = await call_json(srv, "tg_people", {"action": "profile", "query": str(grp_cid)})
+    grp_prof = await call_json(srv, "people", {"action": "profile", "query": str(grp_cid)})
     assert grp_prof["ok"] is True
     assert full_chat_reqs == [333]
     assert grp_prof["data"]["about"] == "Basic group bio"
     assert grp_prof["data"]["participants_count"] == 3
 
     # LOW #28: full.users picks u.id == full.full_user.id, not users[0]
-    u_prof = await call_json(srv, "tg_people", {"action": "profile", "query": "@right_target"})
+    u_prof = await call_json(srv, "people", {"action": "profile", "query": "@right_target"})
     assert u_prof["ok"] is True
     assert u_prof["data"]["id"] == 505
     assert u_prof["data"]["username"] == "right_target"
@@ -656,7 +654,7 @@ async def test_tg_chats_topic_scoped_last_message_and_folder_filtering(tmp_path:
         )
     ]
 
-    res = await call_json(srv, "tg_chats", {"include_last_message": True, "include": ["folders"]})
+    res = await call_json(srv, "chats", {"include_last_message": True, "include": ["folders"]})
     assert res["ok"] is True
     assert len(res["data"]["chats"]) == 1
     assert "last_message" not in res["data"]["chats"][0]
@@ -674,7 +672,7 @@ async def test_tg_chats_topic_scoped_last_message_and_folder_filtering(tmp_path:
         reply_to=types.MessageReplyHeader(forum_topic=True, reply_to_top_id=10, reply_to_msg_id=10),
         media=None,
     )
-    res2 = await call_json(srv, "tg_chats", {"include_last_message": True})
+    res2 = await call_json(srv, "chats", {"include_last_message": True})
     assert res2["ok"] is True
     assert res2["data"]["chats"][0]["last_message"]["text"] == "Allowed topic 10 message"
     ctx.mirror.close()
@@ -713,7 +711,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
         return await default_call(req)
 
     hooked = _install_hooked_client(ctx, flood_read_by)
-    r1 = await call_json(srv, "tg_messages", {"chat": cid, "ids": [10], "include": ["read_by"]})
+    r1 = await call_json(srv, "messages", {"chat": cid, "ids": [10], "include": ["read_by"]})
     assert r1["ok"] is False
     assert r1["error"]["code"] == "FLOOD_WAIT"
     assert ctx.floodgate.snapshot("main", "history").retry_after_sec > 0
@@ -729,7 +727,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
         return await default_call(req)
 
     hooked._tl_hook = flood_stats
-    r2 = await call_json(srv, "tg_messages", {"chat": cid, "ids": [10], "include": ["stats"]})
+    r2 = await call_json(srv, "messages", {"chat": cid, "ids": [10], "include": ["stats"]})
     assert r2["ok"] is False
     assert r2["error"]["code"] == "FLOOD_WAIT"
     assert ctx.floodgate.snapshot("main", "history").retry_after_sec > 0
@@ -743,7 +741,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
         return await default_call(req)
 
     hooked._tl_hook = perm_read_by
-    r_ok = await call_json(srv, "tg_messages", {"chat": cid, "ids": [10], "include": ["read_by"]})
+    r_ok = await call_json(srv, "messages", {"chat": cid, "ids": [10], "include": ["read_by"]})
     assert r_ok["ok"] is True
     assert r_ok["data"]["messages"][0]["read_by_error"] == "ChatAdminRequiredError"
 
@@ -757,7 +755,7 @@ async def test_floodwait_not_swallowed_in_read_by_stats_and_profile(tmp_path: Pa
         raise e
 
     hooked.get_profile_photos = flood_photos  # type: ignore[method-assign]
-    r3 = await call_json(srv, "tg_people", {"action": "profile", "query": "@alice"})
+    r3 = await call_json(srv, "people", {"action": "profile", "query": "@alice"})
     assert r3["ok"] is False
     assert r3["error"]["code"] == "FLOOD_WAIT"
     ctx.mirror.close()
@@ -811,10 +809,10 @@ async def test_mirror_calls_offloaded_to_worker_thread(tmp_path: Path) -> None:
         )
     ]
 
-    await call_json(srv, "tg_chats", {"chat": cid, "include": ["topics"]})
-    await call_json(srv, "tg_messages", {"chat": cid})
-    await call_json(srv, "tg_people", {"action": "aliases"})
-    await call_json(srv, "tg_health", {})
+    await call_json(srv, "chats", {"chat": cid, "include": ["topics"]})
+    await call_json(srv, "messages", {"chat": cid})
+    await call_json(srv, "people", {"action": "aliases"})
+    await call_json(srv, "health", {})
 
     for name, tids in observed.items():
         assert tids, f"expected {name} to be called"
@@ -930,7 +928,7 @@ async def test_tg_wait_passes_chat_username_to_policy(tmp_path: Path) -> None:
             }
 
     ctx.bus = FakeWaitBus()
-    res = await call_json(srv, "tg_wait", {"after_seq": 0, "timeout": 1.0})
+    res = await call_json(srv, "wait", {"after_seq": 0, "timeout": 1.0})
     assert res["ok"] is True
     assert [ev["msg_id"] for ev in res["data"]["events"]] == [1]
     ctx.mirror.close()
@@ -969,12 +967,12 @@ async def test_linked_chat_id_and_personal_channel_id_marked(tmp_path: Path) -> 
         )
     )
 
-    ch_full = await call_json(srv, "tg_chats", {"chat": "@bcast", "include": ["full"]})
+    ch_full = await call_json(srv, "chats", {"chat": "@bcast", "include": ["full"]})
     assert ch_full["ok"] is True
     expected_linked = tl_utils.get_peer_id(types.PeerChannel(123456789))
     assert ch_full["data"]["linked_chat_id"] == expected_linked
 
-    ch_prof = await call_json(srv, "tg_people", {"action": "profile", "query": "@bcast"})
+    ch_prof = await call_json(srv, "people", {"action": "profile", "query": "@bcast"})
     assert ch_prof["ok"] is True
     assert ch_prof["data"]["linked_chat_id"] == expected_linked
 
@@ -987,7 +985,7 @@ async def test_linked_chat_id_and_personal_channel_id_marked(tmp_path: Path) -> 
         ),
         users=[u],
     )
-    u_prof = await call_json(srv, "tg_people", {"action": "profile", "query": "@owner"})
+    u_prof = await call_json(srv, "people", {"action": "profile", "query": "@owner"})
     assert u_prof["ok"] is True
     assert u_prof["data"]["personal_channel_id"] == tl_utils.get_peer_id(types.PeerChannel(987654321))
     ctx.mirror.close()
@@ -1004,7 +1002,7 @@ async def test_registry_allowlist_hides_tg_sql_literal_enums_and_instructions(tm
 
     srv_allow, ctx_allow, _ = make_env(tmp_path / "allow", allowed_chats=("101",))
     allow_names = {t.name for t in await srv_allow.list_tools()}
-    assert "tg_sql" not in allow_names
+    assert "sql" not in allow_names
     with pytest.raises(TgMcpError) as exc:
         await tg_sql_impl(ctx_allow, timer=CallTimer(10.0), sql="SELECT 1")
     assert exc.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
@@ -1019,14 +1017,14 @@ async def test_registry_allowlist_hides_tg_sql_literal_enums_and_instructions(tm
             return True
         return any("enum" in sub for sub in prop_schema.get("anyOf", []) if isinstance(sub, dict))
 
-    assert _has_enum(by_name["tg_chats"]["properties"]["chat_type"])
-    assert _has_enum(by_name["tg_messages"]["properties"]["kind"])
-    assert _has_enum(by_name["tg_search"]["properties"]["scope"])
-    assert _has_enum(by_name["tg_people"]["properties"]["action"])
-    assert _has_enum(by_name["tg_people"]["properties"]["story_scope"])
-    assert _has_enum(by_name["tg_media"]["properties"]["action"])
-    assert _has_enum(by_name["tg_draft"]["properties"]["action"])
-    assert _has_enum(by_name["tg_send"]["properties"]["parse_mode"])
+    assert _has_enum(by_name["chats"]["properties"]["chat_type"])
+    assert _has_enum(by_name["messages"]["properties"]["kind"])
+    assert _has_enum(by_name["search"]["properties"]["scope"])
+    assert _has_enum(by_name["people"]["properties"]["action"])
+    assert _has_enum(by_name["people"]["properties"]["story_scope"])
+    assert _has_enum(by_name["media"]["properties"]["action"])
+    assert _has_enum(by_name["draft"]["properties"]["action"])
+    assert _has_enum(by_name["send"]["properties"]["parse_mode"])
 
     dumped = [t.model_dump(by_alias=True, exclude_none=True) for t in tools]
     schema_bytes = len(json.dumps(dumped, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
@@ -1062,7 +1060,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
 
     c_res = await call_json(
         srv,
-        "tg_chats",
+        "chats",
         {"chat": cid, "include": ["topics", "participants", "admins", "banned"], "limit": 2},
     )
     assert c_res["ok"] is True
@@ -1087,7 +1085,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
             yield m
 
     client.iter_messages = iter_ignoring_offset_date  # type: ignore[method-assign]
-    m_res = await call_json(srv, "tg_messages", {"chat": cid, "to_date": "2026-12-10", "limit": 5})
+    m_res = await call_json(srv, "messages", {"chat": cid, "to_date": "2026-12-10", "limit": 5})
     assert m_res["ok"] is True
     assert m_res["data"]["messages"] == []
     assert m_res["meta"]["scanned"] == 100
@@ -1095,7 +1093,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
     client.iter_messages = orig_iter  # type: ignore[method-assign]
 
     # 3. tg_search my_chats & public_chats scanned & truncated
-    s_my = await call_json(srv, "tg_search", {"query": "m", "scope": "my_chats", "limit": 3})
+    s_my = await call_json(srv, "search", {"query": "m", "scope": "my_chats", "limit": 3})
     assert s_my["ok"] is True
     assert s_my["meta"]["scanned"] == 4
     assert s_my["meta"]["truncated"] is True
@@ -1114,7 +1112,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
         ],
         [],
     )
-    s_pub = await call_json(srv, "tg_search", {"query": "ch", "scope": "public_chats", "limit": 2})
+    s_pub = await call_json(srv, "search", {"query": "ch", "scope": "public_chats", "limit": 2})
     assert s_pub["ok"] is True
     assert len(s_pub["data"]["results"]) == 2
     assert s_pub["meta"]["scanned"] == 3
@@ -1128,7 +1126,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
         for i in range(1, 5)
     ]
     st_res = await call_json(
-        srv, "tg_people", {"action": "stories", "query": "@alice", "story_scope": "active", "limit": 2}
+        srv, "people", {"action": "stories", "query": "@alice", "story_scope": "active", "limit": 2}
     )
     assert st_res["ok"] is True
     assert st_res["meta"]["scanned"] == 3
@@ -1138,7 +1136,7 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
         types.Photo(id=900 + i, access_hash=0, file_reference=b"", date=None, sizes=[], dc_id=2)
         for i in range(4)
     ]
-    ph_res = await call_json(srv, "tg_people", {"action": "photos", "query": "@alice", "limit": 2})
+    ph_res = await call_json(srv, "people", {"action": "photos", "query": "@alice", "limit": 2})
     assert ph_res["ok"] is True
     assert ph_res["meta"]["scanned"] == 2
     assert ph_res["meta"]["truncated"] is True
@@ -1147,13 +1145,13 @@ async def test_honest_truncated_and_scanned_signals(tmp_path: Path) -> None:
         types.Channel(id=850 + i, title=f"Shared{i}", photo=types.ChatPhotoEmpty(), date=None, megagroup=True)
         for i in range(4)
     ]
-    cc_res = await call_json(srv, "tg_people", {"action": "common_chats", "query": "@alice", "limit": 2})
+    cc_res = await call_json(srv, "people", {"action": "common_chats", "query": "@alice", "limit": 2})
     assert cc_res["ok"] is True
     assert cc_res["meta"]["scanned"] == 3
     assert cc_res["meta"]["truncated"] is True
 
     client.contacts = [types.User(id=300 + i, first_name=f"Contact{i}") for i in range(4)]
-    ct_res = await call_json(srv, "tg_people", {"action": "contacts", "limit": 2})
+    ct_res = await call_json(srv, "people", {"action": "contacts", "limit": 2})
     assert ct_res["ok"] is True
     assert ct_res["meta"]["scanned"] == 4
     assert ct_res["meta"]["truncated"] is True
@@ -1226,18 +1224,18 @@ async def test_no_double_resolve_charge_username_lookup_and_warm_peer(tmp_path: 
     ctx.floodgate = gate
 
     # First resolve (@alice_one): cache miss -> exactly 1 resolve slot consumed (8 -> 7, NOT 6!)
-    r1 = await call_json(srv, "tg_people", {"action": "resolve", "query": "@alice_one"})
+    r1 = await call_json(srv, "people", {"action": "resolve", "query": "@alice_one"})
     assert r1["ok"] is True
     assert r1["data"]["id"] == 101
     assert gate.snapshot("main", "resolve").remaining == 7
 
     # Second resolve (@alice_one): cache hit -> 0 resolve slots consumed (still 7!)
-    r2 = await call_json(srv, "tg_people", {"action": "resolve", "query": "@alice_one"})
+    r2 = await call_json(srv, "people", {"action": "resolve", "query": "@alice_one"})
     assert r2["ok"] is True
     assert gate.snapshot("main", "resolve").remaining == 7
 
     # Profile on uncached @bob_two: 1 resolve slot (7 -> 6) + 1 default slot (no double resolve charge!)
-    r3 = await call_json(srv, "tg_people", {"action": "profile", "query": "@bob_two"})
+    r3 = await call_json(srv, "people", {"action": "profile", "query": "@bob_two"})
     assert r3["ok"] is True
     assert gate.snapshot("main", "resolve").remaining == 6
 
@@ -1284,7 +1282,7 @@ async def test_no_double_resolve_charge_username_lookup_and_warm_peer(tmp_path: 
         )
     ]
 
-    res_warm = await call_json(srv2, "tg_chats", {"limit": 10})
+    res_warm = await call_json(srv2, "chats", {"limit": 10})
     assert res_warm["ok"] is True
     assert warmed == [("main", ch)]
 
@@ -1322,7 +1320,7 @@ async def test_strict_include_validation_rejects_typos(tmp_path: Path) -> None:
     from mcp.server.mcpserver.exceptions import ToolError
 
     with pytest.raises(ToolError):
-        await srv.call_tool("tg_chats", {"include": ["not_a_section"]})
+        await srv.call_tool("chats", {"include": ["not_a_section"]})
     ctx.mirror.close()
 
 
@@ -1374,33 +1372,33 @@ async def test_tg_chats_default_archived_false_and_folder_archived_interaction(t
     ]
 
     # Default excludes archived and passes archived=False to iter_dialogs
-    r_def = await call_json(srv, "tg_chats", {})
+    r_def = await call_json(srv, "chats", {})
     assert r_def["ok"] is True
     assert [c["id"] for c in r_def["data"]["chats"]] == [1]
     iter_calls = [c[1] for c in client.calls if c[0] == "iter_dialogs"]
     assert iter_calls[-1]["archived"] is False
 
     # archived=True -> archive only
-    r_arch = await call_json(srv, "tg_chats", {"archived": True})
+    r_arch = await call_json(srv, "chats", {"archived": True})
     assert r_arch["ok"] is True
     assert [c["id"] for c in r_arch["data"]["chats"]] == [2]
 
     # archived=None -> both active and archived
-    r_both = await call_json(srv, "tg_chats", {"archived": None})
+    r_both = await call_json(srv, "chats", {"archived": None})
     assert r_both["ok"] is True
     assert [c["id"] for c in r_both["data"]["chats"]] == [1, 2]
 
     # Folder without exclude_archived: default archived=False still skips archived; archived=None includes archived
-    r_f_def = await call_json(srv, "tg_chats", {"folder": "AllContacts"})
+    r_f_def = await call_json(srv, "chats", {"folder": "AllContacts"})
     assert r_f_def["ok"] is True
     assert [c["id"] for c in r_f_def["data"]["chats"]] == [1]
 
-    r_f_all = await call_json(srv, "tg_chats", {"folder": "AllContacts", "archived": None})
+    r_f_all = await call_json(srv, "chats", {"folder": "AllContacts", "archived": None})
     assert r_f_all["ok"] is True
     assert [c["id"] for c in r_f_all["data"]["chats"]] == [1, 2]
 
     # Folder WITH exclude_archived=True + archived=None -> respects folder.exclude_archived
-    r_f_excl = await call_json(srv, "tg_chats", {"folder": "InboxContacts", "archived": None})
+    r_f_excl = await call_json(srv, "chats", {"folder": "InboxContacts", "archived": None})
     assert r_f_excl["ok"] is True
     assert [c["id"] for c in r_f_excl["data"]["chats"]] == [1]
 
@@ -1410,7 +1408,7 @@ async def test_tg_chats_default_archived_false_and_folder_archived_interaction(t
             yield d
 
     client.iter_dialogs = simple_iter_dialogs  # type: ignore[method-assign]
-    r_fallback = await call_json(srv, "tg_chats", {})
+    r_fallback = await call_json(srv, "chats", {})
     assert r_fallback["ok"] is True
     assert [c["id"] for c in r_fallback["data"]["chats"]] == [1]
     ctx.mirror.close()
@@ -1517,7 +1515,7 @@ async def test_tg_chats_forum_unread_reconciliation_hides_false_unread(tmp_path:
         )
     ]
 
-    res = await call_json(srv, "tg_chats", {"unread_only": True})
+    res = await call_json(srv, "chats", {"unread_only": True})
     assert res["ok"] is True
     by_id = {c["id"]: c for c in res["data"]["chats"]}
     assert cid_false not in by_id  # False-unread forum hidden!
@@ -1535,7 +1533,7 @@ async def test_tg_chats_forum_unread_reconciliation_hides_false_unread(tmp_path:
     )
     assert topic_reqs_before == 3
 
-    res_folder = await call_json(srv, "tg_chats", {"folder": "UnreadGroups"})
+    res_folder = await call_json(srv, "chats", {"folder": "UnreadGroups"})
     assert res_folder["ok"] is True
     assert {c["id"] for c in res_folder["data"]["chats"]} == {cid_real, cid_marked}
     topic_reqs_after = sum(
@@ -1609,7 +1607,7 @@ async def test_tg_chats_global_mute_defaults_and_unread_mark(tmp_path: Path) -> 
         ),
     ]
 
-    res = await call_json(srv, "tg_chats", {"unread_only": True, "unmuted_only": True})
+    res = await call_json(srv, "chats", {"unread_only": True, "unmuted_only": True})
     assert res["ok"] is True
     assert refresh_calls == 1
     # Group 401 muted via global "chats" default -> excluded!
@@ -1618,7 +1616,7 @@ async def test_tg_chats_global_mute_defaults_and_unread_mark(tmp_path: Path) -> 
     assert [c["id"] for c in res["data"]["chats"]] == [cid2, 403]
 
     # Second call uses populated get_notify_defaults without calling refresh_notify_defaults again
-    await call_json(srv, "tg_chats", {"unmuted_only": True})
+    await call_json(srv, "chats", {"unmuted_only": True})
     assert refresh_calls == 1
     ctx.mirror.close()
 
@@ -1708,7 +1706,7 @@ async def test_tg_chats_single_chat_peer_dialogs_and_rich_topics(tmp_path: Path)
     client.topic_users_by_chat[cid] = [alice]
 
     res = await call_json(
-        srv, "tg_chats", {"chat": "@ops_forum", "include": ["topics"], "include_last_message": True}
+        srv, "chats", {"chat": "@ops_forum", "include": ["topics"], "include_last_message": True}
     )
     assert res["ok"] is True
     d = res["data"]
@@ -1734,7 +1732,7 @@ async def test_tg_chats_single_chat_peer_dialogs_and_rich_topics(tmp_path: Path)
     assert t1["is_hidden"] is True
 
     # Without include=["topics"], cached topics still reconcile single-chat unread_count + raw_dialog_unread_count!
-    res2 = await call_json(srv, "tg_chats", {"chat": "@ops_forum"})
+    res2 = await call_json(srv, "chats", {"chat": "@ops_forum"})
     assert res2["ok"] is True
     assert res2["data"]["unread_count"] == 1
     assert res2["data"]["raw_dialog_unread_count"] == 12
@@ -1804,34 +1802,34 @@ async def test_tg_chats_folder_completeness_input_peer_self_and_cursor_paginatio
     ]
 
     # 1. Folder resolves InputPeerSelf and fetches missing pinned/included peers via GetPeerDialogsRequest!
-    fres = await call_json(srv, "tg_chats", {"folder": "PinBox", "include": ["folders"], "limit": 10})
+    fres = await call_json(srv, "chats", {"folder": "PinBox", "include": ["folders"], "limit": 10})
     assert fres["ok"] is True
     assert client.me.id in fres["data"]["folders"][0]["include_peer_ids"]
     assert {c["id"] for c in fres["data"]["chats"]} == {777, client.me.id}
 
     # 2. Cursor pagination across 5 dialogs (page size 2 -> [1,2], [3,4], [5])
-    p1 = await call_json(srv, "tg_chats", {"limit": 2})
+    p1 = await call_json(srv, "chats", {"limit": 2})
     assert p1["ok"] is True
     assert [c["id"] for c in p1["data"]["chats"]] == [1, 2]
     assert p1["meta"]["truncated"] is True
     c1 = p1["meta"]["next_cursor"]
     assert c1
 
-    p2 = await call_json(srv, "tg_chats", {"limit": 2, "cursor": c1})
+    p2 = await call_json(srv, "chats", {"limit": 2, "cursor": c1})
     assert p2["ok"] is True
     assert [c["id"] for c in p2["data"]["chats"]] == [3, 4]
     assert p2["meta"]["truncated"] is True
     c2 = p2["meta"]["next_cursor"]
     assert c2
 
-    p3 = await call_json(srv, "tg_chats", {"limit": 2, "cursor": c2})
+    p3 = await call_json(srv, "chats", {"limit": 2, "cursor": c2})
     assert p3["ok"] is True
     assert [c["id"] for c in p3["data"]["chats"]] == [5]
     assert p3["meta"]["truncated"] is False
     assert "next_cursor" not in p3["meta"]
 
     # Malformed cursor rejected cleanly
-    bad_cur = await call_json(srv, "tg_chats", {"cursor": "!!!not-base64!!!"})
+    bad_cur = await call_json(srv, "chats", {"cursor": "!!!not-base64!!!"})
     assert bad_cur["ok"] is False
     assert bad_cur["error"]["code"] == "INVALID_CURSOR"
     ctx.mirror.close()
@@ -1893,7 +1891,7 @@ async def test_account_all_fanout_for_chats_search_and_aliases(tmp_path: Path) -
     ctx.pool.iter_ready_runtimes = lambda: [rt_p, rt_a]  # type: ignore[attr-defined]
 
     # 1. tg_chats(account="all") fans out, tags account, sorts by last_msg_at desc, applies limit
-    r_chats = await call_json(srv, "tg_chats", {"account": "all", "limit": 2})
+    r_chats = await call_json(srv, "chats", {"account": "all", "limit": 2})
     assert r_chats["ok"] is True
     assert r_chats["meta"]["account"] == "all"
     assert r_chats["meta"]["truncated"] is True
@@ -1903,13 +1901,13 @@ async def test_account_all_fanout_for_chats_search_and_aliases(tmp_path: Path) -
     ]
 
     # Reject account="all" for single-chat inspect and cursor
-    r_bad_single = await call_json(srv, "tg_chats", {"account": "all", "chat": 11})
+    r_bad_single = await call_json(srv, "chats", {"account": "all", "chat": 11})
     assert r_bad_single["ok"] is False and r_bad_single["error"]["code"] == "INVALID_ARGUMENT"
-    r_bad_cur = await call_json(srv, "tg_chats", {"account": "all", "cursor": "e30"})
+    r_bad_cur = await call_json(srv, "chats", {"account": "all", "cursor": "e30"})
     assert r_bad_cur["ok"] is False and r_bad_cur["error"]["code"] == "INVALID_ARGUMENT"
 
     # 2. tg_search(scope="my_chats", account="all") fans out, tags account, adds chat_type & chat_username
-    r_search = await call_json(srv, "tg_search", {"query": "invoice", "scope": "my_chats", "account": "all"})
+    r_search = await call_json(srv, "search", {"query": "invoice", "scope": "my_chats", "account": "all"})
     assert r_search["ok"] is True
     assert r_search["meta"]["account"] == "all"
     hits = r_search["data"]["results"]
@@ -1920,14 +1918,14 @@ async def test_account_all_fanout_for_chats_search_and_aliases(tmp_path: Path) -
 
     # Reject account="all" on public_posts
     r_bad_scope = await call_json(
-        srv, "tg_search", {"query": "invoice", "scope": "public_posts", "account": "all"}
+        srv, "search", {"query": "invoice", "scope": "public_posts", "account": "all"}
     )
     assert r_bad_scope["ok"] is False and r_bad_scope["error"]["code"] == "INVALID_ARGUMENT"
 
     # 3. tg_people(action="aliases", account="all") returns aliases across accounts
     ctx.mirror.set_alias("personal", 10, "mom", username="p_old")
     ctx.mirror.set_alias("agency", 20, "client_ceo", username="a_mid")
-    r_al = await call_json(srv, "tg_people", {"action": "aliases", "account": "all"})
+    r_al = await call_json(srv, "people", {"action": "aliases", "account": "all"})
     assert r_al["ok"] is True
     assert r_al["meta"]["account"] == "all"
     assert {(a["account"], a["alias"]) for a in r_al["data"]["aliases"]} == {
@@ -2074,7 +2072,7 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
     ctx.mirror.save_transcript("main", cid, 15, "whisper-1", "Meet at 3pm in room B")
 
     # 1. General topic (topic_id=1): NEVER passes reply_to=1; keeps search/filter & client-side filters to topic 1!
-    r_gen = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 1, "limit": 10})
+    r_gen = await call_json(srv, "messages", {"chat": cid, "topic_id": 1, "limit": 10})
     assert r_gen["ok"] is True
     assert [m["id"] for m in r_gen["data"]["messages"]] == [17, 15, 13, 11]
     assert all(m["topic_id"] == 1 for m in r_gen["data"]["messages"])
@@ -2085,7 +2083,7 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
     assert iter_calls[-1]["reply_to"] is None
 
     # General topic + kind="photos" does NOT call SearchRequest(top_msg_id=1), keeps filter=Photos & filters topic 1!
-    r_gen_photos = await call_json(srv, "tg_messages", {"chat": cid, "topic_id": 1, "kind": "photos"})
+    r_gen_photos = await call_json(srv, "messages", {"chat": cid, "topic_id": 1, "kind": "photos"})
     assert r_gen_photos["ok"] is True
     assert [m["id"] for m in r_gen_photos["data"]["messages"]] == [13]
     iter_calls = [c[1] for c in client.calls if c[0] == "iter_messages"]
@@ -2094,39 +2092,39 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
 
     # 2. around_id in forum WITHOUT explicit topic_id -> derives effective_topic from target msg!
     # Target 14 is in topic 10 -> context ONLY includes topic 10 msgs [12, 14, 16] (not General 13, 15)!
-    r_around_t10 = await call_json(srv, "tg_messages", {"chat": cid, "around_id": 14, "context_size": 1})
+    r_around_t10 = await call_json(srv, "messages", {"chat": cid, "around_id": 14, "context_size": 1})
     assert r_around_t10["ok"] is True
     assert [m["id"] for m in r_around_t10["data"]["messages"]] == [12, 14, 16]
     assert r_around_t10["meta"]["order"] == "asc"
 
     # Target 13 is in General topic 1 -> context ONLY includes General msgs [11, 13, 15] without passing reply_to=1!
-    r_around_gen = await call_json(srv, "tg_messages", {"chat": cid, "around_id": 13, "context_size": 1})
+    r_around_gen = await call_json(srv, "messages", {"chat": cid, "around_id": 13, "context_size": 1})
     assert r_around_gen["ok"] is True
     assert [m["id"] for m in r_around_gen["data"]["messages"]] == [11, 13, 15]
     assert r_around_gen["meta"]["order"] == "asc"
 
     # 3. Forward after_id pagination defaults to ascending order!
-    r_asc = await call_json(srv, "tg_messages", {"chat": cid, "after_id": 11, "limit": 3})
+    r_asc = await call_json(srv, "messages", {"chat": cid, "after_id": 11, "limit": 3})
     assert r_asc["ok"] is True
     assert [m["id"] for m in r_asc["data"]["messages"]] == [12, 13, 14]
     assert r_asc["meta"]["order"] == "asc"
     assert r_asc["meta"]["truncated"] is True
 
     # Explicit reverse=False overrides default ascending order
-    r_desc = await call_json(srv, "tg_messages", {"chat": cid, "after_id": 11, "limit": 3, "reverse": False})
+    r_desc = await call_json(srv, "messages", {"chat": cid, "after_id": 11, "limit": 3, "reverse": False})
     assert r_desc["ok"] is True
     assert [m["id"] for m in r_desc["data"]["messages"]] == [17, 16, 15]
     assert r_desc["meta"]["order"] == "desc"
 
     # 4. from_user filtering
-    r_from = await call_json(srv, "tg_messages", {"chat": cid, "from_user": "@alice", "limit": 10})
+    r_from = await call_json(srv, "messages", {"chat": cid, "from_user": "@alice", "limit": 10})
     assert r_from["ok"] is True
     assert [m["id"] for m in r_from["data"]["messages"]] == [17, 15, 14, 11]
 
     # 5. Honest read_by_capped_at & stats_capped_at when > 5 messages returned
     client.read_participants = [SimpleNamespace(user_id=101, date=now)]
     client.msg_stats_response = SimpleNamespace(views_graph=None, reactions_by_emotion_graph=None)
-    r_caps = await call_json(srv, "tg_messages", {"chat": cid, "limit": 10, "include": ["read_by", "stats"]})
+    r_caps = await call_json(srv, "messages", {"chat": cid, "limit": 10, "include": ["read_by", "stats"]})
     assert r_caps["ok"] is True
     assert len(r_caps["data"]["messages"]) == 7
     assert r_caps["meta"]["read_by_capped_at"] == 5
@@ -2135,7 +2133,7 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
     assert "read_by" not in r_caps["data"]["messages"][5]
 
     # 6. Mirror sync: chat entity row exists (no orphans!), coverage updated, and scheduled NOT synced!
-    await call_json(srv, "tg_messages", {"chat": cid, "kind": "scheduled"})
+    await call_json(srv, "messages", {"chat": cid, "kind": "scheduled"})
     chat_meta = ctx.mirror.get_chat_sync_meta("main", cid)
     assert chat_meta is not None
     assert chat_meta["synced_messages_count"] == 7
@@ -2163,7 +2161,7 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
     client.public_chat_results = ([pub_ch], [pub_user])
 
     # 1. public_chats normalizes both chats and users with id, type, title, name, username, bot, is_bot
-    r_pub = await call_json(srv, "tg_search", {"query": "ai", "scope": "public_chats"})
+    r_pub = await call_json(srv, "search", {"query": "ai", "scope": "public_chats"})
     assert r_pub["ok"] is True
     assert len(r_pub["data"]["results"]) == 2
     for item in r_pub["data"]["results"]:
@@ -2189,7 +2187,7 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
         users=[],
         next_rate=None,
     )
-    r_posts = await call_json(srv, "tg_search", {"query": "post", "scope": "public_posts"})
+    r_posts = await call_json(srv, "search", {"query": "post", "scope": "public_posts"})
     assert r_posts["ok"] is True
     assert r_posts["data"]["scope"] == "public_posts"
     assert r_posts["data"]["results"][0]["sender"] == "AI Channel"
@@ -2198,7 +2196,7 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
     alice = types.User(id=101, first_name="Alice", last_name="Smith", username="alice_s", phone="79001112233")
     ctx.mirror.set_alias("main", 101, "lead_dev", username="alice_s")
     client.contacts = [alice]
-    r_ct = await call_json(srv, "tg_people", {"action": "contacts"})
+    r_ct = await call_json(srv, "people", {"action": "contacts"})
     assert r_ct["ok"] is True
     assert ctx.mirror.stats()["contacts"] == 1
     assert ctx.mirror.get_alias("main", 101) == "lead_dev"
@@ -2206,11 +2204,11 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
     # 4. tg_people(action="resolve") includes both name & title for users AND chats
     client.entities["alice_s"] = alice
     client.entities["ai_ch"] = pub_ch
-    r_u = await call_json(srv, "tg_people", {"action": "resolve", "query": "@alice_s"})
+    r_u = await call_json(srv, "people", {"action": "resolve", "query": "@alice_s"})
     assert r_u["ok"] is True
     assert r_u["data"]["name"] == "Alice Smith"
     assert r_u["data"]["title"] == "Alice Smith"
-    r_c = await call_json(srv, "tg_people", {"action": "resolve", "query": "@ai_ch"})
+    r_c = await call_json(srv, "people", {"action": "resolve", "query": "@ai_ch"})
     assert r_c["ok"] is True
     assert r_c["data"]["title"] == "AI Channel"
     assert r_c["data"]["name"] == "AI Channel"
@@ -2241,7 +2239,7 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
         date_utc="2026-12-14T12:00:00Z",
         text="hello",
     )
-    r_wait = await call_json(srv_w, "tg_wait", {"chat": allowed_cid, "after_seq": 0, "timeout": 0.5})
+    r_wait = await call_json(srv_w, "wait", {"chat": allowed_cid, "after_seq": 0, "timeout": 0.5})
     assert r_wait["ok"] is True
     assert len(r_wait["data"]["events"]) == 1
     assert r_wait["data"]["events"][0]["msg_id"] == 1
@@ -2253,7 +2251,7 @@ async def test_search_normalization_peer_channel_sender_contacts_upsert_resolve_
     other_cid = entity_id(other_ch)
     assert other_cid is not None
     client_w.entities[other_cid] = other_ch
-    r_wait_deny = await call_json(srv_w, "tg_wait", {"chat": other_cid, "after_seq": 0, "timeout": 0.5})
+    r_wait_deny = await call_json(srv_w, "wait", {"chat": other_cid, "after_seq": 0, "timeout": 0.5})
     assert r_wait_deny["ok"] is False
     assert r_wait_deny["error"]["code"] == "CHAT_ACCESS_DENIED"
     ctx_w.mirror.close()

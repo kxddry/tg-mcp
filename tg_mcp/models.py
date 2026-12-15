@@ -35,7 +35,7 @@ class RateLimitSnapshot:
 
 @dataclass(slots=True)
 class EventRecord:
-    """In-memory live event emitted by Telethon handlers and consumed by tg_wait."""
+    """In-memory live event emitted by Telethon handlers and consumed by wait."""
 
     seq: int
     account: str

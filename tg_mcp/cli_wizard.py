@@ -1001,9 +1001,10 @@ async def _probe_running_http_server(
     *,
     http_client_factory: Callable[[], httpx.AsyncClient] | None = None,
 ) -> DoctorCheck | None:
-    """Probe local HTTP `/healthz`; if alive, inspect `tg_health` over HTTP without touching sessions."""
+    """Probe local HTTP `/healthz`; if alive, inspect `health` over HTTP without touching sessions."""
     probe_host = _probe_host_for_url(cfg.http.host)
     base_url = f"http://{probe_host}:{cfg.http.port}"
+    health_tool = cfg.tool_name("health")
     client_cm = http_client_factory() if http_client_factory is not None else httpx.AsyncClient(timeout=2.0)
 
     healthz_detected = False
@@ -1024,7 +1025,7 @@ async def _probe_running_http_server(
                 return None
 
             healthz_detected = True
-            # Running tg-mcp server detected: query tg_health over /mcp instead of touching .session files.
+            # Running tg-mcp server detected: query health tool over /mcp instead of touching .session files.
             headers: dict[str, str] = {
                 "Accept": "application/json, text/event-stream",
                 "Content-Type": "application/json",
@@ -1036,7 +1037,7 @@ async def _probe_running_http_server(
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": "tg_health", "arguments": {}},
+                "params": {"name": health_tool, "arguments": {}},
             }
             try:
                 mcp_resp = await http_client.post(f"{base_url}/mcp", json=payload, headers=headers)
@@ -1085,7 +1086,7 @@ async def _probe_running_http_server(
                     name="connectivity",
                     status="WARN",
                     summary=(
-                        f"Live HTTP server at {base_url}/healthz detected, but tg_health returned error "
+                        f"Live HTTP server at {base_url}/healthz detected, but {health_tool} returned error "
                         f"({err_msg}); skipped direct session access"
                     ),
                     details={"via": "http", "url": base_url, "healthz_ok": True},
@@ -1271,7 +1272,7 @@ async def run_doctor(
         )
     else:
         account_labels = [a.label for a in cfg.accounts]
-        exposed = sorted(cfg.security.exposed_tools)
+        exposed = sorted(cfg.tool_name(t) for t in cfg.security.exposed_tools)
         allowlist_chats = len(cfg.security.allowed_chat_rules)
         allowlist_roots = len(cfg.security.allowed_roots)
         checks.append(
@@ -1286,6 +1287,7 @@ async def run_doctor(
                 details={
                     "accounts": account_labels,
                     "default_account": cfg.default_account,
+                    "tool_prefix": cfg.tool_prefix,
                     "exposed_tools": exposed,
                     "allowed_chat_rules_count": allowlist_chats,
                     "allowed_roots_count": allowlist_roots,

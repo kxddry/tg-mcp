@@ -856,11 +856,11 @@ class TestDoctor:
 
         env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
 
-        server = MCPServer(name="telegram-doctor-test", version="1.1.0")
+        server = MCPServer(name="telegram-doctor-test", version="1.2.0")
 
         @server.tool()
-        def tg_health() -> str:
-            """Fake tg_health returning healthy account status."""
+        def health() -> str:
+            """Fake health tool returning healthy account status."""
             return json.dumps(
                 {
                     "ok": True,
@@ -899,6 +899,58 @@ class TestDoctor:
         assert conn_check.status == "PASS"
         assert conn_check.details["via"] == "http"
         assert "@asgi_alice" in conn_check.summary
+
+    async def test_doctor_live_http_honors_tg_tool_prefix(self, tmp_path: Path) -> None:
+        from mcp.server import MCPServer
+
+        from tg_mcp.config import HttpConfig
+        from tg_mcp.transport import create_http_app
+
+        env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
+        server = MCPServer(name="telegram-doctor-prefix-test", version="1.2.0")
+
+        @server.tool(name="tg_health")
+        def prefixed_health() -> str:
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "default_account": "personal",
+                        "accounts": [
+                            {
+                                "account": "personal",
+                                "ready": True,
+                                "authorized": True,
+                                "username": "prefixed_alice",
+                                "error": None,
+                            }
+                        ],
+                    },
+                }
+            )
+
+        app = create_http_app(server, HttpConfig(http_token="secret_http_token_never_leak"))
+        async with app.router.lifespan_context(app):
+            report = await run_doctor(
+                env_file=env_path,
+                offline=False,
+                environ={"TG_TOOL_PREFIX": "tg_"},
+                client_factory=lambda _acc: (_ for _ in ()).throw(
+                    AssertionError("Must not touch sessions when ASGI /healthz is live")
+                ),
+                http_client_factory=lambda: httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                ),
+                which_fn=lambda _: "/usr/bin/ffmpeg",
+            )
+
+        assert report.ok is True
+        cfg_check = next(c for c in report.checks if c.name == "config")
+        assert cfg_check.details["tool_prefix"] == "tg_"
+        assert "tg_health" in cfg_check.details["exposed_tools"]
+        conn_check = next(c for c in report.checks if c.name == "connectivity")
+        assert conn_check.status == "PASS"
+        assert "@prefixed_alice" in conn_check.summary
 
     def test_doctor_cli_table_output_format(self, tmp_path: Path) -> None:
         env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)

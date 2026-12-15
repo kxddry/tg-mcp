@@ -1,4 +1,4 @@
-"""Health and diagnostics tool implementation: tg_health."""
+"""Health and diagnostics tool implementation: health."""
 
 from __future__ import annotations
 
@@ -78,7 +78,8 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer) -> str:
             "model": ctx.config.transcribe.model,
         },
         "security": {
-            "exposed_tools": sorted(ctx.config.security.exposed_tools),
+            "exposed_tools": sorted(ctx.config.tool_name(t) for t in ctx.config.security.exposed_tools),
+            "tool_prefix": ctx.config.tool_prefix,
             "chat_allowlist_enabled": ctx.policy.enabled,
             "allow_media_download": ctx.config.security.allow_media_download,
             "allow_file_send": ctx.config.security.allow_file_send,

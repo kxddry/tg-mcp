@@ -915,7 +915,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     assert "leakme" not in audit_text
     entries = [json.loads(line) for line in audit_text.splitlines() if line.strip()]
     assert [e["action"] for e in entries] == ["create", "test", "delete"]
-    assert all(e["tool"] == "tg_watch" for e in entries)
+    assert all(e["tool"] == "watch" for e in entries)
 
     await dispatcher.stop()
     store.close()

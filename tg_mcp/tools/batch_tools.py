@@ -1,4 +1,4 @@
-"""Safe declarative read-only multi-step pipeline tool: tg_batch."""
+"""Safe declarative read-only multi-step pipeline tool: batch."""
 
 from __future__ import annotations
 
@@ -59,8 +59,8 @@ _SECURITY_PROPAGATE_CODES: frozenset[str] = frozenset(
 _MISSING = object()
 
 _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] = {
-    "tg_sql": (tg_sql_impl, frozenset({"sql", "params", "max_rows"})),
-    "tg_chats": (
+    "sql": (tg_sql_impl, frozenset({"sql", "params", "max_rows"})),
+    "chats": (
         tg_chats_impl,
         frozenset(
             {
@@ -79,7 +79,7 @@ _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] 
             }
         ),
     ),
-    "tg_messages": (
+    "messages": (
         tg_messages_impl,
         frozenset(
             {
@@ -106,15 +106,15 @@ _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] 
             }
         ),
     ),
-    "tg_search": (
+    "search": (
         tg_search_impl,
         frozenset({"query", "scope", "account", "limit", "cursor", "check_only"}),
     ),
-    "tg_people": (
+    "people": (
         tg_people_impl,
         frozenset({"action", "query", "account", "story_scope", "limit"}),
     ),
-    "tg_media": (
+    "media": (
         tg_media_impl,
         frozenset(
             {
@@ -135,12 +135,26 @@ _TOOL_DISPATCH: dict[str, tuple[Callable[..., Awaitable[Any]], frozenset[str]]] 
             }
         ),
     ),
-    "tg_draft": (
+    "draft": (
         tg_draft_impl,
         frozenset({"action", "account", "chat"}),
     ),
-    "tg_health": (tg_health_impl, frozenset()),
+    "health": (tg_health_impl, frozenset()),
 }
+
+
+def _normalize_batch_tool(raw_tool: str, *, tool_prefix: str = "") -> str:
+    """Resolve canonical unprefixed tool name, accepting active TG_TOOL_PREFIX and legacy tg_ aliases."""
+    name = raw_tool.strip()
+    if name in _TOOL_DISPATCH:
+        return name
+    if tool_prefix and name.startswith(tool_prefix):
+        stripped = name[len(tool_prefix) :]
+        if stripped in _TOOL_DISPATCH:
+            return stripped
+    if name.startswith("tg_") and name[3:] in _TOOL_DISPATCH:
+        return name[3:]
+    return name
 
 
 def _has_ref_syntax(text: str) -> bool:
@@ -411,20 +425,20 @@ def _check_tool_and_action(
     if tool not in _TOOL_DISPATCH:
         raise TgMcpError(
             "BATCH_TOOL_FORBIDDEN",
-            f"Step '{step_id}': tool '{tool}' is not allowed inside tg_batch.",
+            f"Step '{step_id}': tool '{tool}' is not allowed inside batch.",
         )
     if tool not in ctx.config.security.exposed_tools:
         raise TgMcpError(
             "BATCH_TOOL_FORBIDDEN",
             f"Step '{step_id}': tool '{tool}' is disabled by server security policy.",
         )
-    if tool == "tg_sql" and ctx.policy.enabled:
+    if tool == "sql" and ctx.policy.enabled:
         raise TgMcpError(
             "SQL_DISABLED_WITH_CHAT_ALLOWLIST",
-            "tg_sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is set; use tg_chats and tg_messages.",
+            "sql is disabled when TELEGRAM_ALLOWED_CHAT_IDS is set; use chats and messages.",
         )
 
-    if tool == "tg_media":
+    if tool == "media":
         raw_act = args.get("action", "info")
         if is_static and isinstance(raw_act, str) and _has_ref_syntax(raw_act):
             return
@@ -432,10 +446,10 @@ def _check_tool_and_action(
         if act_norm not in _ALLOWED_MEDIA_ACTIONS:
             raise TgMcpError(
                 "BATCH_TOOL_FORBIDDEN",
-                f"Step '{step_id}': tg_media action '{raw_act}' is forbidden inside tg_batch; "
+                f"Step '{step_id}': media action '{raw_act}' is forbidden inside batch; "
                 f"allowed actions: {', '.join(sorted(_ALLOWED_MEDIA_ACTIONS))}.",
             )
-    elif tool == "tg_draft":
+    elif tool == "draft":
         raw_act = args.get("action", "list")
         if is_static and isinstance(raw_act, str) and _has_ref_syntax(raw_act):
             return
@@ -443,7 +457,7 @@ def _check_tool_and_action(
         if act_norm not in _ALLOWED_DRAFT_ACTIONS:
             raise TgMcpError(
                 "BATCH_TOOL_FORBIDDEN",
-                f"Step '{step_id}': tg_draft action '{raw_act}' is forbidden inside tg_batch; "
+                f"Step '{step_id}': draft action '{raw_act}' is forbidden inside batch; "
                 "only action='list' is allowed.",
             )
 
@@ -476,10 +490,10 @@ def _validate_steps(ctx: AppContext, steps: Any) -> list[dict[str, Any]]:
             raise TgMcpError("INVALID_ARGUMENT", f"Duplicate step id '{step_id}'.")
         seen_ids.add(step_id)
 
-        tool = raw_step.get("tool")
-        if not isinstance(tool, str) or not tool.strip():
+        raw_tool = raw_step.get("tool")
+        if not isinstance(raw_tool, str) or not raw_tool.strip():
             raise TgMcpError("INVALID_ARGUMENT", f"Step '{step_id}' requires a 'tool' name.")
-        tool = tool.strip()
+        tool = _normalize_batch_tool(raw_tool, tool_prefix=ctx.config.tool_prefix)
 
         args = raw_step.get("args")
         if args is None:
@@ -567,9 +581,9 @@ async def _invoke_subtool(
 
     impl_fn, _ = _TOOL_DISPATCH[tool]
     call_args = dict(args)
-    if tool == "tg_media":
+    if tool == "media":
         call_args["action"] = str(call_args.get("action", "info")).strip().lower()
-    elif tool == "tg_draft":
+    elif tool == "draft":
         call_args["action"] = "list"
 
     try:
