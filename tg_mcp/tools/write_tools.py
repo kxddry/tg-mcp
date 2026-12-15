@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, BinaryIO
 
 from telethon import utils as tl_utils
 from telethon.extensions import html as tl_html
@@ -14,6 +15,7 @@ from telethon.tl import functions, types
 from tg_mcp.models import CallTimer, RateLimitSnapshot, TgMcpError, ok_response
 from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
+from tg_mcp.tools.mutations import check_peer, input_peer, verified_messages
 from tg_mcp.tools.serializers import (
     acquire_client,
     build_message_link,
@@ -22,7 +24,6 @@ from tg_mcp.tools.serializers import (
     entity_id,
     entity_title,
     entity_username,
-    extract_topic_id,
     parse_reactions,
     resolve_chat_peer,
     safe_mirror_call,
@@ -223,106 +224,33 @@ async def _sync_draft_delete(
     await asyncio.to_thread(_delete_sync)
 
 
-async def _audit_log(
-    ctx: AppContext,
-    *,
-    tool: str,
-    action: str,
-    account: str,
-    chat_id: int | str | None,
-    ok: bool,
-    detail: dict[str, Any] | None = None,
-) -> None:
-    await asyncio.to_thread(
-        ctx.audit.log,
-        tool=tool,
-        action=action,
-        account=account,
-        chat_id=chat_id,
-        ok=ok,
-        detail=detail,
-    )
-
-
-async def _verify_message_in_topic(
-    ctx: AppContext,
-    client: Any,
-    entity: Any,
-    cid: int | None,
-    uname: str | None,
-    *,
-    topic_id: int | None,
-    message_id: int | None,
-    is_forum: bool = False,
-    target_label: str = "Reply target",
-    detail_key: str = "reply_to",
-) -> None:
-    """Verify a target message belongs to topic_id so writes cannot cross forum topics or bypass topic allowlists."""
-    if message_id is None:
-        return
-    scoped_topics = ctx.policy.allowed_topics_for(chat_id=cid, username=uname)
-    if scoped_topics is None and topic_id is None:
-        return
-
-    rid = int(message_id)
-    tid = int(topic_id) if topic_id is not None else None
-    if tid is not None and rid == tid:
-        # Targeting the topic starter message itself is always within topic `tid`.
-        return
-
-    target_msg = await client.get_messages(entity, ids=rid)
-    if isinstance(target_msg, list):
-        target_msg = target_msg[0] if target_msg else None
-    if target_msg is None:
-        raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"{target_label} message {rid} was not found and cannot be verified for topic {tid}.",
-            detail={"topic_id": tid, detail_key: rid},
-        )
-
-    target_topic = extract_topic_id(target_msg, is_forum=is_forum)
-    if tid is not None and target_topic != tid:
-        raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"{target_label} message {rid} belongs to topic {target_topic}, not topic {tid}.",
-            detail={"topic_id": tid, detail_key: rid, "target_topic_id": target_topic},
-        )
-    if scoped_topics is not None and (target_topic is None or target_topic not in scoped_topics):
-        raise TgMcpError(
-            "TOPIC_ACCESS_DENIED",
-            f"{target_label} message {rid} is outside allowed topics {sorted(scoped_topics)}.",
-            detail={
-                "allowed_topics": sorted(scoped_topics),
-                detail_key: rid,
-                "target_topic_id": target_topic,
-            },
-        )
-
-
-async def _verify_reply_in_topic(
-    ctx: AppContext,
-    client: Any,
-    entity: Any,
-    cid: int | None,
-    uname: str | None,
-    *,
-    topic_id: int | None,
-    reply_to: int | None,
-    is_forum: bool = False,
-) -> None:
-    """Verify reply_to belongs to topic_id so replies cannot cross forum topics or bypass topic allowlists."""
-    await _verify_message_in_topic(
-        ctx,
-        client,
-        entity,
-        cid,
-        uname,
-        topic_id=topic_id,
-        message_id=reply_to,
-        is_forum=is_forum,
-        target_label="Reply target",
-        detail_key="reply_to",
-    )
+def _quote_reply(
+    reply: types.InputReplyToMessage | None,
+    target: Any,
+    quote: str | None,
+    quote_offset: int | None,
+) -> types.InputReplyToMessage | None:
+    if quote is None:
+        if quote_offset is not None:
+            raise TgMcpError("INVALID_ARGUMENT", "quote_offset requires quote.")
+        return reply
+    if reply is None or target is None or not quote:
+        raise TgMcpError("INVALID_ARGUMENT", "A non-empty quote requires reply_to.")
+    original = getattr(target, "raw_text", None) or getattr(target, "message", None) or ""
+    if quote_offset is None:
+        start = original.find(quote)
+        if start < 0:
+            raise TgMcpError("QUOTE_MISMATCH", "Quote not found in the reply target.")
+        quote_offset = len(original[:start].encode("utf-16-le")) // 2
+    if (
+        type(quote_offset) is not int
+        or quote_offset < 0
+        or not original.encode("utf-16-le").startswith(quote.encode("utf-16-le"), quote_offset * 2)
+    ):
+        raise TgMcpError("QUOTE_MISMATCH", "Quote does not match the UTF-16 offset.")
+    reply.quote_text = quote
+    reply.quote_offset = quote_offset
+    return reply
 
 
 async def _send_reaction_request(
@@ -396,124 +324,117 @@ async def _send_text_message(
     text: str,
     *,
     parse_mode: str | None,
-    reply_to: int | None,
-    topic_id: int | None,
-    is_forum: bool = False,
+    reply: types.InputReplyToMessage | None,
     silent: bool,
     schedule: datetime | None,
+    link_preview: bool,
 ) -> Any:
-    is_general_topic = bool(is_forum and topic_id is not None and int(topic_id) == 1)
-    use_topic_tl = (
-        topic_id is not None
-        and not is_general_topic
-        and reply_to is not None
-        and int(reply_to) != int(topic_id)
-    )
-    if use_topic_tl and callable(client):
-        get_input = getattr(client, "get_input_entity", None)
-        peer = await get_input(entity) if callable(get_input) else entity
-        parsed_text, entities = await _parse_text_for_tl(client, text, parse_mode)
-        if not parsed_text:
+    # Telethon's high-level reply_to only carries an ID, so use the raw request
+    # when Telegram needs an explicit thread or quote header.
+    if not link_preview or (
+        reply and (reply.quote_text or reply.top_msg_id != reply.reply_to_msg_id and reply.top_msg_id)
+    ):
+        peer = await input_peer(client, entity)
+        parsed, entities = await _parse_text_for_tl(client, text, parse_mode)
+        if not parsed:
             raise TgMcpError("INVALID_ARGUMENT", "Parsed message text cannot be empty.")
-        reply_header = types.InputReplyToMessage(
-            reply_to_msg_id=int(reply_to),
-            top_msg_id=int(topic_id),
-        )
-        request = functions.messages.SendMessageRequest(
+        req = functions.messages.SendMessageRequest(
             peer=peer,
-            message=parsed_text,
+            message=parsed,
             entities=entities,
-            reply_to=reply_header,
-            silent=bool(silent) if silent else None,
+            reply_to=reply,
+            no_webpage=not link_preview,
+            silent=silent,
             schedule_date=schedule,
         )
-        try:
-            result = await client(request)
-            return _extract_sent_message(client, request, result, peer)
-        except (NotImplementedError, AssertionError) as exc:
-            # Graceful fallback only for simple test mock clients whose __call__ doesn't handle SendMessageRequest.
-            if isinstance(exc, AssertionError) and "Unexpected TL request" not in str(exc):
-                raise
-
-    if reply_to is not None:
-        effective_reply: int | None = int(reply_to)
-    elif topic_id is not None and not is_general_topic:
-        effective_reply = int(topic_id)
-    else:
-        effective_reply = None
+        return _extract_sent_message(client, req, await client(req), peer)
     return await client.send_message(
         entity,
         text,
         parse_mode=parse_mode,
-        reply_to=effective_reply,
-        silent=bool(silent),
+        reply_to=reply.reply_to_msg_id if reply else None,
+        silent=silent,
         schedule=schedule,
     )
 
 
-async def _send_file_message(
+def sent_ids(response: Any, random_ids: list[int]) -> list[int]:
+    """Recover IDs in input order without relying on update order or unrelated events."""
+    found = {
+        u.random_id: u.id for u in getattr(response, "updates", []) if isinstance(u, types.UpdateMessageID)
+    }
+    return [found[i] for i in random_ids if i in found]
+
+
+async def _send_files(
+    ctx: AppContext,
     client: Any,
+    label: str,
     entity: Any,
-    file_path: str,
+    files: list[BinaryIO],
     *,
-    caption: str | None,
+    caption: str,
     parse_mode: str | None,
-    reply_to: int | None,
-    topic_id: int | None,
-    is_forum: bool = False,
+    reply: types.InputReplyToMessage | None,
     silent: bool,
     schedule: datetime | None,
-) -> Any:
-    is_general_topic = bool(is_forum and topic_id is not None and int(topic_id) == 1)
-    use_topic_tl = (
-        topic_id is not None
-        and not is_general_topic
-        and reply_to is not None
-        and int(reply_to) != int(topic_id)
-    )
-    file_to_media = getattr(client, "_file_to_media", None)
-    if use_topic_tl and callable(client) and callable(file_to_media):
-        get_input = getattr(client, "get_input_entity", None)
-        peer = await get_input(entity) if callable(get_input) else entity
-        parsed_caption, entities = await _parse_text_for_tl(client, caption or "", parse_mode)
-        _, media, _ = await file_to_media(file_path)
-        if not media:
-            raise TgMcpError("UPLOAD_FAILED", f"Could not prepare media for '{file_path}'.")
-        reply_header = types.InputReplyToMessage(
-            reply_to_msg_id=int(reply_to),
-            top_msg_id=int(topic_id),
+) -> tuple[Any, list[int]]:
+    if len(files) == 1 and not (
+        reply and (reply.quote_text or reply.top_msg_id and reply.top_msg_id != reply.reply_to_msg_id)
+    ):
+        sent = await client.send_file(
+            entity,
+            files[0],
+            caption=caption,
+            parse_mode=parse_mode,
+            reply_to=reply.reply_to_msg_id if reply else None,
+            silent=silent,
+            schedule=schedule,
         )
-        request = functions.messages.SendMediaRequest(
+        return sent, [sent.id]
+    peer = await input_peer(client, entity)
+    parsed, entities = await _parse_text_for_tl(client, caption, parse_mode)
+    if len(files) == 1:
+        _, media, _ = await client._file_to_media(files[0])
+        if not media:
+            raise TgMcpError("UPLOAD_FAILED", "Could not prepare the media.")
+        req = functions.messages.SendMediaRequest(
             peer=peer,
             media=media,
-            reply_to=reply_header,
-            message=parsed_caption,
+            reply_to=reply,
+            message=parsed,
             entities=entities,
-            silent=bool(silent) if silent else None,
+            silent=silent,
             schedule_date=schedule,
         )
-        try:
-            result = await client(request)
-            return _extract_sent_message(client, request, result, peer)
-        except (NotImplementedError, AssertionError) as exc:
-            if isinstance(exc, AssertionError) and "Unexpected TL request" not in str(exc):
-                raise
+        sent = _extract_sent_message(client, req, await client(req), peer)
+        return sent, [sent.id] if getattr(sent, "id", None) else []
 
-    if reply_to is not None:
-        effective_reply: int | None = int(reply_to)
-    elif topic_id is not None and not is_general_topic:
-        effective_reply = int(topic_id)
-    else:
-        effective_reply = None
-    return await client.send_file(
-        entity,
-        file_path,
-        caption=caption,
-        parse_mode=parse_mode,
-        reply_to=effective_reply,
-        silent=bool(silent),
-        schedule=schedule,
+    # Upload each item once. Uploaded documents/photos must be converted to
+    # references before a single sendMultiMedia can preserve grouping and quotes.
+    group = []
+    for index, fp in enumerate(files):
+        await ctx.floodgate.acquire(label, "upload", peer_key=str(entity_id(entity)))
+        _, media, _ = await client._file_to_media(fp, nosound_video=True)
+        if not isinstance(media, (types.InputMediaUploadedDocument, types.InputMediaUploadedPhoto)):
+            raise TgMcpError("UPLOAD_FAILED", "Unsupported album item.")
+        uploaded = await client(functions.messages.UploadMediaRequest(peer=peer, media=media))
+        reference = tl_utils.get_input_media(
+            getattr(uploaded, "document", None) or getattr(uploaded, "photo", None)
+        )
+        group.append(
+            types.InputSingleMedia(
+                media=reference,
+                message=parsed if index == 0 else "",
+                entities=entities if index == 0 else None,
+            )
+        )
+    request = functions.messages.SendMultiMediaRequest(
+        peer=peer, multi_media=group, reply_to=reply, silent=silent, schedule_date=schedule
     )
+    result = await client(request)
+    ids = sent_ids(result, [m.random_id for m in group])
+    return _extract_sent_message(client, request, result, peer), ids
 
 
 async def tg_draft_impl(
@@ -695,20 +616,14 @@ async def tg_draft_impl(
         cid = entity_id(entity)
         uname = entity_username(entity)
         is_forum = _is_forum_entity(entity)
-        ctx.policy.check_access(chat_id=cid, username=uname, topic_id=topic_id)
-        if act == "save":
-            await _verify_reply_in_topic(
-                ctx,
-                client,
-                entity,
-                cid,
-                uname,
-                topic_id=topic_id,
-                reply_to=reply_to,
-                is_forum=is_forum,
-            )
+        cid = check_peer(ctx, entity, topic_id)
+        if act == "save" and reply_to is not None:
+            await verified_messages(ctx, client, label, entity, [reply_to], topic_id)
 
         rl = await ctx.floodgate.acquire(label, "draft", peer_key=str(cid))
+        await ctx.audit.record(
+            tool="draft", action=act, account=label, chat_id=cid, ok=None, detail={"topic_id": topic_id}
+        )
         reply_header = _build_draft_reply(reply_to if act == "save" else None, topic_id, is_forum=is_forum)
         if act == "save":
             await client(
@@ -753,8 +668,7 @@ async def tg_draft_impl(
                     chat_username=uname,
                     chat_type=chat_type_of(entity),
                 )
-            await _audit_log(
-                ctx,
+            await ctx.audit.record(
                 tool="draft",
                 action="save",
                 account=label,
@@ -771,8 +685,7 @@ async def tg_draft_impl(
 
         if cid is not None:
             await _sync_draft_delete(ctx.mirror, label, cid, topic_id, is_forum=is_forum)
-        await _audit_log(
-            ctx,
+        await ctx.audit.record(
             tool="draft",
             action="clear",
             account=label,
@@ -788,12 +701,11 @@ async def tg_draft_impl(
         )
     except Exception as exc:
         err = unwrap_error(exc, account=label, category="draft", floodgate=ctx.floodgate)
-        await _audit_log(
-            ctx,
+        await ctx.audit.record(
             tool="draft",
             action=act,
             account=label,
-            chat_id=cid if cid is not None else chat,
+            chat_id=cid,
             ok=False,
             detail={"error": err.code, "topic_id": topic_id},
         )
@@ -807,6 +719,10 @@ async def tg_send_impl(
     chat: int | str,
     text: str | None = None,
     file_path: str | None = None,
+    file_paths: list[str] | None = None,
+    quote: str | None = None,
+    quote_offset: int | None = None,
+    link_preview: bool = True,
     account: str | None = None,
     parse_mode: str | None = None,
     reply_to: int | None = None,
@@ -829,13 +745,20 @@ async def tg_send_impl(
         )
         action_name = "remove_reaction" if is_empty_react else "send_reaction"
     else:
-        action_name = "send_file" if file_path else "send_message"
+        action_name = "send_album" if file_paths is not None else "send_file" if file_path else "send_message"
     label = account or ctx.config.default_account
     cid: int | None = None
 
     try:
         if is_reaction:
-            if (text is not None and text != "") or file_path:
+            if (
+                (text is not None and text != "")
+                or file_path
+                or file_paths is not None
+                or quote is not None
+                or quote_offset is not None
+                or not link_preview
+            ):
                 raise TgMcpError(
                     "INVALID_ARGUMENT",
                     "Cannot combine reaction/remove_reaction with text or file_path in one send call.",
@@ -872,21 +795,17 @@ async def tg_send_impl(
             cid = entity_id(entity)
             uname = entity_username(entity)
             is_forum = _is_forum_entity(entity)
-            ctx.policy.check_access(chat_id=cid, username=uname, topic_id=topic_id)
-            await _verify_message_in_topic(
-                ctx,
-                client,
-                entity,
-                cid,
-                uname,
-                topic_id=topic_id,
-                message_id=msg_id,
-                is_forum=is_forum,
-                target_label="Reaction target",
-                detail_key="msg_id",
-            )
-
+            cid = check_peer(ctx, entity, topic_id)
+            await verified_messages(ctx, client, label, entity, [msg_id], topic_id)
             rl = await ctx.floodgate.acquire(label, "write", peer_key=str(cid))
+            await ctx.audit.record(
+                tool="send",
+                action=action_name,
+                account=label,
+                chat_id=cid,
+                ok=None,
+                detail={"message_id": msg_id, "topic_id": topic_id},
+            )
             await _send_reaction_request(
                 client,
                 entity,
@@ -895,8 +814,7 @@ async def tg_send_impl(
                 big=bool(big),
             )
 
-            await _audit_log(
-                ctx,
+            await ctx.audit.record(
                 tool="send",
                 action=action_name,
                 account=label,
@@ -952,7 +870,16 @@ async def tg_send_impl(
                 "INVALID_ARGUMENT",
                 "big=True is only supported when setting a reaction.",
             )
-        if (text is None or text == "") and not file_path:
+        if file_paths is not None and (
+            file_path is not None or not isinstance(file_paths, list) or not 2 <= len(file_paths) <= 10
+        ):
+            raise TgMcpError("INVALID_ARGUMENT", "An album requires 2-10 file_paths, without file_path.")
+        paths = file_paths or ([file_path] if file_path else [])
+        if paths and not ctx.config.security.allow_file_send:
+            raise TgMcpError("FILE_SEND_DISABLED", "File sending is disabled by TELEGRAM_EXPOSED_TOOLS.")
+        if clear_draft:
+            require_tool_enabled(ctx.config.security, "draft")
+        if (text is None or text == "") and not paths:
             raise TgMcpError("INVALID_ARGUMENT", "Provide text or file_path to send.")
 
         pm = _normalize_parse_mode(parse_mode)
@@ -962,73 +889,63 @@ async def tg_send_impl(
         cid = entity_id(entity)
         uname = entity_username(entity)
         is_forum = _is_forum_entity(entity)
-        ctx.policy.check_access(chat_id=cid, username=uname, topic_id=topic_id)
-        await _verify_reply_in_topic(
-            ctx,
-            client,
-            entity,
-            cid,
-            uname,
-            topic_id=topic_id,
-            reply_to=reply_to,
-            is_forum=is_forum,
+        cid = check_peer(ctx, entity, topic_id)
+        target = None
+        if reply_to is not None:
+            target = (await verified_messages(ctx, client, label, entity, [reply_to], topic_id))[0]
+        reply = _quote_reply(
+            _build_draft_reply(reply_to, topic_id, is_forum=is_forum), target, quote, quote_offset
         )
-
-        if file_path:
-            if not ctx.config.security.allow_file_send:
-                raise TgMcpError(
-                    "FILE_SEND_DISABLED",
-                    "File sending is disabled by TELEGRAM_EXPOSED_TOOLS.",
+        audit_detail: dict[str, Any] = {
+            "topic_id": topic_id,
+            "reply_to": reply_to,
+            "silent": bool(silent),
+            "scheduled": bool(schedule_dt),
+            "chars": len(text or ""),
+            "files": len(paths),
+        }
+        with ExitStack() as stack:
+            files = [
+                stack.enter_context(await asyncio.to_thread(ctx.sandbox.open_upload, path)) for path in paths
+            ]
+            rl = await ctx.floodgate.acquire(label, "write", peer_key=str(cid))
+            await ctx.audit.record(
+                tool="send", action=action_name, account=label, chat_id=cid, ok=None, detail=audit_detail
+            )
+            if files:
+                sent, ids = await _send_files(
+                    ctx,
+                    client,
+                    label,
+                    entity,
+                    files,
+                    caption=text or "",
+                    parse_mode=pm,
+                    reply=reply,
+                    silent=silent,
+                    schedule=schedule_dt,
                 )
-            safe_path = await asyncio.to_thread(ctx.sandbox.validate_read_path, file_path)
-            rl = await ctx.floodgate.acquire(label, "write", peer_key=str(cid))
-            sent = await _send_file_message(
-                client,
-                entity,
-                str(safe_path),
-                caption=text,
-                parse_mode=pm,
-                reply_to=reply_to,
-                topic_id=topic_id,
-                is_forum=is_forum,
-                silent=bool(silent),
-                schedule=schedule_dt,
-            )
-            msg_id = getattr(sent, "id", None)
-            audit_detail: dict[str, Any] = {
-                "message_id": msg_id,
-                "filename": safe_path.name,
-                "topic_id": topic_id,
-                "reply_to": reply_to,
-                "silent": bool(silent),
-                "scheduled": bool(schedule_dt),
-            }
-        else:
-            rl = await ctx.floodgate.acquire(label, "write", peer_key=str(cid))
-            sent = await _send_text_message(
-                client,
-                entity,
-                text or "",
-                parse_mode=pm,
-                reply_to=reply_to,
-                topic_id=topic_id,
-                is_forum=is_forum,
-                silent=bool(silent),
-                schedule=schedule_dt,
-            )
-            msg_id = getattr(sent, "id", None)
-            audit_detail = {
-                "message_id": msg_id,
-                "chars": len(text or ""),
-                "topic_id": topic_id,
-                "reply_to": reply_to,
-                "silent": bool(silent),
-                "scheduled": bool(schedule_dt),
-            }
+            else:
+                sent = await _send_text_message(
+                    client,
+                    entity,
+                    text or "",
+                    parse_mode=pm,
+                    reply=reply,
+                    silent=silent,
+                    schedule=schedule_dt,
+                    link_preview=link_preview,
+                )
+                ids = [sent.id] if getattr(sent, "id", None) else []
+        msg_id = ids[0] if ids else getattr(sent, "id", None)
+        audit_detail["message_id"] = msg_id
+        if file_paths:
+            audit_detail["message_ids"] = ids
 
         draft_cleared = False
         if clear_draft:
             try:
+                await ctx.floodgate.acquire(label, "draft", peer_key=str(cid))
                 if callable(client):
                     get_input = getattr(client, "get_input_entity", None)
                     input_peer = await get_input(entity) if callable(get_input) else entity
@@ -1048,8 +965,7 @@ async def tg_send_impl(
                 draft_cleared = False
             audit_detail["draft_cleared"] = draft_cleared
 
-        await _audit_log(
-            ctx,
+        await ctx.audit.record(
             tool="send",
             action=action_name,
             account=label,
@@ -1080,6 +996,8 @@ async def tg_send_impl(
             "scheduled": bool(schedule_dt),
             "draft_cleared": draft_cleared,
         }
+        if file_paths:
+            resp_data.update(message_ids=ids, album_size=len(paths))
         if schedule_dt is not None:
             resp_data["schedule_at"] = utc_iso(schedule_dt) or schedule_at
         if link is not None:
@@ -1096,12 +1014,11 @@ async def tg_send_impl(
         err_detail: dict[str, Any] = {"error": err.code, "topic_id": topic_id}
         if is_reaction:
             err_detail["message_id"] = msg_id
-        await _audit_log(
-            ctx,
+        await ctx.audit.record(
             tool="send",
             action=action_name,
             account=label,
-            chat_id=cid if cid is not None else chat,
+            chat_id=cid,
             ok=False,
             detail=err_detail,
         )

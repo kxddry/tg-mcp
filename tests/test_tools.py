@@ -1388,6 +1388,7 @@ async def test_tg_draft_save_list_clear_and_audit(tmp_path: Path) -> None:
     srv, ctx, client = make_env(tmp_path, exposed_spec="read-only+tg_draft")
     client.entities[202] = types.User(id=202, first_name="Bob", username="bob")
 
+    client.messages_by_chat[202] = [SimpleNamespace(id=15, chat_id=202)]
     saved = await call_json(
         srv,
         "draft",
@@ -1422,7 +1423,8 @@ async def test_tg_draft_save_list_clear_and_audit(tmp_path: Path) -> None:
 
     # Audit log recorded save + clear without leaking message text
     lines = [json.loads(line) for line in ctx.audit.path.read_text(encoding="utf-8").splitlines()]
-    assert [(entry["tool"], entry["action"], entry["ok"]) for entry in lines] == [
+    assert [entry["ok"] for entry in lines] == [None, True, None, True]
+    assert [(entry["tool"], entry["action"], entry["ok"]) for entry in lines if entry["ok"] is not None] == [
         ("draft", "save", True),
         ("draft", "clear", True),
     ]
@@ -1470,7 +1472,8 @@ async def test_tg_send_sandbox_allowlist_and_audit(tmp_path: Path) -> None:
     # 2) File send inside sandbox succeeds
     sent_file = await call_json(srv, "send", {"chat": 303, "file_path": str(ok_file), "text": "See file"})
     assert sent_file["ok"] is True
-    assert client.sent_files[-1]["file"] == str(ok_file.resolve())
+    assert client.sent_files[-1]["file"].name == str(ok_file.resolve())
+    assert client.sent_files[-1]["file"].closed
 
     # 3) File send outside sandbox blocked
     blocked_path = await call_json(srv, "send", {"chat": 303, "file_path": str(bad_file)})
@@ -1484,8 +1487,7 @@ async def test_tg_send_sandbox_allowlist_and_audit(tmp_path: Path) -> None:
 
     # 5) Every attempt (2 ok + 2 failed) logged to audit trail
     entries = [json.loads(line) for line in ctx.audit.path.read_text(encoding="utf-8").splitlines()]
-    assert len(entries) == 4
-    assert [e["ok"] for e in entries] == [True, True, False, False]
+    assert [e["ok"] for e in entries] == [None, True, None, True, False, False]
     ctx.mirror.close()
 
 
@@ -1749,6 +1751,8 @@ async def test_send_reactions_set_big_multi_custom_and_remove(tmp_path: Path) ->
     client.entities[chan_id] = chan
     client.entities["@dev_group"] = chan
 
+    client.messages_by_chat[101] = [SimpleNamespace(id=i, chat_id=101) for i in (42, 43)]
+    client.messages_by_chat[chan_id] = [SimpleNamespace(id=77, chat_id=chan_id)]
     # 1. Single standard emoji reaction
     r1 = await call_json(srv, "send", {"chat": 101, "msg_id": 42, "reaction": "😆"})
     assert r1["ok"] is True
@@ -1811,6 +1815,8 @@ async def test_send_reactions_set_big_multi_custom_and_remove(tmp_path: Path) ->
         json.loads(line)
         for line in ctx.config.security.audit_log_path.read_text(encoding="utf-8").splitlines()
     ]
+    assert [a["ok"] for a in audit_lines] == [None, True] * 6
+    audit_lines = [a for a in audit_lines if a["ok"] is not None]
     assert len(audit_lines) == 6
     assert [a["action"] for a in audit_lines] == [
         "send_reaction",

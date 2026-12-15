@@ -729,7 +729,7 @@ class RealisticFakeTelegramClient:
         schedule: datetime | None = None,
     ) -> FakeMessage:
         cid = entity if isinstance(entity, int) else int(utils.get_peer_id(entity))
-        p = Path(file)
+        p = Path(getattr(file, "name", file))
         assert p.is_file(), f"Fake send_file expected existing file: {file}"
         self._next_msg_id += 1
         sent = FakeMessage(
@@ -2074,6 +2074,8 @@ class TestFullTenToolWorkflowOverHttp:
                 assert msg_secret_text not in audit_raw
 
                 entries = read_audit_lines(audit_path)
+                assert sum(e["ok"] is None for e in entries) == 6
+                entries = [e for e in entries if e["ok"] is not None]
                 assert [(e["tool"], e["action"], e["ok"]) for e in entries] == [
                     ("draft", "save", True),
                     ("draft", "clear", True),
@@ -2085,7 +2087,8 @@ class TestFullTenToolWorkflowOverHttp:
                 ]
                 assert entries[0]["detail"]["chars"] == len(draft_secret_text)
                 assert entries[2]["detail"]["message_id"] == s_text["data"]["message_id"]
-                assert entries[3]["detail"]["filename"] == "weekly_report.txt"
+                assert entries[3]["detail"]["files"] == 1
+                assert "weekly_report.txt" not in audit_raw
                 assert entries[4]["detail"]["error"] == "PATH_OUTSIDE_ROOTS"
                 assert entries[5]["detail"]["reactions"] == ["😆"]
                 assert entries[5]["detail"]["big"] is True

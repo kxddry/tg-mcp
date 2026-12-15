@@ -982,7 +982,18 @@ async def test_tg_send_and_draft_block_cross_topic_reply_allowlist_bypass(tmp_pa
     assert client.sent_files == []
     assert client.saved_drafts == []
 
-    # 6) reply_to == topic_id gracefully skips get_messages and succeeds!
+    # 6) An equal message ID alone is insufficient. Verify the actual starter.
+    client.messages_by_chat[cid].append(
+        SimpleNamespace(
+            id=10, chat_id=cid, reply_to=types.MessageReplyHeader(forum_topic=True, reply_to_top_id=20)
+        )
+    )
+    denied = await call_json(srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 10, "text": "wrong"})
+    assert denied["error"]["code"] == "TOPIC_ACCESS_DENIED"
+    client.messages_by_chat[cid][-1] = SimpleNamespace(
+        id=10, chat_id=cid, action=types.MessageActionTopicCreate(title="Work", icon_color=0)
+    )
+
     ok_starter = await call_json(
         srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 10, "text": "in topic 10"}
     )
@@ -991,7 +1002,7 @@ async def test_tg_send_and_draft_block_cross_topic_reply_allowlist_bypass(tmp_pa
     ctx.mirror.close()
 
 
-async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_mock(tmp_path: Path) -> None:
+async def test_tg_send_preserves_top_msg_id_and_rejects_lossy_fallback(tmp_path: Path) -> None:
     chan = types.Channel(
         id=809,
         title="Dev Forum",
@@ -1059,7 +1070,7 @@ async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_moc
     assert mreq.reply_to.top_msg_id == 10
     assert mreq.message == "attached"
 
-    # 3) Non-callable simple mock client gracefully falls back to client.send_message after verifying topic!
+    # 3) A transport incapable of preserving the topic header must fail closed.
     class SimpleNonCallableMock:
         def __init__(self) -> None:
             self.entities = {cid: chan}
@@ -1085,9 +1096,8 @@ async def test_tg_send_preserves_top_msg_id_via_tl_and_supports_non_callable_moc
     res_fb = await call_json(
         srv, "send", {"chat": cid, "topic_id": 10, "reply_to": 55, "text": "mock fallback"}
     )
-    assert res_fb["ok"] is True
-    assert res_fb["data"]["message_id"] == 9999
-    assert simple_mock.sent[-1]["reply_to"] == 55
+    assert res_fb["ok"] is False
+    assert not simple_mock.sent
     ctx.mirror.close()
 
 

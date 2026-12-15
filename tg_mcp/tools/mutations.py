@@ -1,0 +1,184 @@
+"""Common, fail-closed authorization and audit path for Telegram mutations."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+from telethon import utils
+from telethon.tl import types
+
+from tg_mcp.models import RateLimitSnapshot, TgMcpError
+from tg_mcp.security import require_tool_enabled
+from tg_mcp.tools.context import AppContext
+from tg_mcp.tools.serializers import (
+    acquire_client,
+    entity_id,
+    entity_username,
+    extract_topic_id,
+    resolve_chat_peer,
+    unwrap_error,
+)
+
+
+def positive_id(value: Any, name: str) -> int:
+    if type(value) is not int or not 1 <= value <= 2**31 - 1:
+        raise TgMcpError("INVALID_ARGUMENT", f"{name} must be a positive 32-bit integer.")
+    return value
+
+
+def check_peer(ctx: AppContext, entity: Any, topic_id: int | None) -> int:
+    cid = entity_id(entity)
+    if not cid:
+        raise TgMcpError("CHAT_NOT_FOUND", "Unable to verify the target peer.")
+    ctx.policy.check_access(chat_id=cid, username=entity_username(entity), topic_id=topic_id)
+    if topic_id is not None:
+        positive_id(topic_id, "topic_id")
+        if not (getattr(entity, "forum", False) or getattr(entity, "is_forum", False)):
+            raise TgMcpError("INVALID_ARGUMENT", "topic_id requires a forum.")
+    return cid
+
+
+async def input_peer(client: Any, entity: Any) -> Any:
+    resolve = getattr(client, "get_input_entity", None)
+    peer = await resolve(entity) if callable(resolve) else utils.get_input_peer(entity, check_hash=False)
+    if isinstance(peer, types.InputPeerSelf):
+        if not getattr(entity, "is_self", False):
+            raise TgMcpError("PEER_MISMATCH", "Unexpected self peer.")
+    elif entity_id(peer) != entity_id(entity):
+        raise TgMcpError("PEER_MISMATCH", "Resolved target does not match the authorized peer.")
+    return peer
+
+
+async def verified_messages(
+    ctx: AppContext, client: Any, label: str, entity: Any, ids: list[int], topic_id: int | None
+) -> list[Any]:
+    """Non-channel message IDs share a namespace. Check the returned peer on every row,
+    including the topic root, *before* dispatching a request with any side effects."""
+    cid = check_peer(ctx, entity, topic_id)
+    if not 1 <= len(ids) <= 100:
+        raise TgMcpError("INVALID_ARGUMENT", "Supply between 1 and 100 message IDs.")
+    for mid in ids:
+        positive_id(mid, "msg_id")
+    if len(set(ids)) != len(ids):
+        raise TgMcpError("INVALID_ARGUMENT", "Duplicate message IDs are not allowed.")
+    await ctx.floodgate.acquire(label, "history", peer_key=str(cid))
+    try:
+        result = await client.get_messages(entity, ids=ids if len(ids) > 1 else ids[0])
+    except Exception as exc:
+        raise unwrap_error(exc, account=label, category="history", floodgate=ctx.floodgate) from exc
+    messages = result if isinstance(result, (tuple, list)) else [result]
+    matched = {}
+    forum = bool(getattr(entity, "forum", False) or getattr(entity, "is_forum", False))
+    for msg in messages:
+        if msg is None or isinstance(msg, types.MessageEmpty):
+            continue
+        mid = getattr(msg, "id", None)
+        actual = entity_id(getattr(msg, "peer_id", None)) or getattr(msg, "chat_id", None)
+        if actual != cid or mid not in ids or mid in matched:
+            raise TgMcpError("PEER_MISMATCH", "Could not verify every message in the requested chat.")
+        topic = extract_topic_id(msg, is_forum=forum)
+        ctx.policy.check_access(chat_id=cid, username=entity_username(entity), topic_id=topic)
+        if topic_id is not None and topic_id != topic:
+            raise TgMcpError("TOPIC_ACCESS_DENIED", "The message belongs to another topic.")
+        matched[mid] = msg
+    if len(matched) != len(ids):
+        code = "TOPIC_ACCESS_DENIED" if topic_id else "MESSAGE_NOT_FOUND"
+        raise TgMcpError(code, "Some target messages are missing or inaccessible.")
+    return [matched[mid] for mid in ids]
+
+
+def check_context_args(action: str, allowed: dict[str, set[str]], **values: Any) -> None:
+    if action not in allowed:
+        raise TgMcpError("INVALID_ARGUMENT", "Unsupported action.")
+    unexpected = sorted(key for key, val in values.items() if val is not None and key not in allowed[action])
+    if unexpected:
+        raise TgMcpError("INVALID_ARGUMENT", f"{action} does not accept {', '.join(unexpected)}.")
+
+
+@dataclass
+class Mutation:
+    ctx: AppContext
+    tool: str
+    action: str
+    label: str
+    client: Any
+    entity: Any
+    cid: int | None
+    topic_id: int | None
+    detail: dict[str, Any] = field(default_factory=dict)
+    rate: RateLimitSnapshot | None = None
+    started: bool = False
+
+    async def begin(self, *, other: int | None = None) -> None:
+        target = str(self.cid) if self.cid is not None else None
+        self.rate = await self.ctx.floodgate.acquire(self.label, "write", peer_key=target)
+        if other is not None and other != self.cid:
+            self.rate = await self.ctx.floodgate.acquire(self.label, "write", peer_key=str(other))
+        if not self.started:
+            await self.ctx.audit.record(
+                tool=self.tool,
+                action=self.action,
+                account=self.label,
+                chat_id=self.cid,
+                ok=None,
+                detail=self.detail,
+            )
+            self.started = True
+
+    async def apply(self, request: Any, *, other: int | None = None) -> Any:
+        await self.begin(other=other)
+        response = await self.client(request)
+        if response is False:
+            raise TgMcpError("WRITE_REJECTED", "Telegram rejected the request.")
+        return response
+
+    async def read(self, request: Any, category: str = "details") -> Any:
+        await self.ctx.floodgate.acquire(self.label, category, peer_key=str(self.cid))
+        try:
+            return await self.client(request)
+        except Exception as exc:
+            raise unwrap_error(
+                exc, account=self.label, category=category, floodgate=self.ctx.floodgate
+            ) from exc
+
+
+@asynccontextmanager
+async def mutation(
+    ctx: AppContext, tool: str, action: str, account: str | None, chat: int | str | None, topic_id: int | None
+) -> AsyncGenerator[Mutation]:
+    require_tool_enabled(ctx.config.security, tool)
+    label = account or ctx.config.default_account
+    cid = None
+    detail: dict[str, Any] = {"topic_id": topic_id}
+    try:
+        label, client, _ = await acquire_client(ctx, account)
+        entity = None
+        if chat is not None:
+            entity = await resolve_chat_peer(ctx, client, label, chat)
+            cid = entity_id(entity)
+            check_peer(ctx, entity, topic_id)
+        op = Mutation(ctx, tool, action, label, client, entity, cid, topic_id, detail)
+        yield op
+    except (Exception, asyncio.CancelledError) as exc:
+        err = (
+            unwrap_error(exc, account=label, category="write", floodgate=ctx.floodgate)
+            if isinstance(exc, Exception)
+            else None
+        )
+        await ctx.audit.record(
+            tool=tool,
+            action=action,
+            account=label,
+            chat_id=cid,
+            ok=False,
+            detail={**detail, "error": err.code if err else "CANCELLED"},
+        )
+        if err is None or err is exc:
+            raise
+        raise err from exc
+    else:
+        await ctx.audit.record(tool=tool, action=action, account=label, chat_id=cid, ok=True, detail=detail)

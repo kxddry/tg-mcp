@@ -53,6 +53,7 @@ DEFAULT_LIMITS: dict[str, RateLimitSpec] = {
         peer_max_calls=8,
         peer_window_sec=30.0,
     ),
+    "upload": RateLimitSpec(20, 60.0, 10, 30.0),
     "write": RateLimitSpec(
         max_calls=15,
         window_sec=60.0,
@@ -69,6 +70,7 @@ _RPC_GROUPS = (
     {"topics", "sync_topics"},
     {"search", "sync_pins"},
     {"media", "sync_media"},
+    {"upload", "write"},
 )
 
 

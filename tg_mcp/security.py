@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import os
 import re
+import stat
 from collections.abc import Iterable
 from pathlib import Path
+from typing import BinaryIO
 
 from tg_mcp.config import SecurityConfig
 from tg_mcp.models import TgMcpError
@@ -159,6 +162,31 @@ class PathSandbox:
         if not resolved.is_file():
             raise TgMcpError("NOT_A_FILE", f"Path '{path}' is not a regular file.")
         return resolved
+
+    def open_upload(self, path: str | Path) -> BinaryIO:
+        """Open an already resolved regular file without following late path swaps."""
+        resolved = self.validate_read_path(path)
+
+        def opener(_name: str, flags: int) -> int:
+            directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(resolved.anchor, directory_flags)
+            try:
+                for part in resolved.parts[1:-1]:
+                    child = os.open(part, directory_flags, dir_fd=directory)
+                    os.close(directory)
+                    directory = child
+                fd = os.open(resolved.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    raise TgMcpError("NOT_A_FILE", "Upload source must be a regular file.")
+                return fd
+            finally:
+                os.close(directory)
+
+        try:
+            return open(resolved, "rb", opener=opener)
+        except OSError as exc:
+            raise TgMcpError("UPLOAD_SOURCE_UNAVAILABLE", "Could not safely open upload source.") from exc
 
     def resolve_download_dir(self, subdir: str | None = None) -> Path:
         if not self._roots:
