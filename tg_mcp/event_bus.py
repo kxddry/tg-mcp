@@ -6,10 +6,10 @@ import asyncio
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
-from tg_mcp.models import EventRecord
+from tg_mcp.models import EventRecord, normalize_event_kinds
 
 
 class EventBus:
@@ -107,6 +107,7 @@ class EventBus:
         *,
         account: str | None = None,
         chat_id: int | None = None,
+        kinds: Collection[str] | None = None,
         after_seq: int = 0,
         boot_id: str | None = None,
         settle_sec: float = 0.0,
@@ -118,11 +119,16 @@ class EventBus:
         eff_settle = max(0.0, float(settle_sec))
         eff_timeout = max(0.0, float(timeout_sec))
         eff_limit = max(1, int(limit))
+        allowed_kinds: frozenset[str] | None = (
+            frozenset(normalize_event_kinds(kinds)) if kinds is not None else None
+        )
 
         def _matches(ev: EventRecord) -> bool:
             if account is not None and ev.account != account:
                 return False
             if chat_id is not None and ev.chat_id != chat_id:
+                return False
+            if allowed_kinds is not None and ev.kind not in allowed_kinds:
                 return False
             return True
 

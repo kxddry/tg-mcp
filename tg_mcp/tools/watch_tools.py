@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from typing import Any
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response, positive_id
@@ -83,6 +84,7 @@ async def tg_watch_impl(
     topic_id: int | None = None,
     sender: int | str | None = None,
     direction: str = "incoming",
+    kinds: Collection[str] | None = None,
     contains: str | None = None,
     settle_sec: float = 8.0,
     one_shot: bool = True,
@@ -239,6 +241,7 @@ async def tg_watch_impl(
                 topic_id=resolved_topic_id,
                 sender_id=resolved_sender_id,
                 direction=direction,
+                kinds=kinds,
                 contains=contains or "",
                 settle_sec=settle_sec,
                 one_shot=bool(one_shot),
@@ -250,6 +253,7 @@ async def tg_watch_impl(
             detail.update(
                 watch_id=view["id"],
                 direction=view["direction"],
+                kinds=view["kinds"],
                 settle_sec=view["settle_sec"],
                 one_shot=view["one_shot"],
                 webhook_url_redacted=view["webhook_url_redacted"],

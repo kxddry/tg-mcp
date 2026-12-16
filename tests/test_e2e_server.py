@@ -1643,6 +1643,7 @@ class TestFullTenToolWorkflowOverHttp:
                     "wait",
                     {
                         "account": "main",
+                        "kinds": ["edit", "delete"],
                         "after_seq": last_seq,
                         "boot_id": boot_id,
                         "settle_sec": 0.0,

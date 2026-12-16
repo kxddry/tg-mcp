@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+EVENT_KINDS: tuple[str, ...] = ("new", "edit", "delete", "reaction")
+DEFAULT_EVENT_KINDS: tuple[str, ...] = ("new",)
+_VALID_EVENT_KINDS: frozenset[str] = frozenset(EVENT_KINDS)
 
 
 @dataclass(slots=True)
@@ -96,6 +101,44 @@ def positive_id(value: Any, name: str) -> int:
     if type(value) is not int or not 1 <= value <= 2**31 - 1:
         raise TgMcpError("INVALID_ARGUMENT", f"{name} must be a positive 32-bit integer.")
     return value
+
+
+def normalize_event_kinds(
+    kinds: Any,
+    *,
+    default: tuple[str, ...] = DEFAULT_EVENT_KINDS,
+) -> tuple[str, ...]:
+    """Validate and normalize event kind filters into a deduplicated lowercase tuple."""
+    if kinds is None:
+        return default
+    if isinstance(kinds, (str, bytes, dict)) or not isinstance(kinds, Iterable):
+        raise TgMcpError(
+            "INVALID_ARGUMENT",
+            "kinds must be a non-empty list of event kinds: new, edit, delete, reaction.",
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in kinds:
+        if not isinstance(raw, str):
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                "kinds entries must be strings: new, edit, delete, reaction.",
+            )
+        kind = raw.strip().lower()
+        if kind not in _VALID_EVENT_KINDS:
+            raise TgMcpError(
+                "INVALID_ARGUMENT",
+                f"Invalid event kind '{raw}'. Use new, edit, delete, or reaction.",
+            )
+        if kind not in seen:
+            seen.add(kind)
+            normalized.append(kind)
+    if not normalized:
+        raise TgMcpError(
+            "INVALID_ARGUMENT",
+            "kinds must not be empty. Use new, edit, delete, or reaction.",
+        )
+    return tuple(normalized)
 
 
 @dataclass(slots=True)

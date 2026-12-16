@@ -519,8 +519,8 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=wait_name,
             description=(
-                "Wait for new, edit, delete or reaction events across accounts. after_seq=-1 starts now. Resume "
-                "with last_seq and boot_id. settle_sec groups bursts."
+                "Wait for live events across accounts. kinds defaults to ['new']. after_seq=-1 starts now; "
+                "resume with last_seq+boot_id. settle_sec batches."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=True,
@@ -533,6 +533,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         async def wait_tool(
             account: OptionalArg[str] = None,
             chat: OptionalArg[int | str] = None,
+            kinds: OptionalArg[list[Literal["new", "edit", "delete", "reaction"]]] = None,
             after_seq: int = -1,
             boot_id: OptionalArg[str] = None,
             settle_sec: float = 0.0,
@@ -546,6 +547,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 _category="default",
                 account=account,
                 chat=chat,
+                kinds=kinds,
                 after_seq=after_seq,
                 boot_id=boot_id,
                 settle_sec=settle_sec,
@@ -846,9 +848,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=watch_name,
             description=(
-                "Persist message/reaction webhooks. create needs webhook_url. delete/test need watch_id. "
-                "Omitting account matches all. Filter by chat, topic, sender, direction or contains. settle_sec "
-                "groups bursts."
+                "Persist webhooks. create needs webhook_url; delete/test watch_id. Filter "
+                "account/chat/topic/sender/direction/kinds (default ['new'])/contains. settle_sec batches. "
+                "Body has body.coalesce_key, body.replay_key."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=False,
@@ -868,6 +870,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             topic_id: OptionalArg[StrictInt] = None,
             sender: OptionalArg[StrictInt | str] = None,
             direction: Literal["incoming", "outgoing", "all"] = "incoming",
+            kinds: OptionalArg[list[Literal["new", "edit", "delete", "reaction"]]] = None,
             contains: OptionalArg[str] = None,
             settle_sec: float = 8.0,
             one_shot: StrictBool = True,
@@ -888,6 +891,7 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 topic_id=topic_id,
                 sender=sender,
                 direction=direction,
+                kinds=kinds,
                 contains=contains,
                 settle_sec=settle_sec,
                 one_shot=one_shot,

@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from tg_mcp.event_bus import EventBus
+from tg_mcp.models import TgMcpError
 
 
 async def _pub(
@@ -271,3 +272,45 @@ async def test_publish_and_wait_preserve_chat_username() -> None:
     assert len(res["events"]) == 2
     assert res["events"][0]["chat_username"] == "DevChat"
     assert "chat_username" not in res["events"][1]
+
+
+async def test_wait_kinds_filter_validation_and_settle_isolation() -> None:
+    bus = EventBus()
+    await _pub(bus, kind="new", msg_id=1, text="msg")
+    await _pub(bus, kind="reaction", msg_id=1, text="[reaction 👍]")
+    await _pub(bus, kind="edit", msg_id=1, text="msg edited")
+    await _pub(bus, kind="delete", msg_id=1, text="")
+
+    # kinds=None remains unfiltered for direct EventBus callers.
+    all_res = await bus.wait(after_seq=0, timeout_sec=0.1)
+    assert [e["kind"] for e in all_res["events"]] == ["new", "reaction", "edit", "delete"]
+
+    # Explicit kinds filter normalizes case/duplicates and filters accurately.
+    only_new = await bus.wait(after_seq=0, kinds=["NEW", "new"], timeout_sec=0.1)
+    assert [e["kind"] for e in only_new["events"]] == ["new"]
+    assert only_new["last_seq"] == 4
+
+    react_and_edit = await bus.wait(after_seq=0, kinds=["reaction", "edit"], timeout_sec=0.1)
+    assert [e["kind"] for e in react_and_edit["events"]] == ["reaction", "edit"]
+
+    # Invalid/empty kinds fail fast with INVALID_ARGUMENT.
+    for bad in ([], ["bogus"], "new", [123]):
+        with pytest.raises(TgMcpError) as exc_info:
+            await bus.wait(after_seq=0, kinds=bad, timeout_sec=0.1)  # type: ignore[arg-type]
+        assert exc_info.value.code == "INVALID_ARGUMENT"
+
+    # Non-matching kinds do not wake wait or extend settle_sec.
+    start_seq = bus.last_seq
+
+    async def producer() -> None:
+        await asyncio.sleep(0.02)
+        await _pub(bus, kind="new", msg_id=2, text="first")
+        await asyncio.sleep(0.02)
+        await _pub(bus, kind="reaction", msg_id=2, text="[reaction 🔥]")
+
+    prod = asyncio.create_task(producer())
+    settled = await bus.wait(after_seq=start_seq, kinds=["new"], settle_sec=0.06, timeout_sec=1.0)
+    await prod
+    assert settled["settled"] is True
+    assert [e["kind"] for e in settled["events"]] == ["new"]
+    assert [e["msg_id"] for e in settled["events"]] == [2]

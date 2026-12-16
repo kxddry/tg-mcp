@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from tg_mcp.models import CallTimer, ok_response
+from collections.abc import Collection
+
+from tg_mcp.models import CallTimer, normalize_event_kinds, ok_response
 from tg_mcp.security import require_tool_enabled
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.serializers import (
@@ -20,6 +22,7 @@ async def tg_wait_impl(
     timer: CallTimer,
     account: str | None = None,
     chat: int | str | None = None,
+    kinds: Collection[str] | None = None,
     after_seq: int = -1,
     boot_id: str | None = None,
     settle_sec: float = 0.0,
@@ -28,6 +31,8 @@ async def tg_wait_impl(
     include_text: bool = True,
 ) -> str:
     require_tool_enabled(ctx.config.security, "wait")
+    resolved_kinds = normalize_event_kinds(kinds)
+    allowed_kinds = frozenset(resolved_kinds)
     max_timeout = min(90.0, max(1.0, ctx.config.tool_timeout_sec - 5.0))
     clamped_timeout = max(0.1, min(float(timeout), max_timeout))
     clamped_settle = max(0.0, min(float(settle_sec), clamped_timeout))
@@ -71,6 +76,7 @@ async def tg_wait_impl(
         res = await ctx.bus.wait(
             account=resolved_account,
             chat_id=chat_id,
+            kinds=resolved_kinds,
             after_seq=int(after_seq),
             boot_id=boot_id,
             settle_sec=clamped_settle,
@@ -92,6 +98,9 @@ async def tg_wait_impl(
     events = []
     for ev in res.get("events", []):
         ev_dict = dict(ev) if isinstance(ev, dict) else ev.to_dict(include_text=include_text)
+        ev_kind = str(ev_dict.get("kind") or "")
+        if ev_kind and ev_kind not in allowed_kinds:
+            continue
         ev_cid = ev_dict.get("chat_id")
         ev_uname = ev_dict.get("chat_username")
         if ctx.policy.enabled:

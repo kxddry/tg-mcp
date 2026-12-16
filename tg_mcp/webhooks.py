@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 import httpx
 
 from tg_mcp.audit import AuditLogger
-from tg_mcp.models import EventRecord, TgMcpError
+from tg_mcp.models import DEFAULT_EVENT_KINDS, EVENT_KINDS, EventRecord, TgMcpError, normalize_event_kinds
 from tg_mcp.security import ChatAccessPolicy, sanitize_name
 from tg_mcp.storage import open_state_db
 
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS watches (
     topic_id INTEGER,
     sender_id INTEGER,
     direction TEXT NOT NULL DEFAULT 'incoming',
+    kinds TEXT NOT NULL DEFAULT '["new"]',
     contains TEXT NOT NULL DEFAULT '',
     settle_sec REAL NOT NULL DEFAULT 8.0,
     one_shot INTEGER NOT NULL DEFAULT 1,
@@ -507,6 +508,24 @@ def _matches_contains(contains: str, text: str) -> bool:
     return contains.lower() in haystack.lower()
 
 
+def _parse_stored_kinds(raw: Any) -> list[str]:
+    if raw is None:
+        return list(DEFAULT_EVENT_KINDS)
+    value = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return list(DEFAULT_EVENT_KINDS)
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError:
+            return list(DEFAULT_EVENT_KINDS)
+    try:
+        return list(normalize_event_kinds(value))
+    except TgMcpError:
+        return list(DEFAULT_EVENT_KINDS)
+
+
 def _row_to_watch_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
@@ -516,6 +535,7 @@ def _row_to_watch_dict(row: sqlite3.Row) -> dict[str, Any]:
         "topic_id": int(row["topic_id"]) if row["topic_id"] is not None else None,
         "sender_id": int(row["sender_id"]) if row["sender_id"] is not None else None,
         "direction": str(row["direction"] or "incoming"),
+        "kinds": _parse_stored_kinds(row["kinds"]),
         "contains": str(row["contains"] or ""),
         "settle_sec": float(row["settle_sec"]),
         "one_shot": bool(row["one_shot"]),
@@ -540,6 +560,7 @@ def public_watch_view(row: Mapping[str, Any]) -> dict[str, Any]:
         "topic_id": int(row["topic_id"]) if row.get("topic_id") is not None else None,
         "sender_id": int(row["sender_id"]) if row.get("sender_id") is not None else None,
         "direction": str(row.get("direction") or "incoming"),
+        "kinds": _parse_stored_kinds(row.get("kinds")),
         "contains": str(row.get("contains") or ""),
         "settle_sec": float(row.get("settle_sec", 8.0)),
         "one_shot": bool(row.get("one_shot", True)),
@@ -563,6 +584,9 @@ class WatchStore:
         self._conn = open_state_db(self._db_path, "watch")
         try:
             self._conn.executescript(_SCHEMA_SQL)
+            cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(watches)")}
+            if "kinds" not in cols:
+                self._conn.execute("""ALTER TABLE watches ADD COLUMN kinds TEXT NOT NULL DEFAULT '["new"]'""")
             self._conn.commit()
         except BaseException:
             self._conn.close()
@@ -582,6 +606,7 @@ class WatchStore:
         topic_id: int | None = None,
         sender_id: int | None = None,
         direction: str = "incoming",
+        kinds: Collection[str] | None = None,
         contains: str = "",
         settle_sec: float = 8.0,
         one_shot: bool = True,
@@ -599,6 +624,9 @@ class WatchStore:
                 "INVALID_ARGUMENT",
                 f"Invalid direction '{direction}'. Use incoming, outgoing, or all.",
             )
+
+        norm_kinds = normalize_event_kinds(kinds)
+        kinds_json = json.dumps(list(norm_kinds), separators=(",", ":"))
 
         norm_contains = validate_contains_filter(contains)
 
@@ -648,10 +676,10 @@ class WatchStore:
                     """
                     INSERT INTO watches (
                         id, name, account, chat_id, topic_id, sender_id,
-                        direction, contains, settle_sec, one_shot, expires_at,
+                        direction, kinds, contains, settle_sec, one_shot, expires_at,
                         webhook_url, hmac_secret, enabled, fired_count,
                         last_fired_at, last_error, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, NULL, ?)
                     """,
                     (
                         watch_id,
@@ -661,6 +689,7 @@ class WatchStore:
                         int(topic_id) if topic_id is not None else None,
                         int(sender_id) if sender_id is not None else None,
                         norm_direction,
+                        kinds_json,
                         norm_contains,
                         clamped_settle,
                         1 if one_shot else 0,
@@ -813,6 +842,11 @@ class _PendingBatch:
 
 
 def _watch_matches_event(watch: Mapping[str, Any], event: EventRecord) -> bool:
+    raw_kinds = watch.get("kinds")
+    allowed_kinds = tuple(_parse_stored_kinds(raw_kinds)) if raw_kinds is not None else DEFAULT_EVENT_KINDS
+    if event.kind not in allowed_kinds:
+        return False
+
     watch_account = str(watch.get("account") or "*")
     if watch_account != "*" and watch_account.lower() != event.account.lower():
         return False
@@ -955,7 +989,7 @@ class WebhookDispatcher:
     async def on_event(self, event: EventRecord) -> None:
         if self._stopped:
             return
-        if event.kind not in {"new", "reaction"}:
+        if event.kind not in EVENT_KINDS:
             return
 
         if self._policy.enabled:
@@ -1164,6 +1198,10 @@ class WebhookDispatcher:
             coalesce_key = f"tg:{watch_id}:{account}:{chat_id}"
             if last_ev.kind == "reaction":
                 replay_key = f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}:r:{last_ev.seq}"
+            elif last_ev.kind != "new":
+                replay_key = (
+                    f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}:{last_ev.kind}:{last_ev.seq}"
+                )
             else:
                 replay_key = f"tg:{watch_id}:{account}:{chat_id}:{last_ev.msg_id}"
 

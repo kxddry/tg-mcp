@@ -1380,6 +1380,63 @@ async def test_tg_wait_and_tg_health(tmp_path: Path) -> None:
     ctx.mirror.close()
 
 
+async def test_tg_wait_kinds_default_and_explicit_filtering(tmp_path: Path) -> None:
+    srv, ctx, _ = make_env(tmp_path)
+    try:
+        await ctx.bus.publish(
+            account="main",
+            kind="reaction",
+            chat_id=101,
+            chat_type="user",
+            chat_title="Alice",
+            msg_id=10,
+            date_utc="2026-12-14T12:00:00Z",
+            text="[reaction 👍]",
+        )
+        await ctx.bus.publish(
+            account="main",
+            kind="edit",
+            chat_id=101,
+            chat_type="user",
+            chat_title="Alice",
+            msg_id=10,
+            date_utc="2026-12-14T12:00:01Z",
+            text="edited",
+        )
+        await ctx.bus.publish(
+            account="main",
+            kind="new",
+            chat_id=101,
+            chat_type="user",
+            chat_title="Alice",
+            msg_id=11,
+            date_utc="2026-12-14T12:00:02Z",
+            text="hello",
+        )
+
+        # Default wait returns only kind="new".
+        default_res = await call_json(srv, "wait", {"after_seq": 0, "timeout": 0.5})
+        assert default_res["ok"] is True
+        assert [e["kind"] for e in default_res["data"]["events"]] == ["new"]
+        assert [e["msg_id"] for e in default_res["data"]["events"]] == [11]
+
+        # Explicit kinds returns only requested kinds.
+        react_res = await call_json(
+            srv,
+            "wait",
+            {"after_seq": 0, "kinds": ["reaction", "edit"], "timeout": 0.5},
+        )
+        assert react_res["ok"] is True
+        assert [e["kind"] for e in react_res["data"]["events"]] == ["reaction", "edit"]
+
+        # Empty kinds list is rejected with INVALID_ARGUMENT.
+        empty_res = await call_json(srv, "wait", {"after_seq": 0, "kinds": [], "timeout": 0.5})
+        assert empty_res["ok"] is False
+        assert empty_res["error"]["code"] == "INVALID_ARGUMENT"
+    finally:
+        ctx.mirror.close()
+
+
 # ---------------------------------------------------------------------------
 # 9. tg_draft & tg_send (boundaries, sandbox, allowlist, audit log)
 # ---------------------------------------------------------------------------

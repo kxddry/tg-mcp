@@ -91,6 +91,7 @@ async def test_guide_watch_example_is_valid_without_dispatch(tmp_path):
         response = await call_json(server, "watch", example)
         assert response["ok"], response
         (rule,) = store.list_watches()
+        assert rule["kinds"] == ["new"]
         assert _matches_contains(rule["contains"], "Invoice for December")
         assert not _matches_contains(rule["contains"], "unrelated")
         assert example["secret"] not in json.dumps(response)

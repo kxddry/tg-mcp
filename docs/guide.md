@@ -14,14 +14,14 @@ Start with `TELEGRAM_EXPOSED_TOOLS=read-only`. Add capabilities by name, for exa
 | `search` | Filtered and paged `my_chats`, `public_chats` and quota-checked `public_posts`. |
 | `people` | Resolve peers and aliases, list contacts, inspect profiles, common chats, photos and stories. |
 | `media` | Metadata, JPEGs, contact sheets, document previews, video grids, transcription and optionally downloads. |
-| `wait` | Long-poll new messages, edits, deletions and reactions. |
+| `wait` | Long-poll live events (`kinds` defaults to `["new"]`; also supports `edit`, `delete`, `reaction`). |
 | `batch` | Run up to eight declarative read steps with projections, filters and references. |
 | `health` | Inspect runtime state and version. Pass `check_updates=true` to check GitHub for a newer stable tag. |
 | `draft` | Opt in to `list`, `save` or `clear` drafts, including forum topics. |
 | `send` | Opt in to text, files, albums, replies, quotes, scheduled sends and reactions. |
 | `message_action` | Opt in to button clicks, votes, edits, deletion, forwarding and message pins. |
 | `triage` | Opt in to read acknowledgements, unread marks, notifications, archive, dialog pins, folders, topics and local aliases. |
-| `watch` | Opt in to managing and dispatching persistent message and reaction webhooks. |
+| `watch` | Opt in to managing and dispatching persistent event webhooks (`kinds` defaults to `["new"]`). |
 
 `read-only` permits internal cache updates and temporary inspection files. Configure a transcription key only when sending audio to that provider is acceptable. `read-only+media` additionally permits downloads. `send` permits uploads, while the compatibility name `send_message` enables sending without uploads. Both transfer directions require `TELEGRAM_ALLOWED_ROOTS`. Use dedicated transfer directories. Keep separate paths for the mirror, webhook database, sessions, environment and audit log. Startup rejects conflicting paths.
 
@@ -153,7 +153,7 @@ Use `enabled=false` to undo a toggle, including reopening a topic. `mute` accept
 
 ### Webhook delivery
 
-Enable `watch` and restrict `TG_WEBHOOK_ALLOWED_HOSTS`. The following `watch` arguments forward bursts of matching messages or reactions to a receiver you control.
+Enable `watch` and restrict `TG_WEBHOOK_ALLOWED_HOSTS`. The following `watch` arguments forward bursts of matching events (`kinds` defaults to `["new"]`; also supports `edit`, `delete`, `reaction`) to a receiver you control.
 
 ```json
 {

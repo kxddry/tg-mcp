@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -310,12 +311,14 @@ def test_watch_store_persistence_and_redaction(tmp_path: Path) -> None:
         hmac_secret="top-secret-hmac",
     )
     assert len(created["id"]) == 12
+    assert created["kinds"] == ["new"]
     assert created["settle_sec"] == 120.0
     assert created["expires_at"] is not None
 
     view = public_watch_view(created)
     assert "webhook_url" not in view
     assert "hmac_secret" not in view
+    assert view["kinds"] == ["new"]
     assert view["has_secret"] is True
     assert view["webhook_url_redacted"] == "http://127.0.0.1:3773/***"
     assert "super_secret_path_token" not in json.dumps(view)
@@ -857,6 +860,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     watch_id = watch_view["id"]
     assert watch_view["chat_id"] == 1001
     assert watch_view["sender_id"] == 2002
+    assert watch_view["kinds"] == ["new"]
     assert watch_view["has_secret"] is True
     assert watch_view["webhook_url_redacted"] == "http://127.0.0.1:3773/***"
     assert create_resp["data"]["coalesce_key_template"] == f"tg:{watch_id}:personal:1001"
@@ -1013,17 +1017,31 @@ async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_p
         account="personal",
         chat_id=739175805,
         direction="incoming",
+        kinds=["new", "reaction"],
         settle_sec=0.0,
         one_shot=False,
     )
+    assert watch["kinds"] == ["new", "reaction"]
+    default_watch = store.create_watch(
+        webhook_url="http://127.0.0.1:3773/fedos-new-only",
+        name="fedos-default",
+        account="personal",
+        chat_id=739175805,
+        direction="incoming",
+        settle_sec=0.0,
+        one_shot=False,
+    )
+    assert default_watch["kinds"] == ["new"]
 
-    # 1. Original incoming message on msg_id=500
+    # 1. Original incoming message on msg_id=500 -> fires both watches
     await dispatcher.on_event(
         _make_event(seq=1, account="personal", chat_id=739175805, msg_id=500, out=False, text="ахах")
     )
-    await _wait_for(lambda: len(deliveries) == 1)
-    assert deliveries[0]["replay_key"] == f"tg:{watch['id']}:personal:739175805:500"
-    assert deliveries[0]["messages"][0]["kind"] == "new"
+    await _wait_for(lambda: len(deliveries) == 2)
+    by_watch = {d["watch_id"]: d for d in deliveries}
+    assert by_watch[watch["id"]]["replay_key"] == f"tg:{watch['id']}:personal:739175805:500"
+    assert by_watch[watch["id"]]["messages"][0]["kind"] == "new"
+    assert by_watch[default_watch["id"]]["messages"][0]["kind"] == "new"
 
     # 2. Outgoing own reaction on msg_id=500 -> ignored by direction="incoming"
     own_react = EventRecord(
@@ -1042,9 +1060,9 @@ async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_p
     )
     await dispatcher.on_event(own_react)
     await asyncio.sleep(0.05)
-    assert len(deliveries) == 1
+    assert len(deliveries) == 2
 
-    # 3. Incoming reaction on msg_id=500 -> delivered with unique replay_key and reaction details
+    # 3. Incoming reaction on msg_id=500 -> delivered ONLY to kinds=["new", "reaction"], NOT default ["new"]
     incoming_react = EventRecord(
         seq=3,
         account="personal",
@@ -1062,10 +1080,14 @@ async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_p
         recent_reactions=[{"peer_id": 739175805, "emoji": "😆", "date": "2026-12-15T13:40:05Z"}],
     )
     await dispatcher.on_event(incoming_react)
-    await _wait_for(lambda: len(deliveries) == 2)
-    assert deliveries[1]["replay_key"] == f"tg:{watch['id']}:personal:739175805:500:r:3"
-    assert deliveries[1]["replay_key"] != deliveries[0]["replay_key"]
-    msg_item = deliveries[1]["messages"][0]
+    await _wait_for(lambda: len(deliveries) == 3)
+    await asyncio.sleep(0.05)
+    assert len(deliveries) == 3
+    react_delivery = deliveries[2]
+    assert react_delivery["watch_id"] == watch["id"]
+    assert react_delivery["replay_key"] == f"tg:{watch['id']}:personal:739175805:500:r:3"
+    assert react_delivery["replay_key"] != by_watch[watch["id"]]["replay_key"]
+    msg_item = react_delivery["messages"][0]
     assert msg_item["kind"] == "reaction"
     assert msg_item["msg_id"] == 500
     assert msg_item["text"] == "[reaction 😆]"
@@ -1073,6 +1095,121 @@ async def test_dispatcher_delivers_incoming_reactions_and_ignores_outgoing(tmp_p
     assert msg_item["recent_reactions"] == [
         {"peer_id": 739175805, "emoji": "😆", "date": "2026-12-15T13:40:05Z"}
     ]
+
+    await dispatcher.stop()
+    store.close()
+
+
+async def test_watch_kinds_validation_migration_and_edit_delete_dispatch(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy_watches.sqlite3"
+    # Build a legacy watches table without the `kinds` column.
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE watches (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            account TEXT NOT NULL DEFAULT '*',
+            chat_id INTEGER,
+            topic_id INTEGER,
+            sender_id INTEGER,
+            direction TEXT NOT NULL DEFAULT 'incoming',
+            contains TEXT NOT NULL DEFAULT '',
+            settle_sec REAL NOT NULL DEFAULT 8.0,
+            one_shot INTEGER NOT NULL DEFAULT 1,
+            expires_at TEXT,
+            webhook_url TEXT NOT NULL,
+            hmac_secret TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            fired_count INTEGER NOT NULL DEFAULT 0,
+            last_fired_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO watches (
+            id, name, account, chat_id, direction, settle_sec, one_shot, webhook_url, created_at
+        ) VALUES ('legacy000001', 'migrated', 'personal', 1001, 'incoming', 0.0, 0, 'http://127.0.0.1:3773/legacy', '2026-12-15T00:00:00Z')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = WatchStore(db_path)
+    migrated = store.get_watch("legacy000001")
+    assert migrated is not None
+    assert migrated["kinds"] == ["new"]
+    assert public_watch_view(migrated)["kinds"] == ["new"]
+
+    # Validation & normalization
+    for bad_kinds in ([], ["unknown"], "new", [123]):
+        with pytest.raises(TgMcpError) as exc_info:
+            store.create_watch(
+                webhook_url="http://127.0.0.1:3773/bad",
+                kinds=bad_kinds,  # type: ignore[arg-type]
+            )
+        assert exc_info.value.code == "INVALID_ARGUMENT"
+
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    cfg = WebhookConfig(db_path=db_path)
+    deliveries: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        deliveries.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200)
+
+    dispatcher = WebhookDispatcher(
+        store=store,
+        config=cfg,
+        policy=ChatAccessPolicy(()),
+        audit=audit,
+        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    ctx = _make_ctx(tmp_path, dispatcher=dispatcher)
+
+    created = json.loads(
+        await tg_watch_impl(
+            ctx,
+            action="create",
+            name="edits-and-deletes",
+            webhook_url="http://127.0.0.1:3773/edits",
+            account="personal",
+            chat=1001,
+            direction="all",
+            kinds=["EDIT", "delete", "edit"],
+            settle_sec=0.0,
+            one_shot=False,
+        )
+    )
+    assert created["ok"] is True
+    edit_watch = created["data"]["watch"]
+    assert edit_watch["kinds"] == ["edit", "delete"]
+
+    # Reaction ignored by both migrated (["new"]) and edit_watch (["edit", "delete"]).
+    await dispatcher.on_event(
+        _make_event(seq=10, kind="reaction", chat_id=1001, msg_id=50, text="[reaction 👍]")
+    )
+    await asyncio.sleep(0.05)
+    assert len(deliveries) == 0
+
+    # Edit + delete delivered only to edit_watch with distinct replay keys.
+    await dispatcher.on_event(_make_event(seq=11, kind="edit", chat_id=1001, msg_id=50, text="edited"))
+    await _wait_for(lambda: len(deliveries) == 1)
+    await dispatcher.on_event(_make_event(seq=12, kind="delete", chat_id=1001, msg_id=50, text=""))
+    await _wait_for(lambda: len(deliveries) == 2)
+    assert [d["watch_id"] for d in deliveries] == [edit_watch["id"], edit_watch["id"]]
+    assert [d["messages"][0]["kind"] for d in deliveries] == ["edit", "delete"]
+    assert deliveries[0]["replay_key"] == f"tg:{edit_watch['id']}:personal:1001:50:edit:11"
+    assert deliveries[1]["replay_key"] == f"tg:{edit_watch['id']}:personal:1001:50:delete:12"
+
+    # New message delivered only to migrated watch.
+    await dispatcher.on_event(_make_event(seq=13, kind="new", chat_id=1001, msg_id=51, text="fresh"))
+    await _wait_for(lambda: len(deliveries) == 3)
+    assert deliveries[2]["watch_id"] == "legacy000001"
+    assert deliveries[2]["messages"][0]["kind"] == "new"
 
     await dispatcher.stop()
     store.close()
