@@ -159,7 +159,10 @@ async def test_scope_read_never_clears_another_topic(env, tid):
         "unread_mark",
         "pin_dialog",
         "archive",
+        "join",
         "leave",
+        "block",
+        "unblock",
         "set_alias",
         "create_topic",
         "folder_add",
@@ -292,9 +295,16 @@ async def test_triage_requires_explicit_capability_even_for_local_aliases(tmp_pa
     with pytest.raises(TgMcpError) as err:
         await tg_triage_impl(ctx, timer=CallTimer(1), action="set_alias", chat=10, alias="test")
     assert err.value.code == "TOOL_DISABLED"
-    with pytest.raises(TgMcpError) as err_leave:
-        await tg_triage_impl(ctx, timer=CallTimer(1), action="leave", chat=FORUM)
-    assert err_leave.value.code == "TOOL_DISABLED"
+    for action, target in (
+        ("leave", FORUM),
+        ("join", "@news"),
+        ("join", "https://t.me/+SecretHash123"),
+        ("block", 10),
+        ("unblock", 10),
+    ):
+        with pytest.raises(TgMcpError) as err_action:
+            await tg_triage_impl(ctx, timer=CallTimer(1), action=action, chat=target)
+        assert err_action.value.code == "TOOL_DISABLED"
     ctx.mirror.close()
 
 
@@ -439,4 +449,399 @@ async def test_leave_enforces_allowlist_rate_limit_audit_and_preserves_mirror_on
     ctx.audit.record = broken_audit
     audit_err = await call("leave", chan_id)
     assert not audit_err["ok"] and audit_err["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert not reqs
+
+
+async def test_join_by_username_and_channel_id_updates_mirror_cache_and_audit(env):
+    call, ctx, c, reqs, _, read = env
+    chan_id = -1000000000999
+    chan = t.Channel(
+        999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, username="news_chan", broadcast=True, left=True
+    )
+    joined_chan = t.Channel(
+        999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, username="news_chan", broadcast=True, left=False
+    )
+    c.entities[chan_id] = chan
+    c.entities["news_chan"] = chan
+    c.entities["@news_chan"] = chan
+    ctx.mirror.upsert_chats("main", [{"chat_id": FORUM, "in_dialogs": False, "is_forum": True}])
+
+    async def hook(req, default):
+        assert bytes(req)
+        reqs.append(req)
+        if isinstance(req, fn.channels.JoinChannelRequest):
+            if req.channel.channel_id == 999:
+                return t.Updates([], [], [joined_chan], NOW, 1)
+            return t.Updates([], [], [c.entities[FORUM]], NOW, 2)
+        return True
+
+    c._tl_hook = hook
+
+    res_chan = await call("join", "@news_chan")
+    assert res_chan["ok"] and res_chan["data"] == {
+        "action": "join",
+        "chat_id": chan_id,
+        "chat_type": "channel",
+        "title": "News",
+        "username": "news_chan",
+        "joined": True,
+    }
+    assert isinstance(reqs[-1], fn.channels.JoinChannelRequest)
+    assert reqs[-1].channel == t.InputChannel(999, 77)
+    chan_row = read("chats", chan_id)[0]
+    assert chan_row["in_dialogs"] == 1 and chan_row["chat_type"] == "channel" and chan_row["title"] == "News"
+
+    res_forum = await call("join", FORUM)
+    assert res_forum["ok"] and res_forum["data"] == {
+        "action": "join",
+        "chat_id": FORUM,
+        "chat_type": "supergroup",
+        "title": "Forum",
+        "joined": True,
+    }
+    assert isinstance(reqs[-1], fn.channels.JoinChannelRequest)
+    assert reqs[-1].channel == t.InputChannel(888, 1)
+    assert read("chats", FORUM)[0]["in_dialogs"] == 1
+
+    audit_entries = [json.loads(line) for line in ctx.audit.path.read_text().splitlines()]
+    join_entries = [e for e in audit_entries if e["tool"] == "triage" and e["action"] == "join"]
+    assert [
+        (e["chat_id"], e["ok"], e["detail"].get("via"), e["detail"].get("chat_type")) for e in join_entries
+    ] == [
+        (chan_id, None, "peer", "channel"),
+        (chan_id, True, "peer", "channel"),
+        (FORUM, None, "peer", "supergroup"),
+        (FORUM, True, "peer", "supergroup"),
+    ]
+
+
+async def test_join_by_invite_links_updates_mirror_and_redacts_hash_from_audit(env):
+    call, ctx, c, reqs, _, read = env
+    priv_chan_id = -1000000000777
+    priv_group_id = -666
+    priv_chan = t.Channel(777, "Private Club", t.ChatPhotoEmpty(), NOW, access_hash=55, megagroup=True)
+    priv_group = t.Chat(666, "Small Group", t.ChatPhotoEmpty(), 3, NOW, 1)
+    seen_hashes: list[str] = []
+
+    async def hook(req, default):
+        assert bytes(req)
+        reqs.append(req)
+        if isinstance(req, fn.messages.ImportChatInviteRequest):
+            seen_hashes.append(req.hash)
+            chat_obj = priv_group if req.hash == "LegacyHash_2" else priv_chan
+            return t.Updates([], [], [chat_obj], NOW, 1)
+        return True
+
+    c._tl_hook = hook
+
+    for link, expected_hash, expected_id, expected_type, expected_title in (
+        ("https://t.me/+AbCdEf_123-456", "AbCdEf_123-456", priv_chan_id, "supergroup", "Private Club"),
+        ("t.me/joinchat/LegacyHash_2/", "LegacyHash_2", priv_group_id, "group", "Small Group"),
+        ("tg://join?invite=TgSchemeHash99", "TgSchemeHash99", priv_chan_id, "supergroup", "Private Club"),
+        (
+            "https://telegram.me/+QueryHash_42?single=1",
+            "QueryHash_42",
+            priv_chan_id,
+            "supergroup",
+            "Private Club",
+        ),
+    ):
+        res = await call("join", link)
+        assert res["ok"], res
+        assert seen_hashes[-1] == expected_hash
+        assert res["data"] == {
+            "action": "join",
+            "chat_id": expected_id,
+            "chat_type": expected_type,
+            "title": expected_title,
+            "joined": True,
+        }
+
+    assert seen_hashes == ["AbCdEf_123-456", "LegacyHash_2", "TgSchemeHash99", "QueryHash_42"]
+    assert read("chats", priv_chan_id)[0]["in_dialogs"] == 1
+    assert read("chats", priv_group_id)[0]["in_dialogs"] == 1
+
+    audit_text = ctx.audit.path.read_text()
+    for secret in seen_hashes:
+        assert secret not in audit_text
+    audit_entries = [json.loads(line) for line in audit_text.splitlines()]
+    join_entries = [e for e in audit_entries if e["tool"] == "triage" and e["action"] == "join"]
+    assert join_entries[0]["chat_id"] is None and join_entries[0]["ok"] is None
+    assert join_entries[0]["detail"]["via"] == "invite"
+    assert join_entries[1]["chat_id"] == priv_chan_id and join_entries[1]["ok"] is True
+    assert join_entries[1]["detail"]["chat_type"] == "supergroup"
+
+
+async def test_join_handles_pending_approval_and_already_participant(env):
+    call, ctx, c, reqs, _, read = env
+    chan_id = -1000000000999
+    chan = t.Channel(999, "Approval Club", t.ChatPhotoEmpty(), NOW, access_hash=77, megagroup=True)
+    c.entities[chan_id] = chan
+    ctx.mirror.upsert_chats("main", [{"chat_id": chan_id, "in_dialogs": False}])
+
+    async def hook_pending(req, default):
+        reqs.append(req)
+        raise errors.InviteRequestSentError(req)
+
+    c._tl_hook = hook_pending
+    res_pending_peer = await call("join", chan_id)
+    assert res_pending_peer["ok"] and res_pending_peer["data"] == {
+        "action": "join",
+        "chat_id": chan_id,
+        "chat_type": "supergroup",
+        "title": "Approval Club",
+        "joined": False,
+        "pending_approval": True,
+    }
+    assert read("chats", chan_id)[0]["in_dialogs"] == 0
+
+    res_pending_invite = await call("join", "https://t.me/+ApprovalHash1")
+    assert res_pending_invite["ok"] and res_pending_invite["data"] == {
+        "action": "join",
+        "joined": False,
+        "pending_approval": True,
+    }
+    assert "ApprovalHash1" not in ctx.audit.path.read_text()
+
+    async def hook_already(req, default):
+        reqs.append(req)
+        if isinstance(req, (fn.channels.JoinChannelRequest, fn.messages.ImportChatInviteRequest)):
+            raise errors.UserAlreadyParticipantError(req)
+        if isinstance(req, fn.messages.CheckChatInviteRequest):
+            if req.hash == "AlreadyCheckFails":
+                raise errors.InviteHashInvalidError(req)
+            return t.ChatInviteAlready(chan)
+        return True
+
+    c._tl_hook = hook_already
+    res_already_peer = await call("join", chan_id)
+    assert res_already_peer["ok"] and res_already_peer["data"] == {
+        "action": "join",
+        "chat_id": chan_id,
+        "chat_type": "supergroup",
+        "title": "Approval Club",
+        "joined": True,
+        "already_member": True,
+    }
+    assert read("chats", chan_id)[0]["in_dialogs"] == 1
+
+    res_already_invite = await call("join", "https://t.me/+AlreadyHash1")
+    assert res_already_invite["ok"] and res_already_invite["data"] == {
+        "action": "join",
+        "chat_id": chan_id,
+        "chat_type": "supergroup",
+        "title": "Approval Club",
+        "joined": True,
+        "already_member": True,
+    }
+    assert isinstance(reqs[-1], fn.messages.CheckChatInviteRequest) and reqs[-1].hash == "AlreadyHash1"
+
+    res_already_fallback = await call("join", "https://t.me/+AlreadyCheckFails")
+    assert res_already_fallback["ok"] and res_already_fallback["data"] == {
+        "action": "join",
+        "joined": True,
+        "already_member": True,
+    }
+
+
+async def test_join_rejects_invalid_targets_malformed_invites_and_extra_args(env):
+    call, ctx, c, reqs, _, _ = env
+    c.entities[30] = t.User(30, first_name="Helper", bot=True, access_hash=3)
+    c.entities[40] = t.User(40, first_name="Me", is_self=True, access_hash=4)
+    c.entities[-555] = t.Chat(555, "Legacy", t.ChatPhotoEmpty(), 4, NOW, 1)
+
+    for target in (
+        10,
+        30,
+        40,
+        -555,
+        None,
+        "https://t.me/+",
+        "https://t.me/joinchat/",
+        "https://t.me/+abc/extra",
+        "https://t.me/joinchat/abc/extra",
+        "https://t.me/addlist/FolderHash",
+        "tg://join?invite=",
+        "tg://join",
+    ):
+        res = await call("join", target)
+        assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT", (target, res)
+
+    for target in (FORUM, "https://t.me/+ValidHash123"):
+        for extra in ({"topic_id": 7}, {"enabled": False}, {"title": "x"}, {"folder_id": 2}):
+            res = await call("join", target, **extra)
+            assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT"
+
+    assert not reqs
+
+
+async def test_join_enforces_allowlist_rate_limit_audit_and_preserves_mirror_on_rpc_error(env):
+    call, ctx, c, reqs, _, read = env
+    chan_id = -1000000000999
+    c.entities[chan_id] = t.Channel(999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, broadcast=True)
+    ctx.mirror.upsert_chats("main", [{"chat_id": chan_id, "in_dialogs": False}])
+
+    ctx.policy = ChatAccessPolicy([str(chan_id)])
+    assert (await call("join", FORUM))["error"]["code"] == "CHAT_ACCESS_DENIED"
+    assert (await call("join", "https://t.me/+InviteUnderAllowlist"))["error"]["code"] == "CHAT_ACCESS_DENIED"
+    assert not reqs
+    assert "InviteUnderAllowlist" not in ctx.audit.path.read_text()
+
+    allowed = await call("join", chan_id)
+    assert allowed["ok"] and allowed["data"]["joined"] is True
+    assert len(reqs) == 1
+
+    reqs.clear()
+    ctx.policy = ChatAccessPolicy([f"{FORUM}:7"])
+    assert (await call("join", FORUM))["error"]["code"] == "TOPIC_ACCESS_DENIED"
+    assert (await call("join", FORUM, topic_id=7))["error"]["code"] == "INVALID_ARGUMENT"
+    assert not reqs
+
+    ctx.policy = ChatAccessPolicy([])
+    ctx.mirror.upsert_chats("main", [{"chat_id": chan_id, "in_dialogs": False}])
+    prev_hook = c._tl_hook
+
+    async def fail_rpc(req, default):
+        reqs.append(req)
+        if isinstance(req, fn.messages.ImportChatInviteRequest):
+            raise errors.InviteHashExpiredError(req)
+        raise errors.ChannelPrivateError(req)
+
+    c._tl_hook = fail_rpc
+    rpc_peer = await call("join", chan_id)
+    assert not rpc_peer["ok"] and rpc_peer["error"]["code"] == "PERMISSION_DENIED"
+    assert read("chats", chan_id)[0]["in_dialogs"] == 0
+
+    rpc_inv = await call("join", "https://t.me/+ExpiredHash9")
+    assert not rpc_inv["ok"] and rpc_inv["error"]["code"] == "TELEGRAM_RPC_ERROR"
+    assert rpc_inv["error"]["detail"]["rpc_error"] == "InviteHashExpiredError"
+    assert "ExpiredHash9" not in ctx.audit.path.read_text()
+
+    c._tl_hook = prev_hook
+    reqs.clear()
+    ctx.floodgate = FloodGate({"write": RateLimitSpec(1, 60)})
+    await ctx.floodgate.acquire("main", "write")
+    assert (await call("join", chan_id))["error"]["code"] == "RATE_LIMITED"
+    assert (await call("join", "https://t.me/+RateLimited1"))["error"]["code"] == "RATE_LIMITED"
+    assert not reqs
+
+    ctx.floodgate = FloodGate()
+
+    async def broken_audit(*args, **kwargs):
+        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+
+    ctx.audit.record = broken_audit
+    assert (await call("join", chan_id))["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert (await call("join", "https://t.me/+AuditBroken1"))["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert not reqs
+
+
+async def test_block_and_unblock_users_and_bots_with_audit(env):
+    call, ctx, c, reqs, _, _ = env
+    c.entities[30] = t.User(30, first_name="Helper", bot=True, access_hash=3)
+
+    res_block_user = await call("block", 10)
+    assert res_block_user["ok"] and res_block_user["data"] == {
+        "action": "block",
+        "chat_id": 10,
+        "blocked": True,
+    }
+    assert isinstance(reqs[-1], fn.contacts.BlockRequest)
+    assert reqs[-1].id == t.InputPeerUser(10, 1)
+
+    res_unblock_user = await call("unblock", 10)
+    assert res_unblock_user["ok"] and res_unblock_user["data"] == {
+        "action": "unblock",
+        "chat_id": 10,
+        "blocked": False,
+    }
+    assert isinstance(reqs[-1], fn.contacts.UnblockRequest)
+    assert reqs[-1].id == t.InputPeerUser(10, 1)
+
+    res_block_bot = await call("block", 30)
+    assert res_block_bot["ok"] and res_block_bot["data"] == {
+        "action": "block",
+        "chat_id": 30,
+        "blocked": True,
+    }
+    assert isinstance(reqs[-1], fn.contacts.BlockRequest)
+    assert reqs[-1].id == t.InputPeerUser(30, 3)
+
+    res_unblock_bot = await call("unblock", 30)
+    assert res_unblock_bot["ok"] and res_unblock_bot["data"] == {
+        "action": "unblock",
+        "chat_id": 30,
+        "blocked": False,
+    }
+    assert isinstance(reqs[-1], fn.contacts.UnblockRequest)
+    assert reqs[-1].id == t.InputPeerUser(30, 3)
+
+    audit_entries = [json.loads(line) for line in ctx.audit.path.read_text().splitlines()]
+    block_entries = [
+        e for e in audit_entries if e["tool"] == "triage" and e["action"] in {"block", "unblock"}
+    ]
+    assert [
+        (e["action"], e["chat_id"], e["ok"], e["detail"].get("chat_type"), e["detail"].get("blocked"))
+        for e in block_entries
+    ] == [
+        ("block", 10, None, "user", True),
+        ("block", 10, True, "user", True),
+        ("unblock", 10, None, "user", False),
+        ("unblock", 10, True, "user", False),
+        ("block", 30, None, "bot", True),
+        ("block", 30, True, "bot", True),
+        ("unblock", 30, None, "bot", False),
+        ("unblock", 30, True, "bot", False),
+    ]
+
+
+async def test_block_and_unblock_reject_self_groups_channels_and_extra_args(env):
+    call, ctx, c, reqs, _, _ = env
+    chan_id = -1000000000999
+    c.entities[chan_id] = t.Channel(999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, broadcast=True)
+    c.entities[-555] = t.Chat(555, "Legacy", t.ChatPhotoEmpty(), 4, NOW, 1)
+    c.entities[40] = t.User(40, first_name="Me", is_self=True, access_hash=4)
+    c.entities[999] = t.User(999, first_name="Ivan", access_hash=9)
+    c.entities["me"] = c.me
+
+    for action in ("block", "unblock"):
+        for target in (40, 999, "me", FORUM, chan_id, -555, None):
+            res = await call(action, target)
+            assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT", (action, target, res)
+        for extra in ({"topic_id": 7}, {"enabled": False}, {"title": "x"}, {"folder_id": 2}):
+            res = await call(action, 10, **extra)
+            assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT"
+
+    assert not reqs
+
+
+async def test_block_and_unblock_enforce_allowlist_rate_limit_and_audit(env):
+    call, ctx, c, reqs, _, _ = env
+
+    ctx.policy = ChatAccessPolicy(["10"])
+    for action in ("block", "unblock"):
+        denied = await call(action, 20)
+        assert not denied["ok"] and denied["error"]["code"] == "CHAT_ACCESS_DENIED"
+    assert not reqs
+    assert (await call("block", 10))["ok"]
+    assert (await call("unblock", 10))["ok"]
+
+    ctx.policy = ChatAccessPolicy([])
+    reqs.clear()
+    ctx.floodgate = FloodGate({"write": RateLimitSpec(1, 60)})
+    await ctx.floodgate.acquire("main", "write")
+    for action in ("block", "unblock"):
+        rl_err = await call(action, 10)
+        assert not rl_err["ok"] and rl_err["error"]["code"] == "RATE_LIMITED"
+    assert not reqs
+
+    ctx.floodgate = FloodGate()
+
+    async def broken_audit(*args, **kwargs):
+        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+
+    ctx.audit.record = broken_audit
+    for action in ("block", "unblock"):
+        audit_err = await call(action, 10)
+        assert not audit_err["ok"] and audit_err["error"]["code"] == "AUDIT_UNAVAILABLE"
     assert not reqs

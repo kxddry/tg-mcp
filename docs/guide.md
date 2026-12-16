@@ -20,7 +20,7 @@ Start with `TELEGRAM_EXPOSED_TOOLS=read-only`. Add capabilities by name, for exa
 | `draft` | Opt in to `list`, `save` or `clear` drafts, including forum topics. |
 | `send` | Opt in to text, files, albums, replies, quotes, scheduled sends and reactions. |
 | `message_action` | Opt in to button clicks, votes, edits, deletion, forwarding and message pins. |
-| `triage` | Opt in to read acknowledgements, unread marks, notifications, archive, dialog pins, leaving groups/channels, folders, topics and local aliases. |
+| `triage` | Opt in to read acknowledgements, unread marks, notifications, archive, dialog pins, joining/leaving groups and channels, blocking/unblocking users and bots, folders, topics and local aliases. |
 | `watch` | Opt in to managing and dispatching persistent event webhooks (`kinds` defaults to `["new"]`). |
 
 `read-only` permits internal cache updates and temporary inspection files. Configure a transcription key only when sending audio to that provider is acceptable. `read-only+media` additionally permits downloads. `send` permits uploads, while the compatibility name `send_message` enables sending without uploads. Both transfer directions require `TELEGRAM_ALLOWED_ROOTS`. Use dedicated transfer directories. Keep separate paths for the mirror, webhook database, sessions, environment and audit log. Startup rejects conflicting paths.
@@ -143,7 +143,9 @@ These examples change state when called with real peers. Enable only the tools a
 | Read a topic and clear its notifications | `triage(action="mark_read",chat=-1001234567890,topic_id=7,what=["history","mentions","reactions"])` |
 | Mark a dialog unread | `triage(action="unread_mark",chat=123456789)` |
 | Mute, archive or pin a dialog | `triage(action="mute",chat=123456789)`, `action="archive"` or `action="pin_dialog"` |
+| Join a channel, supergroup or invite link | `triage(action="join",chat="@channel")` or `triage(action="join",chat="https://t.me/+AbCdEf")` |
 | Leave a group, supergroup or channel | `triage(action="leave",chat=-1001234567890)` |
+| Block or unblock a user or bot | `triage(action="block",chat=123456789)` or `action="unblock"` |
 | Manage folders | `triage(action="create_folder",chat=123456789,title="Review")` then `folder_add` or `folder_remove` with `chat` and `folder_id`. `rename_folder` and `delete_folder` use `folder_id` without `chat`. |
 | Manage topics | `triage(action="create_topic",chat=-1001234567890,title="Review")`. Use `rename_topic`, `close_topic` or `pin_topic` with `topic_id`. |
 | Name a chat locally | `triage(action="set_alias",chat=123456789,alias="team")` then `chats(chat="team")`. Remove with `clear_alias`. |

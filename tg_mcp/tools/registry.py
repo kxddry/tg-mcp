@@ -784,9 +784,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
         @server.tool(
             name=triage_name,
             description=(
-                "Manage chat state. enabled=false reverses toggles. mark_read defaults to latest history (max_id "
-                "limits history). mute accepts ISO until. leave exits a group/channel. create_folder needs chat; "
-                "rename_folder/delete_folder take folder_id only. Aliases are local."
+                "Chat state. enabled=false undoes toggles. mark_read: latest (max_id=history). "
+                "mute: ISO until. join: channel/invite; leave: group/channel; block/unblock: user/bot. "
+                "Folders: create needs chat, rename/delete take folder_id. Local aliases."
             ),
             annotations=ToolAnnotations(
                 read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=True
@@ -800,7 +800,10 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
                 "mute",
                 "archive",
                 "pin_dialog",
+                "join",
                 "leave",
+                "block",
+                "unblock",
                 "create_topic",
                 "rename_topic",
                 "close_topic",

@@ -137,7 +137,8 @@ class Mutation:
         return response
 
     async def read(self, request: Any, category: str = "details") -> Any:
-        await self.ctx.floodgate.acquire(self.label, category, peer_key=str(self.cid))
+        target = str(self.cid) if self.cid is not None else None
+        await self.ctx.floodgate.acquire(self.label, category, peer_key=target)
         try:
             return await self.client(request)
         except Exception as exc:
@@ -153,6 +154,7 @@ async def mutation(
     require_tool_enabled(ctx.config.security, tool)
     label = account or ctx.config.default_account
     cid = None
+    op: Mutation | None = None
     detail: dict[str, Any] = {"topic_id": topic_id}
     try:
         label, client, runtime = await acquire_client(ctx, account)
@@ -174,7 +176,7 @@ async def mutation(
             tool=tool,
             action=action,
             account=label,
-            chat_id=cid,
+            chat_id=op.cid if op is not None else cid,
             ok=False,
             detail={**detail, "error": err.code if err else "CANCELLED"},
         )
@@ -182,4 +184,11 @@ async def mutation(
             raise
         raise err from exc
     else:
-        await ctx.audit.record(tool=tool, action=action, account=label, chat_id=cid, ok=True, detail=detail)
+        await ctx.audit.record(
+            tool=tool,
+            action=action,
+            account=label,
+            chat_id=op.cid if op is not None else cid,
+            ok=True,
+            detail=detail,
+        )

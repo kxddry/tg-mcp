@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import UTC, datetime
 from typing import Any
 
-from telethon import utils
+from telethon import errors, utils
 from telethon.tl import functions, types
 
 from tg_mcp.models import CallTimer, TgMcpError, ok_response, positive_id
@@ -20,7 +21,14 @@ from tg_mcp.tools.mutations import (
     mutation,
     verified_messages,
 )
-from tg_mcp.tools.serializers import chat_type_of, entity_id, entity_username, safe_mirror_call, unwrap_error
+from tg_mcp.tools.serializers import (
+    chat_type_of,
+    entity_id,
+    entity_title,
+    entity_username,
+    safe_mirror_call,
+    unwrap_error,
+)
 
 _FIELDS = {
     "mark_read": {"topic_id", "max_id", "what"},
@@ -28,7 +36,10 @@ _FIELDS = {
     "mute": {"topic_id", "enabled", "until"},
     "archive": {"enabled"},
     "pin_dialog": {"enabled"},
+    "join": set(),
     "leave": set(),
+    "block": set(),
+    "unblock": set(),
     "create_topic": {"title"},
     "rename_topic": {"topic_id", "title"},
     "close_topic": {"topic_id", "enabled"},
@@ -38,6 +49,18 @@ _FIELDS = {
     **FOLDER_FIELDS,
 }
 _MAX_MUTE = datetime.fromtimestamp(2**31 - 1, UTC)
+_INVITE_PREFIX_RE = re.compile(
+    r"^(?:(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/(?:\+|joinchat(?:/|$)|addlist(?:/|$))|tg://join(?:\?|$))",
+    re.IGNORECASE,
+)
+_INVITE_TME_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/(?:\+|joinchat/)([A-Za-z0-9_-]+)/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+_INVITE_TG_RE = re.compile(
+    r"^tg://join\?(?:[^#]*&)?invite=([A-Za-z0-9_-]+)(?:&[^#]*)?(?:#.*)?$",
+    re.IGNORECASE,
+)
 
 
 def _until(enabled: bool, until: str | None) -> datetime:
@@ -128,6 +151,119 @@ async def _mark_read(op: Mutation, peer: Any, what: list[str] | None, max_id: in
     return {"completed": completed, "max_id": max_id}
 
 
+def _parse_invite_link(chat: int | str | None) -> str:
+    raw = chat.strip() if isinstance(chat, str) else ""
+    match = _INVITE_TME_RE.match(raw) or _INVITE_TG_RE.match(raw)
+    if match:
+        return match.group(1)
+    raise TgMcpError("INVALID_ARGUMENT", "Invalid Telegram invite link.")
+
+
+def _joined_chat(result: Any, expected_id: int | None = None) -> Any | None:
+    raw_chats = [
+        obj for obj in (getattr(result, "chats", None) or ()) if isinstance(obj, (types.Channel, types.Chat))
+    ]
+    full = [obj for obj in raw_chats if not getattr(obj, "min", False)]
+    if expected_id is not None:
+        for pool in (full, raw_chats):
+            for obj in pool:
+                if entity_id(obj) == expected_id:
+                    return obj
+        return None
+    for pool in (full, raw_chats):
+        active = [
+            obj for obj in pool if not getattr(obj, "left", False) and not getattr(obj, "deactivated", False)
+        ]
+        if active:
+            return active[0]
+        if pool:
+            return pool[0]
+    return None
+
+
+def _join_summary(entity: Any | None, cid: int | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if cid is not None:
+        out["chat_id"] = cid
+    if entity is not None:
+        out["chat_type"] = chat_type_of(entity)
+        title = entity_title(entity)
+        if title:
+            out["title"] = title
+        uname = entity_username(entity)
+        if uname:
+            out["username"] = uname
+    return out
+
+
+async def _record_joined(op: Mutation, joined: Any | None) -> None:
+    if joined is not None:
+        cid = entity_id(joined)
+        if cid is not None:
+            op.cid = cid
+            op.entity = joined
+            op.detail["chat_type"] = chat_type_of(joined)
+            warm = getattr(op.ctx.pool, "warm_peer", None)
+            if callable(warm):
+                warm(op.label, joined)
+            row = {
+                "chat_id": cid,
+                "chat_type": chat_type_of(joined),
+                "title": entity_title(joined),
+                "username": entity_username(joined),
+                "is_forum": bool(getattr(joined, "forum", False) or getattr(joined, "is_forum", False)),
+                "in_dialogs": True,
+            }
+            await asyncio.to_thread(safe_mirror_call, op.ctx.mirror, "upsert_chats", op.label, [row])
+            return
+    if op.cid is not None:
+        await _patch(op, "join", True)
+
+
+async def _join_invite(op: Mutation, invite_hash: str) -> dict[str, Any]:
+    if op.ctx.policy.enabled:
+        raise TgMcpError("CHAT_ACCESS_DENIED", "Joining by invite link requires unrestricted chat access.")
+    op.detail["via"] = "invite"
+    try:
+        result = await op.apply(functions.messages.ImportChatInviteRequest(invite_hash))
+    except errors.InviteRequestSentError:
+        op.detail["pending_approval"] = True
+        return {"joined": False, "pending_approval": True}
+    except errors.UserAlreadyParticipantError:
+        op.detail["already_member"] = True
+        joined = None
+        try:
+            info = await op.read(functions.messages.CheckChatInviteRequest(invite_hash), "resolve")
+            if isinstance(info, (types.ChatInviteAlready, types.ChatInvitePeek)):
+                joined = info.chat
+        except Exception:
+            joined = None
+        await _record_joined(op, joined)
+        return {**_join_summary(joined, op.cid), "joined": True, "already_member": True}
+    joined = _joined_chat(result)
+    await _record_joined(op, joined)
+    return {**_join_summary(joined, op.cid), "joined": True}
+
+
+async def _join_peer(op: Mutation, peer: Any) -> dict[str, Any]:
+    if not isinstance(peer, (types.InputPeerChannel, types.InputPeerChannelFromMessage)):
+        raise TgMcpError("INVALID_ARGUMENT", "join requires a channel, supergroup or invite link.")
+    op.detail["via"] = "peer"
+    op.detail["chat_type"] = chat_type_of(op.entity)
+    try:
+        result = await op.apply(functions.channels.JoinChannelRequest(utils.get_input_channel(peer)))
+    except errors.InviteRequestSentError:
+        op.detail["pending_approval"] = True
+        return {**_join_summary(op.entity, op.cid), "joined": False, "pending_approval": True}
+    except errors.UserAlreadyParticipantError:
+        op.detail["already_member"] = True
+        await _record_joined(op, op.entity)
+        return {**_join_summary(op.entity, op.cid), "joined": True, "already_member": True}
+    joined = _joined_chat(result, op.cid) or op.entity
+    await _record_joined(op, joined)
+    return {**_join_summary(joined, op.cid), "joined": True}
+
+
 async def _leave(op: Mutation, peer: Any) -> dict[str, Any]:
     if isinstance(peer, (types.InputPeerChannel, types.InputPeerChannelFromMessage)):
         request: Any = functions.channels.LeaveChannelRequest(utils.get_input_channel(peer))
@@ -141,6 +277,24 @@ async def _leave(op: Mutation, peer: Any) -> dict[str, Any]:
     await op.apply(request)
     await _patch(op, "leave", True)
     return {"left": True}
+
+
+async def _block(op: Mutation) -> dict[str, Any]:
+    if getattr(op.entity, "is_self", False) or (op.self_id is not None and op.cid == op.self_id):
+        raise TgMcpError("INVALID_ARGUMENT", f"{op.action} cannot target the current account.")
+    peer = await input_peer(op.client, op.entity)
+    if isinstance(peer, types.InputPeerSelf):
+        raise TgMcpError("INVALID_ARGUMENT", f"{op.action} cannot target the current account.")
+    if not isinstance(peer, (types.InputPeerUser, types.InputPeerUserFromMessage)):
+        raise TgMcpError("INVALID_ARGUMENT", f"{op.action} only applies to users and bots.")
+    blocked = op.action == "block"
+    op.detail["chat_type"] = chat_type_of(op.entity)
+    op.detail["blocked"] = blocked
+    request: Any = (
+        functions.contacts.BlockRequest(peer) if blocked else functions.contacts.UnblockRequest(peer)
+    )
+    await op.apply(request)
+    return {"blocked": blocked}
 
 
 async def _topic(op: Mutation, peer: Any, enabled: bool, title: str | None) -> dict[str, Any]:
@@ -226,7 +380,8 @@ async def tg_triage_impl(
     title: str | None = None,
     alias: str | None = None,
 ) -> str:
-    async with mutation(ctx, "triage", action, account, chat, topic_id) as op:
+    is_invite = action == "join" and isinstance(chat, str) and bool(_INVITE_PREFIX_RE.match(chat.strip()))
+    async with mutation(ctx, "triage", action, account, None if is_invite else chat, topic_id) as op:
         check_context_args(
             action,
             _FIELDS,
@@ -239,9 +394,12 @@ async def tg_triage_impl(
             title=title,
             alias=alias,
         )
+        invite_hash: str | None = None
         if action in {"rename_folder", "delete_folder"}:
             if chat is not None:
                 raise TgMcpError("INVALID_ARGUMENT", "Use folder_id without chat for this action.")
+        elif is_invite:
+            invite_hash = _parse_invite_link(chat)
         elif op.cid is None:
             raise TgMcpError("INVALID_ARGUMENT", "This action requires chat.")
         if "title" in _FIELDS[action]:
@@ -258,7 +416,11 @@ async def tg_triage_impl(
             if type(on) is not bool:
                 raise TgMcpError("INVALID_ARGUMENT", "enabled must be a boolean.")
             op.detail["enabled"] = data["enabled"] = on
-        if action in {"set_alias", "clear_alias"}:
+        if action == "join" and invite_hash is not None:
+            data.update(await _join_invite(op, invite_hash))
+        elif action in {"block", "unblock"}:
+            data.update(await _block(op))
+        elif action in {"set_alias", "clear_alias"}:
             data.update(await _alias(op, alias))
         elif action in FOLDER_FIELDS:
             async with ctx.folder_lock:
@@ -267,6 +429,8 @@ async def tg_triage_impl(
             peer = await input_peer(op.client, op.entity)
             if action == "mark_read":
                 data.update(await _mark_read(op, peer, what, max_id))
+            elif action == "join":
+                data.update(await _join_peer(op, peer))
             elif action == "leave":
                 data.update(await _leave(op, peer))
             elif action.endswith("_topic"):
