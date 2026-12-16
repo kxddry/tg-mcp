@@ -20,7 +20,7 @@ from tg_mcp.tools.mutations import (
     mutation,
     verified_messages,
 )
-from tg_mcp.tools.serializers import entity_id, entity_username, safe_mirror_call, unwrap_error
+from tg_mcp.tools.serializers import chat_type_of, entity_id, entity_username, safe_mirror_call, unwrap_error
 
 _FIELDS = {
     "mark_read": {"topic_id", "max_id", "what"},
@@ -28,6 +28,7 @@ _FIELDS = {
     "mute": {"topic_id", "enabled", "until"},
     "archive": {"enabled"},
     "pin_dialog": {"enabled"},
+    "leave": set(),
     "create_topic": {"title"},
     "rename_topic": {"topic_id", "title"},
     "close_topic": {"topic_id", "enabled"},
@@ -125,6 +126,21 @@ async def _mark_read(op: Mutation, peer: Any, what: list[str] | None, max_id: in
         else:
             await _patch(op, part, 0)
     return {"completed": completed, "max_id": max_id}
+
+
+async def _leave(op: Mutation, peer: Any) -> dict[str, Any]:
+    if isinstance(peer, (types.InputPeerChannel, types.InputPeerChannelFromMessage)):
+        request: Any = functions.channels.LeaveChannelRequest(utils.get_input_channel(peer))
+    elif isinstance(peer, types.InputPeerChat):
+        if getattr(op.entity, "deactivated", False) or getattr(op.entity, "migrated_to", None):
+            raise TgMcpError("INVALID_ARGUMENT", "Cannot leave a deactivated or migrated group.")
+        request = functions.messages.DeleteChatUserRequest(peer.chat_id, types.InputUserSelf())
+    else:
+        raise TgMcpError("INVALID_ARGUMENT", "leave only applies to groups, supergroups and channels.")
+    op.detail["chat_type"] = chat_type_of(op.entity)
+    await op.apply(request)
+    await _patch(op, "leave", True)
+    return {"left": True}
 
 
 async def _topic(op: Mutation, peer: Any, enabled: bool, title: str | None) -> dict[str, Any]:
@@ -251,6 +267,8 @@ async def tg_triage_impl(
             peer = await input_peer(op.client, op.entity)
             if action == "mark_read":
                 data.update(await _mark_read(op, peer, what, max_id))
+            elif action == "leave":
+                data.update(await _leave(op, peer))
             elif action.endswith("_topic"):
                 data.update(await _topic(op, peer, on, title))
             else:

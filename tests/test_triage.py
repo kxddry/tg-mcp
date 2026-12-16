@@ -155,7 +155,15 @@ async def test_scope_read_never_clears_another_topic(env, tid):
     assert chat["unread_reactions_count"] == 2 and chat["unread_mentions_count"] == 1
     assert not (await call("mark_read", FORUM))["ok"]
     assert not (await call("mark_read", FORUM, topic_id=tid, max_id=7))["ok"]
-    for action in ("unread_mark", "pin_dialog", "archive", "set_alias", "create_topic", "folder_add"):
+    for action in (
+        "unread_mark",
+        "pin_dialog",
+        "archive",
+        "leave",
+        "set_alias",
+        "create_topic",
+        "folder_add",
+    ):
         assert not (await call(action, FORUM, topic_id=tid))["ok"]
     assert len(reqs) == 4
 
@@ -284,4 +292,151 @@ async def test_triage_requires_explicit_capability_even_for_local_aliases(tmp_pa
     with pytest.raises(TgMcpError) as err:
         await tg_triage_impl(ctx, timer=CallTimer(1), action="set_alias", chat=10, alias="test")
     assert err.value.code == "TOOL_DISABLED"
+    with pytest.raises(TgMcpError) as err_leave:
+        await tg_triage_impl(ctx, timer=CallTimer(1), action="leave", chat=FORUM)
+    assert err_leave.value.code == "TOOL_DISABLED"
     ctx.mirror.close()
+
+
+async def test_leave_channel_supergroup_and_basic_group_updates_mirror_and_audit(env):
+    call, ctx, c, reqs, _, read = env
+    chan_id = -1000000000999
+    group_id = -555
+    c.entities[chan_id] = t.Channel(999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, broadcast=True)
+    c.entities[group_id] = t.Chat(555, "Legacy", t.ChatPhotoEmpty(), 4, NOW, 1)
+    ctx.mirror.upsert_chats(
+        "main",
+        [
+            {
+                "chat_id": chan_id,
+                "chat_type": "channel",
+                "title": "News",
+                "in_dialogs": True,
+                "is_pinned": True,
+                "is_archived": True,
+                "unread_mark": True,
+            },
+            {
+                "chat_id": FORUM,
+                "chat_type": "supergroup",
+                "title": "Forum",
+                "is_forum": True,
+                "in_dialogs": True,
+                "is_pinned": True,
+            },
+            {
+                "chat_id": group_id,
+                "chat_type": "group",
+                "title": "Legacy",
+                "in_dialogs": True,
+                "is_archived": True,
+            },
+            {"chat_id": 10, "in_dialogs": True, "is_pinned": True},
+        ],
+    )
+    assert ctx.mirror.get_sync_state(f"topics:main:{FORUM}") == "1"
+
+    res_chan = await call("leave", chan_id)
+    assert res_chan["ok"] and res_chan["data"] == {"action": "leave", "chat_id": chan_id, "left": True}
+    assert isinstance(reqs[-1], fn.channels.LeaveChannelRequest)
+    assert reqs[-1].channel == t.InputChannel(999, 77)
+    chan_row = read("chats", chan_id)[0]
+    assert chan_row["in_dialogs"] == 0
+    assert chan_row["is_pinned"] == 0 and chan_row["is_archived"] == 0 and chan_row["unread_mark"] == 0
+
+    res_forum = await call("leave", FORUM)
+    assert res_forum["ok"] and res_forum["data"] == {"action": "leave", "chat_id": FORUM, "left": True}
+    assert isinstance(reqs[-1], fn.channels.LeaveChannelRequest)
+    assert reqs[-1].channel == t.InputChannel(888, 1)
+    assert read("chats", FORUM)[0]["in_dialogs"] == 0
+    assert ctx.mirror.get_sync_state(f"topics:main:{FORUM}") is None
+
+    res_group = await call("leave", group_id)
+    assert res_group["ok"] and res_group["data"] == {"action": "leave", "chat_id": group_id, "left": True}
+    assert isinstance(reqs[-1], fn.messages.DeleteChatUserRequest)
+    assert reqs[-1].chat_id == 555
+    assert isinstance(reqs[-1].user_id, t.InputUserSelf)
+    assert reqs[-1].revoke_history is None
+    assert read("chats", group_id)[0]["in_dialogs"] == 0
+    assert read("chats", 10)[0]["in_dialogs"] == 1 and read("chats", 10)[0]["is_pinned"] == 1
+
+    audit_entries = [json.loads(line) for line in ctx.audit.path.read_text().splitlines()]
+    leave_entries = [e for e in audit_entries if e["tool"] == "triage" and e["action"] == "leave"]
+    assert [(e["chat_id"], e["ok"], e["detail"].get("chat_type")) for e in leave_entries] == [
+        (chan_id, None, "channel"),
+        (chan_id, True, "channel"),
+        (FORUM, None, "supergroup"),
+        (FORUM, True, "supergroup"),
+        (group_id, None, "group"),
+        (group_id, True, "group"),
+    ]
+
+
+async def test_leave_rejects_private_migrated_deactivated_and_invalid_args(env):
+    call, ctx, c, reqs, _, _ = env
+    c.entities[30] = t.User(30, first_name="Helper", bot=True, access_hash=3)
+    c.entities[40] = t.User(40, first_name="Me", is_self=True, access_hash=4)
+    c.entities[-556] = t.Chat(556, "Old", t.ChatPhotoEmpty(), 2, NOW, 1, deactivated=True)
+    c.entities[-557] = t.Chat(
+        557, "Migrated", t.ChatPhotoEmpty(), 2, NOW, 1, migrated_to=t.InputChannel(888, 1)
+    )
+
+    for target in (10, 30, 40, -556, -557, None):
+        res = await call("leave", target)
+        assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT"
+
+    for extra in ({"topic_id": 7}, {"enabled": False}, {"title": "x"}, {"folder_id": 2}):
+        res = await call("leave", FORUM, **extra)
+        assert not res["ok"] and res["error"]["code"] == "INVALID_ARGUMENT"
+
+    assert not reqs
+
+
+async def test_leave_enforces_allowlist_rate_limit_audit_and_preserves_mirror_on_rpc_error(env):
+    call, ctx, c, reqs, _, read = env
+    chan_id = -1000000000999
+    c.entities[chan_id] = t.Channel(999, "News", t.ChatPhotoEmpty(), NOW, access_hash=77, broadcast=True)
+    ctx.mirror.upsert_chats(
+        "main", [{"chat_id": chan_id, "in_dialogs": True}, {"chat_id": FORUM, "in_dialogs": True}]
+    )
+
+    ctx.policy = ChatAccessPolicy([str(chan_id)])
+    denied = await call("leave", FORUM)
+    assert not denied["ok"] and denied["error"]["code"] == "CHAT_ACCESS_DENIED"
+    assert not reqs
+
+    ctx.policy = ChatAccessPolicy([f"{FORUM}:7"])
+    assert (await call("leave", FORUM))["error"]["code"] == "TOPIC_ACCESS_DENIED"
+    assert (await call("leave", FORUM, topic_id=7))["error"]["code"] == "INVALID_ARGUMENT"
+    assert not reqs
+
+    ctx.policy = ChatAccessPolicy([])
+    prev_hook = c._tl_hook
+
+    async def fail_rpc(req, default):
+        reqs.append(req)
+        raise errors.ChannelPrivateError(req)
+
+    c._tl_hook = fail_rpc
+    rpc_err = await call("leave", chan_id)
+    assert not rpc_err["ok"] and rpc_err["error"]["code"] == "PERMISSION_DENIED"
+    assert read("chats", chan_id)[0]["in_dialogs"] == 1
+    assert json.loads(ctx.audit.path.read_text().splitlines()[-1])["ok"] is False
+
+    c._tl_hook = prev_hook
+    reqs.clear()
+    ctx.floodgate = FloodGate({"write": RateLimitSpec(1, 60)})
+    await ctx.floodgate.acquire("main", "write")
+    rl_err = await call("leave", chan_id)
+    assert not rl_err["ok"] and rl_err["error"]["code"] == "RATE_LIMITED"
+    assert not reqs
+
+    ctx.floodgate = FloodGate()
+
+    async def broken_audit(*args, **kwargs):
+        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+
+    ctx.audit.record = broken_audit
+    audit_err = await call("leave", chan_id)
+    assert not audit_err["ok"] and audit_err["error"]["code"] == "AUDIT_UNAVAILABLE"
+    assert not reqs

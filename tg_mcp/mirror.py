@@ -1977,6 +1977,14 @@ class MirrorStore:
             if action == "create_topic":
                 self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
                 return
+            if action == "leave":
+                self._conn.execute(
+                    "UPDATE chats SET in_dialogs=0, is_pinned=0, is_archived=0, unread_mark=0, updated_at=? "
+                    "WHERE account=? AND chat_id=?",
+                    (_utc_now(), account, chat_id),
+                )
+                self._conn.execute("DELETE FROM sync_state WHERE key=?", (key,))
+                return
             column = {
                 "mute": "is_muted",
                 "unread_mark": "unread_mark",
