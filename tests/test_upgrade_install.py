@@ -155,7 +155,8 @@ async def fetch_latest():
     def commit(version):
         (source / "pyproject.toml").write_text(PROJECT.format(version=version))
         (package / "__init__.py").write_text(
-            f"import sys\nsys.path.append({sysconfig.get_path('purelib')!r})\n__version__ = {version!r}\n",
+            # Process pywin32.pth as well as importing the root of site-packages.
+            f"import site\nsite.addsitedir({sysconfig.get_path('purelib')!r})\n__version__ = {version!r}\n",
             encoding="utf-8",
         )
         run("uv", "lock")
@@ -212,8 +213,12 @@ def _installer_round_trip(source, home, env, run, executable, port):
     local.write_text(
         script.read_text(encoding="utf-8").replace(REPOSITORY, source.as_uri()), encoding="utf-8"
     )
-    env.update(HOME=str(home), USERPROFILE=str(home), UV_PYTHON_INSTALL_DIR=run("uv", "python", "dir"))
-    env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), env["PATH"]))
+    # setup-uv places managed interpreters outside HOME. Keep its explicit location
+    # when isolating user settings, and expose the base Python for system installs.
+    python_dir = os.environ.get("UV_PYTHON_INSTALL_DIR") or run("uv", "python", "dir")
+    env.update(HOME=str(home), USERPROFILE=str(home), UV_PYTHON_INSTALL_DIR=python_dir)
+    binaries = Path(sys.base_prefix) if windows else Path(sys.base_prefix) / "bin"
+    env["PATH"] = os.pathsep.join((str(binaries), env["PATH"]))
     config = home / ".config/tg-mcp"
     config.mkdir(parents=True)
     (config / ".env").write_text(
