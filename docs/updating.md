@@ -42,9 +42,9 @@ This example copies only the databases. Keep backup directories outside all tran
 
 Use the same OS user and tool directories as the original installation.
 
-On Windows, run `tg-mcp update`, then `tg-mcp update --apply` in PowerShell. When a new version is available, the second command checks the target commit and prints the commands to run after it exits. It returns a nonzero status because Windows can lock the running launcher. Run the printed commands, then check `tg-mcp doctor --offline --env-file "$HOME\.config\tg-mcp\.env"`. For a checkout use `.\.venv\Scripts\tg-mcp.exe`.
+If you installed the **Windows preview**, rerun the [PowerShell installer](../README.md#install) once to switch to stable. It verifies the preview's source, executable and version before replacing it. Your configuration, session and mirror stay in place.
 
-On macOS or Linux, run the following.
+On Windows from 1.6.0, macOS and Linux, run these commands in PowerShell or your shell.
 
 ```bash
 tg-mcp update
@@ -53,7 +53,9 @@ tg-mcp --version
 tg-mcp doctor --offline --env-file "$HOME/.config/tg-mcp/.env"
 ```
 
-For a Git checkout, use `.venv/bin/tg-mcp` in place of `tg-mcp`. The updater accepts a clean `main` branch with the official origin. It checks the annotated or lightweight tag target, verifies project metadata, fast-forwards to the selected commit and runs `uv sync --locked --inexact`. It refuses to overwrite ignored files. If Git advanced but dependency sync failed, fix the reported problem and rerun `uv sync --locked --inexact` before starting the server.
+The command returns `updated` in JSON mode only after checking the new executable's version. On Windows, keep the terminal open while uv replaces the running launcher. If the upgrade fails, check `tg-mcp --version` and the error before restarting. Restoring a missing launcher does not roll back dependency changes.
+
+For a Git checkout, use `.\.venv\Scripts\tg-mcp.exe` on Windows or `.venv/bin/tg-mcp` on macOS and Linux in place of `tg-mcp`. The updater accepts a clean `main` branch with the official origin. It checks the annotated or lightweight tag target, verifies project metadata, fast-forwards to the selected commit and runs `uv sync --locked --inexact`. It refuses to overwrite ignored files. If Git advanced but dependency sync failed, fix the reported problem and rerun `uv sync --locked --inexact` before starting the server.
 
 For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It never starts or restarts services.
 

@@ -56,7 +56,7 @@ irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash
 ```
 
-Both installers download [uv](https://docs.astral.sh/uv/) if needed. The [PowerShell installer](install.ps1) uses a tested Windows build until the first stable release with Windows support. The [Bash installer](install.sh) uses the latest stable release.
+The [PowerShell](install.ps1) and [Bash](install.sh) installers set up [uv](https://docs.astral.sh/uv/) if needed and install the latest stable release.
 
 1. Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Sign in by phone or QR. Leave HTTP off for a single client.
 2. Use the printed configuration for Claude Code, Claude Desktop, Cursor, Codex, or T3 Code. Your client can read all your cloud chats unless you [limit access](#permissions) first.
@@ -162,9 +162,11 @@ tg-mcp reads Telegram over MTProto and indexes messages locally in SQLite with F
 
 ## Updates
 
-Check for updates with `tg-mcp update` or `health(check_updates=true)`. On Windows, `tg-mcp update --apply` verifies the release and prints the PowerShell commands to run after exit. On macOS and Linux it installs the update.
+Check with `tg-mcp update` or `health(check_updates=true)`. To upgrade, [back up your data](docs/updating.md#before-installing), stop the server and run `tg-mcp update --apply`. Reconnect your client when it finishes.
 
-[Back up first](docs/updating.md#before-installing) · [Upgrading to 1.5](docs/updating.md#from-14-to-15) · [From 1.2 or earlier](docs/updating.md#from-12-or-earlier) · [Changelog](CHANGELOG.md)
+Using the Windows preview? Run the [PowerShell installer](#install) once more to switch to stable.
+
+[Upgrade guide](docs/updating.md) · [From 1.2 or earlier](docs/updating.md#from-12-or-earlier) · [Changelog](CHANGELOG.md)
 
 ## Development
 

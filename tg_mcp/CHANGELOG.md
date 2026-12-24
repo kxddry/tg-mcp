@@ -2,6 +2,21 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.6.0 (2026-12-24)
+
+### Windows support
+
+- Install from Windows PowerShell 5.1 or PowerShell 7 with Git for Windows. The [PowerShell installer](https://github.com/kxddry/tg-mcp/blob/main/install.ps1) sets up uv and Python 3.13, then walks you through Telegram login. macOS and Linux have a [Bash installer](https://github.com/kxddry/tg-mcp/blob/main/install.sh).
+- Run stdio and HTTP clients natively on Windows. The server handles UTF-8 paths, creates private configuration directories and checks file handles before uploads and downloads. Use local NTFS storage for transfers and audit logs.
+
+### Updating
+
+- [Back up your data](https://github.com/kxddry/tg-mcp/blob/main/docs/updating.md#before-installing) and stop the server. From 1.6.0 onward, `tg-mcp update --apply` installs the latest stable release on Windows, macOS and Linux and checks the installed version before returning. Reconnect your client after the upgrade.
+- **Windows preview users** can [run the PowerShell installer again](https://github.com/kxddry/tg-mcp#install) once to move to stable. It recognizes the original preview and keeps the existing configuration and Telegram session.
+- No database migration or permission changes are required when upgrading from 1.5.0.
+
+The [README](https://github.com/kxddry/tg-mcp#readme) now includes a reproducible agent workflow and a [token comparison](https://github.com/kxddry/tg-mcp/tree/v1.6.0/benchmarks) with three other Telegram MCP servers.
+
 ## 1.5.0 (2026-12-24)
 
 ### Before you upgrade

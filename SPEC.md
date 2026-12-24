@@ -18,7 +18,7 @@ The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbl
 
 `TG_UPDATE_CHECK` accepts `manual` (default), `daily` and `off`. Daily mode starts one cancellable task for startup and 24-hour checks. `updates.py` chooses the highest stable `vMAJOR.MINOR.PATCH` among the first 100 repository tags. It validates the 40-character commit ID and constructs its own links. Concurrent requests share a one-hour success cache or a five-minute failure cache per process. Completed checks publish a health resource update. Failures report `unavailable` without invalidating the rest of health.
 
-`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` verifies a newer stable commit. On Windows it prints commands for a manual update after the launcher exits. On POSIX it installs and verifies the new version. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
+`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` verifies the commit for a newer stable tag, installs it with uv and checks the resulting version on Windows, macOS and Linux. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
 
 ## Capabilities
 
