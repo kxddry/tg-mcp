@@ -30,6 +30,7 @@ from tg_mcp.tools.chat_tools import (
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.history import special_history
 from tg_mcp.tools.message_details import add_details
+from tg_mcp.tools.message_transcripts import TranscriptBudget, attach_transcripts
 from tg_mcp.tools.serializers import (
     acquire_client,
     entity_id,
@@ -38,7 +39,6 @@ from tg_mcp.tools.serializers import (
     extract_links,
     extract_topic_id,
     media_kind,
-    media_source_id,
     message_peer_id,
     message_to_mirror_row,
     resolve_chat_peer,
@@ -59,7 +59,6 @@ _MESSAGE_KIND_FILTERS: dict[str, Any] = {
     "calls": None,
 }
 _VALID_MESSAGES_INCLUDES: frozenset[str] = frozenset({"reactions", "buttons", "read_by", "stats"})
-_AUDIO_MEDIA_TYPES: frozenset[str] = frozenset({"voice", "video_note", "audio", "video", "animation"})
 
 _MAX_BATCH_CHATS = 20
 _MAX_BATCH_PER_CHAT_LIMIT = 30
@@ -370,6 +369,8 @@ async def _fetch_single_chat_messages(
     *,
     label: str,
     client: Any,
+    runtime: Any,
+    transcript_budget: TranscriptBudget,
     chat: int | str,
     topic_id: int | None,
     ids: list[int] | None,
@@ -863,36 +864,18 @@ async def _fetch_single_chat_messages(
                 )
             )
 
-        # Attach cached voice/audio/video_note transcripts from SQLite mirror (zero API cost).
-        if (
-            ctx.mirror is not None
-            and hasattr(ctx.mirror, "get_transcript")
-            and cid is not None
-            and serialized
-        ):
-            audio_items = [
-                (item, media_source_id(message))
-                for item, message in zip(serialized, raw_messages, strict=True)
-                if isinstance(item.get("media"), dict) and item["media"].get("type") in _AUDIO_MEDIA_TYPES
-            ]
-            if audio_items:
-
-                def _load_cached_transcripts() -> dict[int, str]:
-                    found: dict[int, str] = {}
-                    for item, source in audio_items:
-                        cached = safe_mirror_call(ctx.mirror, "get_transcript", label, cid, item["id"])
-                        if (
-                            isinstance(cached, dict)
-                            and cached.get("text")
-                            and cached.get("source_id") in (None, source)
-                        ):
-                            found[item["id"]] = str(cached["text"])
-                    return found
-
-                transcript_map = await asyncio.to_thread(_load_cached_transcripts)
-                for item, _ in audio_items:
-                    if item["id"] in transcript_map:
-                        item["transcript"] = transcript_map[item["id"]]
+        if kind_norm != "scheduled":
+            await attach_transcripts(
+                ctx,
+                label,
+                client,
+                entity,
+                serialized,
+                raw_messages,
+                transcript_budget,
+                premium=getattr(runtime, "is_premium", False),
+                sync_to_db=sync_to_db,
+            )
 
         await add_details(ctx, label, client, entity, serialized, sender_map, includes, extra_meta)
 
@@ -1129,6 +1112,7 @@ async def tg_messages_impl(
             f"Unsupported kind '{kind}'. Use one of: {', '.join(sorted(_MESSAGE_KIND_FILTERS))}.",
         )
 
+    transcript_budget = TranscriptBudget(timer)
     is_batch = chats is not None or after_map is not None
     if chat is not None and is_batch:
         raise TgMcpError("INVALID_ARGUMENT", "Pass either 'chat' or 'chats'/'after_map', not both.")
@@ -1220,12 +1204,14 @@ async def tg_messages_impl(
 
             eff_label: str | None = spec.account
             try:
-                eff_label, client, _ = await acquire_client(ctx, spec.account)
+                eff_label, client, runtime = await acquire_client(ctx, spec.account)
                 touched_accounts.add(eff_label)
                 res = await _fetch_single_chat_messages(
                     ctx,
                     label=eff_label,
                     client=client,
+                    runtime=runtime,
+                    transcript_budget=transcript_budget,
                     chat=spec.chat,
                     topic_id=spec.topic_id,
                     ids=ids,
@@ -1328,11 +1314,13 @@ async def tg_messages_impl(
     if _is_all_accounts(account):
         runtimes = await _get_ready_runtimes(ctx)
 
-        async def _run_one(acc_label: str, acc_client: Any) -> _SingleChatResult:
+        async def _run_one(acc_label: str, acc_client: Any, runtime: Any) -> _SingleChatResult:
             return await _fetch_single_chat_messages(
                 ctx,
                 label=acc_label,
                 client=acc_client,
+                runtime=runtime,
+                transcript_budget=transcript_budget,
                 chat=chat,
                 topic_id=topic_id,
                 ids=ids,
@@ -1353,7 +1341,7 @@ async def tg_messages_impl(
             )
 
         outcomes = await asyncio.gather(
-            *(_run_one(lbl, cl) for lbl, cl, _ in runtimes),
+            *(_run_one(*runtime) for runtime in runtimes),
             return_exceptions=True,
         )
 
@@ -1450,11 +1438,13 @@ async def tg_messages_impl(
         )
 
     # --- Standard single-chat mode ---
-    label, client, _ = await acquire_client(ctx, account)
+    label, client, runtime = await acquire_client(ctx, account)
     res = await _fetch_single_chat_messages(
         ctx,
         label=label,
         client=client,
+        runtime=runtime,
+        transcript_budget=transcript_budget,
         chat=chat,
         topic_id=topic_id,
         ids=ids,

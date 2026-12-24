@@ -70,6 +70,10 @@ The default `adaptive` grid favors scene changes and removes near duplicates whi
 
 ### Optional speech recognition
 
+Set `TELEGRAM_TRANSCRIBE_ON_READ=true` to include [Telegram voice transcripts](https://core.telegram.org/api/transcribe) directly in `messages` on Premium accounts. Enable both `messages` and `media`. No provider key is needed. The server checks its cache first, then asks Telegram for up to five uncached voice messages per call across all chats and accounts. It waits up to five seconds in total. Scheduled messages and disappearing recordings are excluded.
+
+Read `transcript` on each message. For `transcript_pending=true` or `transcript_skipped="limit"`, request that message again with `messages(chat=123456789,ids=[32])`. A `transcript_error` leaves the message available. Final text is cached unless you pass `sync_to_db=false`. Check `health().data.transcribe.telegram_on_read` for the switch and `is_premium` for each connected account.
+
 Set `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY`, `TELEGRAM_TRANSCRIBE_OPENAI_URL` and `TELEGRAM_TRANSCRIBE_OPENAI_MODEL` for an OpenAI-compatible endpoint. A full `inspect` on speech media can send audio too. Videos send a locally extracted mono track. Silent videos still produce grids.
 
 Use `media(action="transcribe",chat=123456789,msg_id=32,timestamps=true)` for one recording or add `timestamps=true` to a full video inspection. A successful response includes the transcript and a `segments` array. Each entry has `start` and `end` in seconds and `text`. For example, take the midpoint of a segment and use it as `at_sec` to see what was on screen during that phrase.

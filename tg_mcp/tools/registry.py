@@ -106,6 +106,10 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         lines.append(
             f"Use `{prefix}messages` for history, calls, channel comments and Saved Messages. Pass chats and after_map for up to 20 incremental reads."
         )
+        if config and config.transcribe.telegram_on_read and "media" in enabled:
+            lines.append(
+                "Premium voice messages can include Telegram transcripts. Retry pending items by ID."
+            )
     if "search" in enabled:
         lines.append(
             f"Use `{prefix}search` with my_chats filters for fresh results. Reuse meta.next_cursor with the same account, query and filters."
@@ -114,7 +118,7 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         stt = (
             "Configured speech recognition sends audio externally on inspect/transcribe."
             if config and config.transcribe.configured
-            else "New transcription requires configured speech recognition."
+            else "New media tool transcriptions require configured speech recognition."
         )
         if config and config.transcribe.auto_chats:
             stt += " Background STT is active on explicitly selected incoming voice and video notes."

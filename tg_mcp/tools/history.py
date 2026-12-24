@@ -12,6 +12,7 @@ from tg_mcp.models import CallTimer, TgMcpError, ok_response
 from tg_mcp.tools.chat_tools import _resolve_input_peer, _sync_chats_to_mirror
 from tg_mcp.tools.context import AppContext
 from tg_mcp.tools.message_details import add_details
+from tg_mcp.tools.message_transcripts import TranscriptBudget, attach_transcripts
 from tg_mcp.tools.serializers import (
     acquire_client,
     entity_id,
@@ -109,6 +110,7 @@ async def special_history(
     offset = before_id or 0
     entities = {cid: entity} if cid is not None else {}
     selected: list[dict[str, Any]] = []
+    originals: list[Any] = []
     scanned = 0
     more = False
     last_id = None
@@ -188,6 +190,7 @@ async def special_history(
                 include_buttons="buttons" in includes,
             )
             selected.append(item)
+            originals.append(message)
             last_id = mid
         if more or not batch:
             break
@@ -205,6 +208,17 @@ async def special_history(
 
     meta: dict[str, Any] = {"order": "desc"}
     if not calls:
+        await attach_transcripts(
+            ctx,
+            label,
+            client,
+            entity,
+            selected,
+            originals,
+            TranscriptBudget(timer),
+            premium=getattr(rt, "is_premium", False),
+            sync_to_db=sync_to_db,
+        )
         await add_details(ctx, label, client, entity, selected, entities, includes, meta)
     if sync_to_db and selected:
         seen = {m["chat_id"] for m in selected}

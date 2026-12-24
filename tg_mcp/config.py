@@ -57,6 +57,7 @@ class TranscribeConfig:
     model: str = "whisper-1"
     auto_chats: frozenset[tuple[str, int, int | None]] = frozenset()
     timed_model: str = ""
+    telegram_on_read: bool = False
 
     @property
     def timestamp_model(self) -> str | None:
@@ -454,6 +455,7 @@ def load_config(
     )
 
     transcribe = TranscribeConfig(
+        telegram_on_read=_parse_bool(merged.get("TELEGRAM_TRANSCRIBE_ON_READ")),
         auto_chats=_parse_auto_chats(merged.get("TG_MIRROR_AUTO_STT"), account_labels),
         engine=merged.get("TELEGRAM_TRANSCRIBE_ENGINE", "openai").strip().lower() or "openai",
         api_url=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_URL", "https://api.openai.com/v1").strip().rstrip("/"),
