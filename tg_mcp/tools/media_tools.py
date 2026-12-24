@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -741,6 +742,15 @@ def _extract_pdf_text(source: Path | bytes) -> tuple[str, int, bool]:
     return "".join(chunks).strip(), num_pages, truncated
 
 
+def _is_download_link(path: Path) -> bool:
+    if os.name != "nt":
+        return path.is_symlink()
+    try:
+        return bool(path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except FileNotFoundError:
+        return False
+
+
 async def _download_to_temp_file(
     client: Any,
     downloadable: Any,
@@ -782,7 +792,7 @@ async def _download_to_temp_file(
     actual_path = Path(str(res))
 
     def _verify_on_disk() -> int:
-        if actual_path.is_symlink() or not actual_path.resolve().is_relative_to(tmp_dir.resolve()):
+        if _is_download_link(actual_path) or not actual_path.resolve().is_relative_to(tmp_dir.resolve()):
             raise TgMcpError("DOWNLOAD_FAILED", "Media download left the temporary directory.")
         if not actual_path.is_file():
             raise TgMcpError("DOWNLOAD_FAILED", "Downloaded media file not found.")
@@ -833,7 +843,7 @@ def _stage_download(
 ) -> tuple[Path, int]:
     allowed_roots = sandbox.roots
     dest = resolved_dir / final_name
-    if dest.is_symlink():
+    if _is_download_link(dest):
         raise TgMcpError(
             "SYMLINK_NOT_ALLOWED",
             f"Refusing to overwrite symlink at download destination '{final_name}'.",
@@ -862,7 +872,7 @@ def _stage_download(
                 shutil.copyfileobj(src_fh, dst_fh, length=_COPY_CHUNK_BYTES)
             dst_fh.flush()
 
-        if dest.is_symlink():
+        if _is_download_link(dest):
             raise TgMcpError(
                 "SYMLINK_NOT_ALLOWED",
                 f"Refusing to overwrite symlink at download destination '{final_name}'.",
@@ -880,7 +890,7 @@ def _stage_download(
             pass
         raise
 
-    if dest.is_symlink():
+    if _is_download_link(dest):
         raise TgMcpError("SYMLINK_NOT_ALLOWED", "Destination became a symlink after commit.")
     final_resolved = dest.resolve()
     if not any(final_resolved == r or final_resolved.is_relative_to(r) for r in allowed_roots):

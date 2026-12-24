@@ -7,7 +7,7 @@ import os
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePath
-from typing import Literal
+from typing import Any, Literal
 
 
 def valid_path(path: PurePath) -> bool:
@@ -27,12 +27,22 @@ if os.name == "nt":
     import win32security
 
     @contextmanager
+    def _file_errors() -> Generator[None]:
+        # pywintypes.error isn't an OSError. Keep the same error handling as os.open.
+        try:
+            yield
+        except win32file.error as exc:
+            raise OSError("Windows file operation failed.") from exc
+
+    @contextmanager
     def pinned_directory(directory: Path, *, create: bool = False) -> Generator[None]:
         """Hold every component without FILE_SHARE_DELETE until the operation completes."""
         directory = directory.absolute()
         if not valid_path(directory):
             raise OSError("Expected a local Windows directory.")
-        with ExitStack() as stack:
+        with _file_errors(), ExitStack() as stack:
+            if win32file.GetDriveType(directory.anchor) == win32file.DRIVE_REMOTE:
+                raise OSError("Expected a local Windows directory.")
             current = Path(directory.anchor)
             for part in directory.parts[1:]:
                 current /= part
@@ -64,14 +74,16 @@ if os.name == "nt":
             win32api.CloseHandle(token)
         acl = win32security.ACL()
         acl.AddAccessAllowedAce(win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, user)
+        # SetSecurityInfo accepts None for untouched owner, group and SACL, unlike its stubs.
+        unchanged: Any = None
         win32security.SetSecurityInfo(
             handle,
             win32security.SE_FILE_OBJECT,
             win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
+            unchanged,
+            unchanged,
             acl,
-            None,
+            unchanged,
         )
 
     def open_fd(path: Path, mode: Literal["rb", "a", "xb"]) -> int:
@@ -82,6 +94,8 @@ if os.name == "nt":
         access = win32file.GENERIC_READ
         flags = os.O_BINARY | os.O_NOINHERIT
         if mode != "rb":
+            if not win32api.GetVolumeInformation(path.absolute().anchor)[3] & win32con.FILE_PERSISTENT_ACLS:
+                raise OSError("The volume must support file permissions.")
             access = win32file.GENERIC_WRITE | ntsecuritycon.FILE_READ_ATTRIBUTES | win32con.WRITE_DAC
             flags |= os.O_WRONLY
             if mode == "a":

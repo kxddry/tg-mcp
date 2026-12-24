@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -93,8 +94,13 @@ async def test_voice_waveform_reads_checked_file_with_bounded_output(tmp_path):
         )
         original = path.read_bytes()
         with ctx.sandbox.open_upload(path) as source:
-            path.unlink()
-            path.write_bytes(b"replacement")
+            if os.name == "nt":
+                # The checked Windows handle denies deletion until the upload closes.
+                with pytest.raises(PermissionError):
+                    path.unlink()
+            else:
+                path.unlink()
+                path.write_bytes(b"replacement")
             result = await motion.voice_waveform(source)
             assert source.tell() == 0 and source.read() == original
         assert result and result[0] == 2 and result[1]

@@ -295,10 +295,14 @@ def test_authorizer_blocks_zeroblob_and_randomblob(seeded_db: Path, dos_sql: str
 
 
 def test_sqlite_memory_dos_printf_string_doubling_and_like_limits(seeded_db: Path) -> None:
-    # printf attempting 5 MB allocation must fail cleanly via SQLITE_LIMIT_LENGTH
-    with pytest.raises(TgMcpError) as exc_printf:
-        execute_readonly_sql(seeded_db, "SELECT printf('%5000000c', 'a')")
-    assert exc_printf.value.code == "SQL_ERROR"
+    # SQLite versions differ on oversized printf results: SQL error or NULL.
+    # Measure inside SQLite so the response size cap cannot hide an oversized allocation.
+    try:
+        result = execute_readonly_sql(seeded_db, "SELECT length(printf('%5000000c', 'a'))")
+    except TgMcpError as exc:
+        assert exc.code == "SQL_ERROR"
+    else:
+        assert result["rows"] == [[None]]
 
     # Recursive string doubling (execute-time aggregation) fails cleanly via SQLITE_LIMIT_LENGTH
     doubling_agg = """

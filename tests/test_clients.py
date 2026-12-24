@@ -136,18 +136,19 @@ def _make_config(
     )
 
 
-def test_default_client_factory_string_and_session_path() -> None:
+def test_default_client_factory_string_and_session_path(tmp_path: Path) -> None:
+    directory = tmp_path / "custom dir"
     acc_str = AccountConfig(
         label="str_acc",
         api_id=12345,
         api_hash="hash123",
         session_string="",  # empty -> fallback check below
-        session_path=Path("/tmp/custom_dir/my_acc.session"),
+        session_path=directory / "my_acc.session",
     )
     with patch("tg_mcp.clients.TelegramClient") as mock_tc:
         default_client_factory(acc_str)
         args, kwargs = mock_tc.call_args
-        assert args[0] == "/tmp/custom_dir/my_acc"
+        assert args[0] == str(directory / "my_acc")
         assert args[1] == 12345
         assert args[2] == "hash123"
         assert kwargs["flood_sleep_threshold"] == 0
@@ -156,12 +157,12 @@ def test_default_client_factory_string_and_session_path() -> None:
         label="no_ext",
         api_id=12345,
         api_hash="hash123",
-        session_path=Path("/tmp/custom_dir/plain_acc"),
+        session_path=directory / "plain_acc",
     )
     with patch("tg_mcp.clients.TelegramClient") as mock_tc:
         default_client_factory(acc_no_ext)
         args, _ = mock_tc.call_args
-        assert args[0] == "/tmp/custom_dir/plain_acc"
+        assert args[0] == str(directory / "plain_acc")
 
     acc_session_str = AccountConfig(
         label="from_string",
