@@ -83,7 +83,9 @@ async def tg_health_impl(ctx: AppContext, *, timer: CallTimer, check_updates: bo
         ),
         "transcribe": {
             "configured": ctx.config.transcribe.configured,
-            "telegram_on_read": ctx.config.transcribe.telegram_on_read,
+            "include_transcripts": ctx.config.transcribe.include_transcripts,
+            "telegram_on_read": ctx.config.telegram_voice_enabled,
+            "priority": ctx.config.transcribe.priority,
             "auto_stt_scope_count": len(ctx.config.transcribe.auto_chats),
             "engine": ctx.config.transcribe.engine,
             "model": ctx.config.transcribe.model,

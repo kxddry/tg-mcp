@@ -150,3 +150,88 @@ async def test_budget_shared_across_chats(env):
     result = await call_json(srv, "messages", {"chats": [101, 102]})
     assert result["ok"] and len(requests) == 5
     assert str(result["data"]).count("transcript_skipped") == 3
+
+
+def test_transcript_settings_defaults_and_validation():
+    cfg = load_config(environ=ENV)
+    assert cfg.transcribe.include_transcripts and not cfg.telegram_voice_enabled
+    assert cfg.transcribe.priority == "external"
+    cfg = load_config(
+        environ=dict(ENV, TELEGRAM_TRANSCRIBE_PRIORITY=" Telegram ", TELEGRAM_TRANSCRIBE_ON_READ="yes")
+    )
+    assert cfg.transcribe.priority == "telegram" and cfg.telegram_voice_enabled
+    with pytest.raises(ValueError, match="TELEGRAM_TRANSCRIBE_PRIORITY"):
+        load_config(environ=dict(ENV, TELEGRAM_TRANSCRIBE_PRIORITY="unknown"))
+    cfg = load_config(
+        environ=dict(ENV, TELEGRAM_INCLUDE_TRANSCRIPTS="off", TELEGRAM_TRANSCRIBE_ON_READ="true")
+    )
+    assert not cfg.transcribe.include_transcripts and not cfg.telegram_voice_enabled
+
+
+async def test_hide_transcripts_skips_cache_and_requests(env):
+    srv, ctx, _, _, _, requests = env
+    ctx.mirror.save_transcript("main", 101, 2, "whisper", "existing", source_id="document:2")
+    ctx.config = replace(ctx.config, transcribe=replace(ctx.config.transcribe, include_transcripts=False))
+    result = await call_json(srv, "messages", {"chat": 101, "ids": [1, 2], "include": ["transcript_source"]})
+    for item in result["data"]["messages"]:
+        assert "transcript" not in item and "transcript_source" not in item
+    assert not requests
+    health = (await call_json(srv, "health", {}))["data"]["transcribe"]
+    assert not health["include_transcripts"] and not health["telegram_on_read"]
+    media = await call_json(srv, "media", {"action": "transcribe", "chat": 101, "msg_id": 2})
+    assert media["data"]["transcript"] == "existing"
+
+
+async def test_source_is_opt_in_for_fresh_and_cached_speech(env):
+    srv, ctx, _, _, _, requests = env
+    ctx.mirror.save_transcript("main", 101, 2, "whisper", "existing", source_id="document:2")
+    args = {"chat": 101, "ids": [1, 2]}
+    for _ in range(2):
+        result = await call_json(srv, "messages", dict(args, include=["transcript_source"]))
+        first, second = result["data"]["messages"]
+        assert first["transcript_source"] == "telegram" and second["transcript_source"] == "external"
+    plain = await call_json(srv, "messages", args)
+    assert all("transcript_source" not in m for m in plain["data"]["messages"])
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("telegram_first", [False, True])
+async def test_both_completion_orders_preserve_provider_timings_and_select_one_text(env, telegram_first):
+    srv, ctx, client, _, _, requests = env
+    segments = [{"start": 0.0, "end": 1.0, "text": "provider words"}]
+
+    def save_provider():
+        ctx.mirror.save_transcript(
+            "main", 101, 1, "whisper-1", "provider words", source_id="document:1", segments=segments
+        )
+
+    async def respond(req):
+        if not telegram_first:
+            save_provider()  # A concurrent timed request completed after the cache miss.
+        return t.messages.TranscribedAudio(70, "telegram words")
+
+    client.transcribe = respond
+    args = {"chat": 101, "ids": [1]}
+    first = await call_json(srv, "messages", dict(args, include=["transcript_source"]))
+    assert first["data"]["messages"][0]["transcript_source"] == ("telegram" if telegram_first else "external")
+    if telegram_first:
+        save_provider()
+
+    media = {"chat": 101, "msg_id": 1, "action": "transcribe"}
+    for priority, expected, model in [
+        ("telegram", "telegram words", "telegram"),
+        ("external", "provider words", "whisper-1"),
+    ]:
+        ctx.config = replace(ctx.config, transcribe=replace(ctx.config.transcribe, priority=priority))
+        result = await call_json(srv, "messages", dict(args, include=["transcript_source"]))
+        item = result["data"]["messages"][0]
+        assert item["transcript"] == expected and item["transcript_source"] == priority
+        assert "segments" not in item
+        assert ("telegram words" in str(item)) != ("provider words" in str(item))
+        plain = (await call_json(srv, "media", media))["data"]
+        assert plain["cached"] and plain["transcript"] == expected and plain["model"] == model
+        timed = (await call_json(srv, "media", dict(media, timestamps=True)))["data"]
+        assert timed["cached"] and timed["transcript"] == "provider words" and timed["segments"] == segments
+    assert len(requests) == 1
+    assert not any(name == "download_media" for name, _ in client.calls)
+    assert ctx.mirror.stats()["transcripts"] == 1

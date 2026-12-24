@@ -58,7 +58,9 @@ _MESSAGE_KIND_FILTERS: dict[str, Any] = {
     "links": types.InputMessagesFilterUrl,
     "calls": None,
 }
-_VALID_MESSAGES_INCLUDES: frozenset[str] = frozenset({"reactions", "buttons", "read_by", "stats"})
+_VALID_MESSAGES_INCLUDES: frozenset[str] = frozenset(
+    {"reactions", "buttons", "read_by", "stats", "transcript_source"}
+)
 
 _MAX_BATCH_CHATS = 20
 _MAX_BATCH_PER_CHAT_LIMIT = 30
@@ -875,6 +877,7 @@ async def _fetch_single_chat_messages(
                 transcript_budget,
                 premium=getattr(runtime, "is_premium", False),
                 sync_to_db=sync_to_db,
+                include_source="transcript_source" in includes,
             )
 
         await add_details(ctx, label, client, entity, serialized, sender_map, includes, extra_meta)

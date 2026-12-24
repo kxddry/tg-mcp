@@ -980,7 +980,15 @@ async def _get_cached_transcript(
 ) -> _Transcript | None:
     if cid is None or ctx.mirror is None:
         return None
-    cached = await asyncio.to_thread(safe_mirror_call, ctx.mirror, "get_transcript", label, cid, cache_id)
+    cached = await asyncio.to_thread(
+        safe_mirror_call,
+        ctx.mirror,
+        "get_transcript",
+        label,
+        cid,
+        cache_id,
+        prefer_telegram=not timestamps and ctx.config.transcribe.priority == "telegram",
+    )
     if cached is None:
         return None
     row = cached if isinstance(cached, dict) else {"text": cached}

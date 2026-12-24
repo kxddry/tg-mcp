@@ -106,7 +106,7 @@ def build_server_instructions(config: AppConfig | None = None) -> str:
         lines.append(
             f"Use `{prefix}messages` for history, calls, channel comments and Saved Messages. Pass chats and after_map for up to 20 incremental reads."
         )
-        if config and config.transcribe.telegram_on_read and "media" in enabled:
+        if config and config.telegram_voice_enabled:
             lines.append(
                 "Premium voice messages can include Telegram transcripts. Retry pending items by ID."
             )
@@ -316,7 +316,9 @@ def register_tools(server: MCPServer, ctx: AppContext) -> list[str]:
             kind: Literal[
                 "normal", "pinned", "scheduled", "photos", "files", "voice", "links", "calls"
             ] = "normal",
-            include: OptionalArg[list[Literal["reactions", "buttons", "read_by", "stats"]]] = None,
+            include: OptionalArg[
+                list[Literal["reactions", "buttons", "read_by", "stats", "transcript_source"]]
+            ] = None,
             reverse: OptionalArg[bool] = None,
             limit: int = 30,
             sync_to_db: bool = True,
@@ -967,7 +969,7 @@ def _read_schema_resource(db_path: Path, policy: ChatAccessPolicy) -> str:
                     "comments_count",
                     "discussion_chat_id",
                 ],
-                "transcripts": "Join on account, chat_id and msg_id. Story IDs are negative. segments_json stores provider start/end seconds and text when available. source_id identifies the Telegram document.",
+                "transcripts": "Join on account, chat_id and msg_id. Story IDs are negative. origin identifies the indexed text. telegram_text holds a second version when both exist. segments_json stores provider timings. source_id identifies the Telegram document.",
             },
             "fts_columns": list(FTS_COLUMNS),
             "fts_join": "Join messages_fts.rowid=messages.rowid or transcripts_fts.rowid=transcripts.rowid. Filter m.is_deleted=0.",

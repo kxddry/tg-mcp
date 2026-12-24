@@ -53,7 +53,10 @@ async def attach_transcripts(
     *,
     premium: bool,
     sync_to_db: bool,
+    include_source: bool,
 ) -> None:
+    if not ctx.config.transcribe.include_transcripts:
+        return
     cid = entity_id(entity)
     audio = [
         (item, media_source_id(message))
@@ -66,14 +69,22 @@ async def attach_transcripts(
 
     def load_cache() -> None:
         for item, source in audio:
-            cached = safe_mirror_call(ctx.mirror, "get_transcript", label, cid, item["id"])
+            cached = safe_mirror_call(
+                ctx.mirror,
+                "get_transcript",
+                label,
+                cid,
+                item["id"],
+                prefer_telegram=ctx.config.transcribe.priority == "telegram",
+                with_segments=False,
+            )
             if isinstance(cached, dict) and cached.get("text") and cached.get("source_id") in (None, source):
                 item["transcript"] = str(cached["text"])
+                if include_source:
+                    item["transcript_source"] = cached["origin"]
 
     await asyncio.to_thread(load_cache)
-    if not (
-        premium and ctx.config.transcribe.telegram_on_read and "media" in ctx.config.security.exposed_tools
-    ):
+    if not (premium and ctx.config.telegram_voice_enabled):
         return
     missing = [
         (item, source)
@@ -90,20 +101,28 @@ async def attach_transcripts(
     if not targets:
         return
     await _request_voice(ctx, label, client, entity, cid, targets, budget)
-    if sync_to_db:
-        for item, source in targets:
-            if "transcript" in item and source:
-                await asyncio.to_thread(
-                    safe_mirror_call,
-                    ctx.mirror,
-                    "save_transcript",
-                    label,
-                    cid,
-                    item["id"],
-                    "telegram",
-                    item["transcript"],
-                    source_id=source,
-                )
+    for item, source in targets:
+        if "transcript" not in item:
+            continue
+        origin = "telegram"
+        if sync_to_db and source:
+            external = await asyncio.to_thread(
+                safe_mirror_call,
+                ctx.mirror,
+                "save_transcript",
+                label,
+                cid,
+                item["id"],
+                "telegram",
+                item["transcript"],
+                source_id=source,
+                origin="telegram",
+            )
+            if external and ctx.config.transcribe.priority == "external":
+                item["transcript"] = external
+                origin = "external"
+        if include_source:
+            item["transcript_source"] = origin
 
 
 def _finish(item: dict[str, Any], text: str) -> None:

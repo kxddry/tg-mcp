@@ -7,7 +7,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from tg_mcp.mirror_index import (
     CHAT_FIELDS,
@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS transcripts (
     created_at TEXT,
     segments_json TEXT,
     source_id TEXT,
+    origin TEXT NOT NULL DEFAULT 'external',
+    telegram_text TEXT,
     PRIMARY KEY (account, chat_id, msg_id)
 );
 
@@ -243,6 +245,8 @@ _MIGRATION_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
     "transcripts": (
         ("segments_json", "TEXT"),
         ("source_id", "TEXT"),
+        ("origin", "TEXT NOT NULL DEFAULT 'external'"),
+        ("telegram_text", "TEXT"),
     ),
 }
 
@@ -367,6 +371,9 @@ class MirrorStore:
             with self._conn:
                 self._conn.execute("BEGIN IMMEDIATE")
                 upgrade = self._conn.execute("PRAGMA user_version").fetchone()[0] < 2
+                if rebuild_transcripts_fts:
+                    # The update trigger needs the original rows indexed before any data migration.
+                    self._conn.execute("INSERT INTO transcripts_fts(transcripts_fts) VALUES('rebuild')")
                 for table, columns in _MIGRATION_COLUMNS.items():
                     existing = {
                         row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -374,8 +381,11 @@ class MirrorStore:
                     for col_name, col_def in columns:
                         if col_name not in existing:
                             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
-                if rebuild_transcripts_fts:
-                    self._conn.execute("INSERT INTO transcripts_fts(transcripts_fts) VALUES('rebuild')")
+                    if table == "transcripts" and "origin" not in existing:
+                        # The first Premium build marked native text with the model name alone.
+                        self._conn.execute(
+                            "UPDATE transcripts SET origin='telegram' WHERE model='telegram' AND segments_json IS NULL"
+                        )
                 ensure_message_index(self._conn)
                 if upgrade:
                     repair_legacy_rows(self._conn)
@@ -1343,30 +1353,42 @@ class MirrorStore:
                 ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_transcript(self, account: str, chat_id: int, msg_id: int) -> dict[str, Any] | None:
+    def get_transcript(
+        self,
+        account: str,
+        chat_id: int,
+        msg_id: int,
+        *,
+        prefer_telegram: bool = False,
+        with_segments: bool = True,
+    ) -> dict[str, Any] | None:
         clean_account = sanitize_name(account)
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT account, chat_id, msg_id, model, text, created_at, segments_json, source_id
+                SELECT account, chat_id, msg_id, model, text, created_at, source_id, origin,
+                       CASE WHEN ? THEN segments_json END AS segments_json,
+                       CASE WHEN ? THEN telegram_text END AS telegram_text
                 FROM transcripts
                 WHERE account = ? AND chat_id = ? AND msg_id = ?
                 LIMIT 1
                 """,
-                (clean_account, int(chat_id), int(msg_id)),
+                (with_segments, prefer_telegram, clean_account, int(chat_id), int(msg_id)),
             ).fetchone()
             if row is None or not (row["text"] or "").strip():
                 return None
             raw_source_id = row["source_id"]
             clean_source_id = sanitize_name(raw_source_id) if isinstance(raw_source_id, str) else ""
+            alternate = row["telegram_text"]
             return {
                 "account": row["account"],
                 "chat_id": row["chat_id"],
                 "msg_id": row["msg_id"],
-                "model": row["model"],
-                "text": row["text"],
+                "model": "telegram" if alternate else row["model"],
+                "origin": "telegram" if alternate else row["origin"],
+                "text": alternate or row["text"],
                 "created_at": row["created_at"],
-                "segments": parse_segments_json(row["segments_json"]),
+                "segments": [] if alternate else parse_segments_json(row["segments_json"]),
                 "source_id": clean_source_id or None,
             }
 
@@ -1381,7 +1403,9 @@ class MirrorStore:
         *,
         segments: object = None,
         source_id: str | None = None,
-    ) -> None:
+        origin: Literal["external", "telegram"] = "external",
+    ) -> str | None:
+        """Store speech and return any provider text that won a race with a native request."""
         clean_account = sanitize_name(account)
         clean_model = sanitize_name(model)
         clean_text = sanitize_text(text).strip()
@@ -1392,13 +1416,32 @@ class MirrorStore:
         now = created_at or _utc_now()
         with self._lock:
             with self._conn:
+                # Keep one searchable row per message. A late Telegram reply may only
+                # fill the alternate text when the provider already saved this document.
+                if origin == "telegram":
+                    if not clean_source_id:
+                        return
+                    existing = self._conn.execute(
+                        """UPDATE transcripts SET telegram_text=?
+                           WHERE account=? AND chat_id=? AND msg_id=? AND source_id=? AND origin='external'
+                           RETURNING text""",
+                        (clean_text, clean_account, int(chat_id), int(msg_id), clean_source_id),
+                    ).fetchone()
+                    if existing is not None:
+                        return existing["text"]
                 self._conn.execute(
                     """
                     INSERT INTO transcripts (
-                        account, chat_id, msg_id, model, text, created_at, segments_json, source_id
+                        account, chat_id, msg_id, model, text, created_at, segments_json, source_id, origin
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(account, chat_id, msg_id) DO UPDATE SET
+                        telegram_text = CASE
+                            WHEN excluded.origin='external' AND excluded.source_id=transcripts.source_id
+                            THEN CASE WHEN transcripts.origin='telegram' THEN transcripts.text
+                                      ELSE transcripts.telegram_text END
+                        END,
+                        origin = excluded.origin,
                         model = excluded.model,
                         text = excluded.text,
                         created_at = excluded.created_at,
@@ -1414,8 +1457,10 @@ class MirrorStore:
                         now,
                         segments_json,
                         clean_source_id,
+                        origin,
                     ),
                 )
+        return None
 
     def set_sync_state(self, key: str, value: str, updated_at: str | None = None) -> None:
         clean_key = sanitize_name(key)

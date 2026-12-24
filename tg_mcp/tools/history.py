@@ -218,6 +218,7 @@ async def special_history(
             TranscriptBudget(timer),
             premium=getattr(rt, "is_premium", False),
             sync_to_db=sync_to_db,
+            include_source="transcript_source" in includes,
         )
         await add_details(ctx, label, client, entity, selected, entities, includes, meta)
     if sync_to_db and selected:

@@ -70,9 +70,17 @@ The default `adaptive` grid favors scene changes and removes near duplicates whi
 
 ### Optional speech recognition
 
-Set `TELEGRAM_TRANSCRIBE_ON_READ=true` to include [Telegram voice transcripts](https://core.telegram.org/api/transcribe) directly in `messages` on Premium accounts. Enable both `messages` and `media`. No provider key is needed. The server checks its cache first, then asks Telegram for up to five uncached voice messages per call across all chats and accounts. It waits up to five seconds in total. Scheduled messages and disappearing recordings are excluded.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `TELEGRAM_INCLUDE_TRANSCRIPTS` | `true` | Include one available text per message. Set `false` to skip both the cache and Telegram recognition in `messages`. Explicit `media` calls still work. |
+| `TELEGRAM_TRANSCRIBE_ON_READ` | `false` | Ask [Telegram](https://core.telegram.org/api/transcribe) for missing voice text on Premium accounts. Requires both `messages` and `media`. |
+| `TELEGRAM_TRANSCRIBE_PRIORITY` | `external` | When both versions exist, choose `external` or `telegram` for ordinary reads and untimed media calls. |
 
-Read `transcript` on each message. For `transcript_pending=true` or `transcript_skipped="limit"`, request that message again with `messages(chat=123456789,ids=[32])`. A `transcript_error` leaves the message available. Final text is cached unless you pass `sync_to_db=false`. Check `health().data.transcribe.telegram_on_read` for the switch and `is_premium` for each connected account.
+Any single matching cache entry wins regardless of priority. Priority never starts a second transcription. A `messages` read never uploads audio to the external provider. When enabled, Telegram recognition uses the account session and handles up to five uncached voice messages per call across all chats and accounts. It waits up to five seconds in total. Scheduled messages and disappearing recordings are excluded.
+
+Read `transcript` on each message. Add `include=["transcript_source"]` to see which version was selected. For `transcript_pending=true` or `transcript_skipped="limit"`, request that message again with `messages(chat=123456789,ids=[32])`. A `transcript_error` leaves the message available. Final text is cached unless you pass `sync_to_db=false`. Check `health().data.transcribe` for effective settings and `is_premium` for each connected account.
+
+Use `media(action="transcribe",chat=123456789,msg_id=32,force=true)` to request fresh external speech even with a Telegram cache hit. The response includes that fresh version. A later plain read follows your configured priority. Timed reads always use the provider version.
 
 Set `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY`, `TELEGRAM_TRANSCRIBE_OPENAI_URL` and `TELEGRAM_TRANSCRIBE_OPENAI_MODEL` for an OpenAI-compatible endpoint. A full `inspect` on speech media can send audio too. Videos send a locally extracted mono track. Silent videos still produce grids.
 

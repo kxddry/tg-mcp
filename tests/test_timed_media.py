@@ -226,3 +226,26 @@ async def test_container_offsets_align_speech_with_the_whole_video(stt, tmp_path
     assert full["segments"][0]["end"] == pytest.approx(1.5 if delay_video else 2.5, abs=0.03)
     direct = (await call_json(s, "media", dict(TIMED, force=True)))["data"]
     assert direct["segments"] == full["segments"] and len(uploads) == 2
+
+
+async def test_force_refreshes_external_and_keeps_native_only_for_same_document(stt):
+    srv, ctx, client, uploads, response = stt
+    ctx.config = replace(ctx.config, transcribe=replace(ctx.config.transcribe, priority="telegram"))
+    ctx.mirror.save_transcript(
+        "main", 101, 20, "telegram", "native", source_id="document:20", origin="telegram"
+    )
+    assert (await call_json(srv, "media", TARGET))["data"]["transcript"] == "native"
+    assert not uploads
+    segments = response.pop("segments")
+    forced = (await call_json(srv, "media", dict(TARGET, force=True)))["data"]
+    assert not forced["cached"] and forced["transcript"] == "first second"
+    response["segments"] = segments
+    assert (await call_json(srv, "media", TIMED))["data"]["segments"] == [FIRST, SECOND]
+    assert (await call_json(srv, "media", dict(TARGET, action="inspect")))["data"]["transcript"] == "native"
+    assert len(uploads) == 2
+
+    client.messages_by_chat[101][0].media.document.id = 21
+    response["text"] = "replacement"
+    assert (await call_json(srv, "media", TARGET))["data"]["transcript"] == "replacement"
+    assert ctx.mirror.get_transcript("main", 101, 20, prefer_telegram=True)["text"] == "replacement"
+    assert len(uploads) == 3

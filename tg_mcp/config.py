@@ -58,6 +58,12 @@ class TranscribeConfig:
     auto_chats: frozenset[tuple[str, int, int | None]] = frozenset()
     timed_model: str = ""
     telegram_on_read: bool = False
+    priority: str = "external"
+    include_transcripts: bool = True
+
+    def __post_init__(self) -> None:
+        if self.priority not in {"external", "telegram"}:
+            raise ValueError("TELEGRAM_TRANSCRIBE_PRIORITY must be external or telegram.")
 
     @property
     def timestamp_model(self) -> str | None:
@@ -147,6 +153,14 @@ class AppConfig:
 
     def tool_name(self, canonical: str) -> str:
         return f"{self.tool_prefix}{canonical}"
+
+    @property
+    def telegram_voice_enabled(self) -> bool:
+        return (
+            self.transcribe.include_transcripts
+            and self.transcribe.telegram_on_read
+            and {"messages", "media"} <= self.security.registered_tools
+        )
 
     def protected_files(self) -> frozenset[Path]:
         """Reserve private files and SQLite sidecars before opening any state stores."""
@@ -455,7 +469,9 @@ def load_config(
     )
 
     transcribe = TranscribeConfig(
+        include_transcripts=_parse_bool(merged.get("TELEGRAM_INCLUDE_TRANSCRIPTS"), default=True),
         telegram_on_read=_parse_bool(merged.get("TELEGRAM_TRANSCRIBE_ON_READ")),
+        priority=merged.get("TELEGRAM_TRANSCRIBE_PRIORITY", "").strip().lower() or "external",
         auto_chats=_parse_auto_chats(merged.get("TG_MIRROR_AUTO_STT"), account_labels),
         engine=merged.get("TELEGRAM_TRANSCRIBE_ENGINE", "openai").strip().lower() or "openai",
         api_url=merged.get("TELEGRAM_TRANSCRIBE_OPENAI_URL", "https://api.openai.com/v1").strip().rstrip("/"),

@@ -400,3 +400,29 @@ def test_mirror_save_replace_without_segments_empty_protection_and_fts(tmp_path:
         assert tr_corrupt["text"] == "Финальная смета утверждена"
         assert tr_corrupt["segments"] == []
         assert tr_corrupt["source_id"] is None
+
+
+def test_premium_cache_migrates_once_keeps_one_fts_hit_and_prunes_both(tmp_path):
+    db_path = tmp_path / "premium.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.executescript("""
+            CREATE TABLE transcripts (
+                account TEXT, chat_id INTEGER, msg_id INTEGER, model TEXT, text TEXT, created_at TEXT,
+                segments_json TEXT, source_id TEXT, PRIMARY KEY(account, chat_id, msg_id)
+            );
+            INSERT INTO transcripts VALUES ('main', 1, 2, 'telegram', 'native', '2020-01-01', NULL, 'document:2');
+        """)
+    with MirrorStore(db_path) as store:
+        assert store.get_transcript("main", 1, 2)["origin"] == "telegram"
+        # Provider model names are user-configurable, including the name of the native service.
+        store.save_transcript("main", 1, 2, "telegram", "provider", "2020-01-01", source_id="document:2")
+    with MirrorStore(db_path) as store:
+        assert store.get_transcript("main", 1, 2)["origin"] == "external"
+        assert store.get_transcript("main", 1, 2, prefer_telegram=True)["text"] == "native"
+        with sqlite3.connect(db_path) as db:
+            assert db.execute(
+                "SELECT text FROM transcripts_fts WHERE transcripts_fts MATCH 'native OR provider'"
+            ).fetchall() == [("provider",)]
+            db.execute("INSERT INTO transcripts_fts(transcripts_fts, rank) VALUES('integrity-check', 1)")
+        store.prune_old(retention_days=1)
+        assert store.get_transcript("main", 1, 2, prefer_telegram=True) is None
