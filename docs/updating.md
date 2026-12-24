@@ -108,9 +108,9 @@ For rollback, stop the server. Reinstall the previous tag in a clean environment
 
 ## After uninstalling
 
-The [uninstaller](../README.md#uninstall) leaves uv, Python, your shell profile and MCP client settings in place. Reinstalling lets you reuse the existing login. To retire the account on this machine, follow these steps.
+The [uninstaller](../README.md#uninstall) leaves uv, Python, your shell profile and Telegram data in place. It uses the local npm cache to clean up matching entries recorded by setup. T3 Code cleanup requires a fresh approval. Manually edited, unrecognized or unavailable client entries stay in place. Reinstalling lets you reuse the existing login. To retire the account on this machine, follow these steps.
 
-1. Remove the `telegram` server from each client. End its session in Telegram under **Settings › Devices**. Repeat for each configured account.
+1. Remove any remaining `telegram` entries from your clients. End its session in Telegram under **Settings › Devices**. Repeat for each configured account.
 2. Check `~/.config/tg-mcp` (Windows `$HOME\.config\tg-mcp`). The default files include `.env`, account sessions and `data/`. Check any custom session, mirror, watch, audit and download paths in your configuration. Keep backups private.
 3. If you want to delete local data, close all copies of the server first. Review the folder for unrelated files and remove only the files you intend to discard. Include SQLite sidecars next to their databases. Deleting a session file alone leaves the Telegram authorization active.
 

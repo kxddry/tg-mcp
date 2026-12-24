@@ -61,10 +61,23 @@ curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bas
 The [PowerShell](install.ps1) and [Bash](install.sh) scripts handle [uv](https://docs.astral.sh/uv/), Python and the verified release archive automatically. Git is optional. Your shell profile stays unchanged.
 
 1. **Sign in.** Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Use your phone number or scan the terminal QR code in Telegram under **Settings › Devices › Link Desktop Device**.
-2. **Choose a client.** Keep the default stdio setup for one client. Use [shared HTTP](docs/deployment.md#streamable-http) for several. The wizard checks your files offline and prints the settings to copy.
-3. **Connect.** Your client can read all your cloud chats unless you [limit access](#permissions) first. After connecting, try asking your agent the following.
+2. **Choose a client.** Pick your app or choose **More clients via add-mcp**. Keep stdio for one client. Use [shared HTTP](docs/deployment.md#streamable-http) for several.
+3. **Connect.** Check the target and confirm to add `telegram`. Your client can read all cloud chats unless you [limit access](#permissions) first. Reconnect it and try asking your agent the following.
 
 > Who’s waiting for a reply on Telegram? Skip muted chats and quote each unanswered question.
+
+<details>
+<summary>Automatic setup for 28 clients and T3 Code</summary>
+
+[add-mcp](https://github.com/neon-solutions/add-mcp#supported-agents) supplies the client list, config paths and formats, including Codex, Cursor, Claude Code, Claude Desktop, VS Code and OpenCode. Setup checks the existing file before adding a single user-level entry. It uses Node.js and npm if available, otherwise uv supplies a temporary runtime. Choose **Print all built-in examples** to skip registration.
+
+**T3 Code** uses its own MCP tools. Open T3 Code on the same machine and enable the `t3` command. Choose **T3 Code** and approve **Full access** in the browser to let setup manage the environment's servers. Setup requests revocation of this grant after the change. Start a new agent session. See [T3 Code permissions](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#approve-access-and-permissions).
+
+Run `tg-mcp setup --list-clients` to see IDs, `tg-mcp setup --connect codex` to register one or `tg-mcp setup --disconnect codex` to remove its unchanged entry. T3 Code needs interactive approval. If another server uses the name `telegram`, review the existing entry before retrying.
+
+With shared HTTP, start the server using the printed command. Each registered client launches `tg-mcp proxy`, which reads the token from your private environment file and connects to the loopback server. Only the server opens your Telegram session.
+
+</details>
 
 <details>
 <summary>Preview, skip sign-in or select a client</summary>
@@ -88,7 +101,7 @@ curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bas
 
 Repeat the original [install command](#install) and press Enter to continue setup. If tg-mcp is on your PATH, `tg-mcp setup` also works. To turn off colors, set `NO_COLOR=1`.
 
-**Older releases without `setup`** use the original login and stdio instructions. Rerun the installer without the skip flag. It keeps your existing version and credentials, except for the [Windows preview upgrade](#updates).
+**Already installed?** Rerunning the installer keeps your existing version and credentials, except for the [Windows preview upgrade](#updates). [Update to 1.7.0](#updates) to get automatic client registration.
 
 </details>
 
@@ -183,7 +196,7 @@ Using the Windows preview? Run the [PowerShell installer](#install) once more to
 
 Run the **same [install command](#install)**, choose **2** and confirm with **y**. Pressing Enter at the confirmation cancels removal. **Your configuration, sessions and message history stay on disk.**
 
-Disconnect stdio clients and stop managed services first. The installer can stop a single registered standalone HTTP server. It removes the verified uv tool and launcher.
+Disconnect stdio clients and stop managed services first. The installer can stop a single registered standalone HTTP server. It removes client entries it created if they still match, then removes the verified uv tool and launcher. T3 Code asks for approval again.
 
 <details>
 <summary>Direct uninstall for scripts and automation</summary>
@@ -204,7 +217,7 @@ curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bas
 
 </details>
 
-Remove the `telegram` entry from your MCP client. To revoke access, end the matching session in Telegram under **Settings › Devices**. [Review the remaining private files](docs/updating.md#after-uninstalling) before deleting anything.
+Review manually added or changed entries and any cleanup warnings. To revoke access, end the matching session in Telegram under **Settings › Devices**. [Review the remaining private files](docs/updating.md#after-uninstalling) before deleting anything.
 
 ## Development
 

@@ -2,6 +2,23 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.7.0 (2026-12-24)
+
+### One command for setup and removal
+
+Run the [installer](https://github.com/kxddry/tg-mcp#install) from any folder on Windows, macOS or Linux. It handles uv and Python, installs the stable archive without requiring Git, and verifies the launcher. Repeat the same command to resume setup or uninstall. Removing the tool keeps your Telegram sessions, configuration and message history.
+
+### Connect your MCP client
+
+- Sign in with a phone code or scan the QR code in the terminal. `tg-mcp setup` checks your files offline before offering to register the client.
+- Choose from 28 clients supported by [add-mcp](https://github.com/neon-solutions/add-mcp) or use the dedicated T3 Code integration. T3 Code requires browser approval with Full access. Setup requests revocation when it finishes.
+- Use `tg-mcp setup --list-clients`, `--connect codex` or `--disconnect codex` to manage individual connections. Setup leaves conflicting entries untouched. Uninstall only cleans up matching entries it created.
+- For a shared local HTTP server, registered clients launch a stdio proxy. The bearer token stays in your private environment file.
+
+### Upgrading
+
+[Back up your data](https://github.com/kxddry/tg-mcp/blob/v1.7.0/docs/updating.md#before-installing), disconnect stdio clients, then run `tg-mcp update --apply` and `tg-mcp setup`. Stop HTTP servers on 1.6.0 or earlier before updating. Existing manual client registrations stay in place.
+
 ## 1.6.1 (2026-12-24)
 
 ### Upgrading from 1.6.0
