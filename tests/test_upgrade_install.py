@@ -12,6 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tg_mcp.updates import REPOSITORY
+
 PROJECT = """\
 [project]
 name = "tg-mcp"
@@ -127,10 +129,10 @@ def test_upgrade_running_launcher(tmp_path, launcher, unused_tcp_port):
         return result.stdout.decode("utf-8").strip()
 
     package = source / "tg_mcp"
-    package.mkdir(parents=True)
-    for module in ("cli.py", "cli_update.py", "config.py", "updates.py", "lifecycle.py"):
-        shutil.copy(Path(__file__).parents[1] / "tg_mcp" / module, package)
-    if launcher == "http":
+    shutil.copytree(
+        Path(__file__).parents[1] / "tg_mcp", package, ignore=shutil.ignore_patterns("__pycache__")
+    )
+    if launcher in {"http", "uv-tool"}:
         (package / "server.py").write_text("def build_server(cfg): return cfg, None\n")
         (package / "transport.py").write_text(HTTP_APP)
     (source / ".gitignore").write_text(".venv/\n.env\n__pycache__/\n")
@@ -195,3 +197,55 @@ async def fetch_latest():
     else:
         receipt = tomllib.loads((tools / "tg-mcp/uv-receipt.toml").read_text(encoding="utf-8"))
         assert receipt["tool"]["requirements"][0]["git"].endswith(f"?rev={target}")
+        if launcher == "uv-tool":
+            _installer_round_trip(source, work, env, run, executable, unused_tcp_port)
+
+
+def _installer_round_trip(source, home, env, run, executable, port):
+    """Uninstall an updated tool, then reinstall from the local tag with the original session."""
+    windows = os.name == "nt"
+    script = Path(__file__).parents[1] / ("install.ps1" if windows else "install.sh")
+    local = home / script.name
+    local.write_text(
+        script.read_text(encoding="utf-8").replace(REPOSITORY, source.as_uri()), encoding="utf-8"
+    )
+    env.update(HOME=str(home), USERPROFILE=str(home), UV_PYTHON_INSTALL_DIR=run("uv", "python", "dir"))
+    env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), env["PATH"]))
+    config = home / ".config/tg-mcp"
+    config.mkdir(parents=True)
+    (config / ".env").write_text(
+        "TELEGRAM_API_ID=1\nTELEGRAM_API_HASH=test\nTELEGRAM_SESSION_NAME=personal\n"
+    )
+    session = config / "personal.session"
+    session.write_bytes(b"keep")
+
+    def installer(*args):
+        if windows:
+            return run(
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", local, *args, cwd=home
+            )
+        return run("/bin/bash", local, *args, cwd=home)
+
+    remove = "-Uninstall" if windows else "--uninstall"
+    args = [executable, "serve", "--env-file", config / ".env", "--transport=http", f"--port={port}"]
+    server = subprocess.Popen(args, cwd=home, env=env, stdin=subprocess.DEVNULL)
+    try:
+        with httpx.Client(transport=httpx.HTTPTransport(retries=6), trust_env=False) as client:
+            url = f"http://127.0.0.1:{port}/healthz"
+            client.get(url).raise_for_status()
+            assert "Would remove" in installer(remove, "-DryRun" if windows else "--dry-run")
+            client.get(url).raise_for_status()
+        assert executable.is_file()
+        assert "Uninstalled" in installer(remove)
+        assert server.wait(timeout=5) == 0
+        assert (home / "events").read_text().splitlines() == ["start 20.0.0", "stop 20.0.0"]
+    finally:
+        if server.poll() is None:
+            server.terminate()
+            server.wait(timeout=5)
+    assert not executable.exists()
+    assert "already absent" in installer(remove)
+    output = installer("-Client" if windows else "--client", "t3-code")
+    assert "Verified tg-mcp 20.0.0" in output and "## T3 Code" in output
+    assert "## Cursor" not in output and session.read_bytes() == b"keep"
+    assert "Keeping tg-mcp 20.0.0" in installer("-NoSetup" if windows else "--no-setup")

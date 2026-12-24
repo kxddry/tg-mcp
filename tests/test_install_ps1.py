@@ -36,6 +36,11 @@ def main():
         return
     with (home / "calls").open("a", encoding="utf-8") as log:
         print(name, *args, file=log)
+    if name == "uv" and args == ["tool", "uninstall", "--quiet", "--offline", "--no-config", "tg-mcp"]:
+        if not os.environ.get("LEAVE_TOOL"):
+            (bin_dir / "tg-mcp.exe").unlink()
+            shutil.rmtree(tools / "tg-mcp")
+        return
     if name == "uv":
         assert args[:2] == ["tool", "install"]
         prefix = tools / "tg-mcp"
@@ -47,7 +52,11 @@ def main():
         (prefix / "version").write_text(os.environ["VERSION"])
     elif name == "tg-mcp" and args == ["--version"]:
         print("tg-mcp", (tools / "tg-mcp/version").read_text())
-    elif name != "tg-mcp" or args[0] not in ("config", "doctor"):
+    elif name == "tg-mcp" and args == ["--help"]:
+        print(os.environ.get("HELP_TEXT", "legacy"))
+    elif name == "tg-mcp" and args == ["stop"]:
+        return int(os.environ.get("STOP_EXIT", 0))
+    elif name != "tg-mcp" or args[0] not in ("config", "doctor", "setup"):
         return 2
 """
 
@@ -88,12 +97,14 @@ def installer(tmp_path, request):
         encoding="utf-8",
     )
 
-    def run(*, refs=REFS, version="1.10.0", no_setup=False):
+    def run(options="", *, refs=REFS, version="1.10.0", no_setup=False, **env):
         calls = home / "calls"
         calls.write_text("")
         source = "Get-Content -Raw -LiteralPath $env:INSTALLER"
+        if no_setup:
+            options += " -NoSetup"
         command = (
-            f"& ([scriptblock]::Create(({source}))) -NoSetup" if no_setup else f"{source} | Invoke-Expression"
+            f"& ([scriptblock]::Create(({source}))) {options}" if options else f"{source} | Invoke-Expression"
         )
         result = subprocess.run(
             [shell, "-NoProfile", "-NonInteractive", "-Command", command],
@@ -111,6 +122,7 @@ def installer(tmp_path, request):
                 "INSTALLER": str(SCRIPT),
                 "REFS": refs,
                 "VERSION": version,
+                **env,
             },
         )
         return result, calls.read_text(encoding="utf-8").splitlines()
@@ -134,11 +146,16 @@ def test_select_stable_windows_release_and_preserve_config(installer):
     assert not config.parent.exists()
     result, calls = run()
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp --version"]
+    assert calls == ["tg-mcp --version", "tg-mcp --help"]
     config.write_text("TELEGRAM_API_HASH=keep-me\n")
     result, calls = run()
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp --version", "tg-mcp doctor --offline", "tg-mcp config --mode stdio"]
+    assert calls == [
+        "tg-mcp --version",
+        "tg-mcp --help",
+        "tg-mcp doctor --offline",
+        "tg-mcp config --mode stdio",
+    ]
     assert config.read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert "keep-me" not in result.stdout + result.stderr
 
@@ -148,7 +165,9 @@ def test_windows_installer_rejects_bad_release(installer):
     result, calls = run(refs="bad\trefs/tags/v1.10.0\n")
     assert result.returncode and not calls
     result, calls = run(version="1.9.9")
-    assert result.returncode and calls[-1] == "tg-mcp --version"
+    assert result.returncode
+    assert calls[-2:] == ["tg-mcp --version", "uv tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert run(no_setup=True)[0].returncode == 0
 
 
 def test_windows_installer_rejects_pre_windows_tags(installer):
@@ -183,7 +202,7 @@ def test_windows_installer_migrates_preview_once(installer, no_setup):
         "tg-mcp --version",
         f"uv tool install --quiet --no-config --python 3.13 git+https://github.com/kxddry/tg-mcp@{SHA}",
     ]
-    setup = [] if no_setup else ["tg-mcp doctor --offline", "tg-mcp config --mode stdio"]
+    setup = [] if no_setup else ["tg-mcp --help", "tg-mcp doctor --offline", "tg-mcp config --mode stdio"]
     assert calls[2:] == ["tg-mcp --version", *setup]
     assert (config / ".env").read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert (config / "personal.session").read_bytes() == b"keep-me"
@@ -241,3 +260,62 @@ def test_windows_installer_rejects_foreign_or_missing_launcher(installer):
     launcher.unlink()
     result, calls = run()
     assert result.returncode and not calls
+
+
+def test_standalone_installers_use_identical_receipt_checks():
+    bash = SCRIPT.with_name("install.sh").read_text(encoding="utf-8")
+    powershell = SCRIPT.read_text(encoding="utf-8")
+    check = bash.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    assert check == powershell.split("$check = @'\n", 1)[1].split("\n'@", 1)[0]
+
+
+def test_preview_and_client_selection(installer):
+    home, run = installer
+    result, calls = run("-DryRun -Client Codex", refs="")
+    assert result.returncode == 0 and not calls
+    assert "codex" in result.stdout and "Would install" in result.stdout
+    assert not (home / ".config").exists()
+    assert not (home / "tools").exists()
+    result, calls = run("-Client T3-Code", HELP_TEXT="  setup    Sign in")
+    assert result.returncode == 0, result.stderr
+    assert calls[-1] == "tg-mcp setup --client t3-code"
+    result, calls = run("-Client codex -Uninstall")
+    assert result.returncode and not calls
+
+
+def test_uninstall_stops_only_on_apply_and_preserves_personal_data(installer):
+    home, run = installer
+    assert run(no_setup=True)[0].returncode == 0
+    prefix = home / "tools/tg-mcp"
+    (prefix / ".tg-mcp-runtime").mkdir()
+    config = home / ".config/tg-mcp"
+    config.mkdir(parents=True)
+    (config / ".env").write_text("private-api-key")
+    (config / "personal.session").write_bytes(b"session")
+    result, calls = run("-Uninstall -DryRun", refs="")
+    assert result.returncode == 0 and not calls and "Would remove" in result.stdout
+    result, calls = run("-Uninstall", refs="", STOP_EXIT="1")
+    assert result.returncode and calls == ["tg-mcp stop"] and prefix.exists()
+    result, calls = run("-Uninstall", refs="", LEAVE_TOOL="1")
+    assert result.returncode and "Uninstalled" not in result.stdout and prefix.exists()
+    result, calls = run("-Uninstall", refs="")
+    assert result.returncode == 0, result.stderr
+    assert calls == ["tg-mcp stop", "uv tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert "Uninstalled" in result.stdout and "private-api-key" not in result.stdout
+    assert not prefix.exists() and not (home / "bin/tg-mcp.exe").exists()
+    assert (config / ".env").read_text() == "private-api-key"
+    assert (config / "personal.session").read_bytes() == b"session"
+    result, calls = run("-Uninstall", refs="")
+    assert result.returncode == 0 and "already absent" in result.stdout and not calls
+
+
+def test_uninstall_protects_the_preview_and_foreign_paths(installer):
+    home, run = installer
+    receipt = install_preview(home)
+    original = receipt.read_text(encoding="utf-8")
+    receipt.write_text(original.replace("tg-mcp.exe", "other.exe"), encoding="utf-8")
+    result, calls = run("-Uninstall")
+    assert result.returncode and not calls and receipt.is_file()
+    receipt.write_text(original, encoding="utf-8")
+    result, calls = run("-Uninstall", refs="")
+    assert result.returncode == 0 and calls == ["uv tool uninstall --quiet --offline --no-config tg-mcp"]

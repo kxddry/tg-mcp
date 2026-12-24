@@ -227,11 +227,11 @@ def stop_server(directory: Path, *, for_update: bool = True) -> Launch | None:
     if not active:
         return None
     if len(active) != 1:
-        raise LifecycleError("Several servers use this installation. Stop them individually before updating.")
+        raise LifecycleError("Several servers use this installation. Stop them individually and try again.")
     state = active[0]
     entry = json.loads(state.read_text(encoding="utf-8"))
     if entry["transport"] == "stdio":
-        raise LifecycleError("Disconnect the stdio client before updating. Reconnect it afterwards.")
+        raise LifecycleError("Disconnect the stdio client to stop its server, then try again.")
     if entry["transport"] != "http":
         raise LifecycleError("Use your service manager to stop and start this server.")
     if not state.with_suffix(".ready").is_file():

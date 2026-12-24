@@ -59,6 +59,10 @@ jobs:
           $stable = & $command --version
           if ($LASTEXITCODE -or !$stable) { throw 'Could not verify the installed version' }
           Write-Host $stable
+          & .\install.ps1 -Uninstall -DryRun
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Preview removed the launcher' }
+          & .\install.ps1 -Uninstall
+          if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the launcher behind' }
 
           # An existing preview cannot update its own running exe. Exercise the
           # one-time migration with a real uv receipt in a separate tool directory.
@@ -71,6 +75,7 @@ jobs:
           if ((& $exe --version) -ne 'tg-mcp 1.5.0') { throw 'Expected the Windows preview' }
           & .\install.ps1 -NoSetup
           if ((& $exe --version) -ne $stable) { throw 'The preview did not upgrade to stable' }
+          & .\install.ps1 -Uninstall
 
   check:
     name: Lint, Typecheck & Test
@@ -99,17 +104,18 @@ jobs:
       - name: Typecheck (ty)
         run: uv run ty check tg_mcp
 
-      - name: Install video tools
+      - name: Check installer and video tools
         run: |
           set -euo pipefail
-          if ! command -v ffprobe || ! command -v ffmpeg; then
-            # Only Ubuntu supplies FFmpeg. Ignore unrelated runner repositories for this step.
+          if ! command -v ffprobe || ! command -v ffmpeg || ! command -v shellcheck; then
+            # Use the Ubuntu packages and ignore unrelated runner repositories.
             sources=/etc/apt/sources.list.d/ubuntu.sources
             [[ -s "$sources" ]]
             apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
             sudo apt-get "${apt_options[@]}" update
-            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg shellcheck
           fi
+          shellcheck install.sh
           ffmpeg -version
           ffprobe -version
 
