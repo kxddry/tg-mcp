@@ -1,7 +1,7 @@
 """Run the Windows installer with offline stand-ins for Git, uv and the Telegram CLI."""
 
+import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +13,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "install.ps1"
 SHELLS = ["powershell.exe", "pwsh.exe"] if os.name == "nt" else ["pwsh"]
 SHA = "a3" * 20
+PREVIEW = "30d5ed091cfa73a05832025de9cc1e866d5942f1"
 REFS = f"{SHA}\trefs/tags/v1.10.0\n"
 
 # Reuse the installed entry point so even the stubs are native Windows executables.
@@ -37,9 +38,15 @@ def main():
         print(name, *args, file=log)
     if name == "uv":
         assert args[:2] == ["tool", "install"]
-        shutil.copy(tools / "tg-mcp/Scripts/tg-mcp.exe", bin_dir)
+        prefix = tools / "tg-mcp"
+        if prefix.exists():
+            shutil.copy(home / "package/uv-receipt.toml", prefix)
+        else:
+            shutil.copytree(home / "package", prefix, symlinks=True)
+        shutil.copy(prefix / "Scripts/tg-mcp.exe", bin_dir)
+        (prefix / "version").write_text(os.environ["VERSION"])
     elif name == "tg-mcp" and args == ["--version"]:
-        print("tg-mcp", os.environ["VERSION"])
+        print("tg-mcp", (tools / "tg-mcp/version").read_text())
     elif name != "tg-mcp" or args[0] not in ("config", "doctor"):
         return 2
 """
@@ -59,7 +66,7 @@ def installer(tmp_path, request):
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "cli.py").write_text(STUB)
-    prefix = home / "tools/tg-mcp"
+    prefix = home / "package"
     scripts = prefix / "Scripts"
     if os.name == "nt":
         venv.create(prefix, with_pip=False)
@@ -73,8 +80,12 @@ def installer(tmp_path, request):
     for binary in ("git.exe", "uv.exe"):
         (other / binary).write_bytes(b"Should not run")
         (other / binary).chmod(0o700)
+    executable = json.dumps(str(commands / "tg-mcp.exe"))
     (prefix / "uv-receipt.toml").write_text(
-        '[tool]\nrequirements = [{name="tg-mcp", git="https://github.com/kxddry/tg-mcp?rev=abc"}]\n'
+        f'[tool]\nrequirements = [{{ name = "tg-mcp", git = "https://github.com/kxddry/tg-mcp?rev={SHA}" }}]\n'
+        'python = "3.13"\n'
+        f'entrypoints = [{{ name = "tg-mcp.exe", install-path = {executable}, from = "tg-mcp" }}]\n',
+        encoding="utf-8",
     )
 
     def run(*, refs=REFS, version="1.10.0", no_setup=False):
@@ -140,22 +151,100 @@ def test_windows_installer_rejects_bad_release(installer):
     assert result.returncode and calls[-1] == "tg-mcp --version"
 
 
-def test_windows_installer_avoids_pre_windows_tag(installer):
+def test_windows_installer_rejects_pre_windows_tags(installer):
+    _, run = installer
+    refs = f"{SHA}\trefs/tags/v1.5.99\n{SHA}\trefs/tags/v1.6.0-rc.1\n"
+    result, calls = run(refs=refs, no_setup=True)
+    assert result.returncode and not calls
+
+
+def test_preview_before_first_windows_release(installer):
     _, run = installer
     result, calls = run(refs=f"{SHA}\trefs/tags/v1.5.0\n", version="1.5.0", no_setup=True)
     assert result.returncode == 0, result.stderr
-    target = calls[0].rsplit("@", 1)[1]
-    assert re.fullmatch("[0-9a-f]{40}", target) and target != SHA
-    assert "Windows preview" in result.stdout
+    assert calls[0].endswith(f"@{PREVIEW}")
 
 
-def test_windows_installer_rejects_foreign_launcher_and_source(installer):
+def install_preview(home, revision=PREVIEW, version="1.5.0"):
+    prefix = home / "tools/tg-mcp"
+    shutil.copytree(home / "package", prefix, symlinks=True)
+    shutil.copy(prefix / "Scripts/tg-mcp.exe", home / "bin")
+    (prefix / "version").write_text(version)
+    receipt = prefix / "uv-receipt.toml"
+    receipt.write_text(receipt.read_text(encoding="utf-8").replace(SHA, revision), encoding="utf-8")
+    return receipt
+
+
+@pytest.mark.parametrize("no_setup", [True, False])
+def test_windows_installer_migrates_preview_once(installer, no_setup):
     home, run = installer
-    (home / "bin/tg-mcp.exe").write_bytes(b"other")
+    install_preview(home)
+    config = home / ".config/tg-mcp"
+    config.mkdir(parents=True)
+    (config / ".env").write_text("TELEGRAM_API_HASH=keep-me\n")
+    (config / "personal.session").write_bytes(b"keep-me")
+    refs = f"{SHA}\trefs/tags/v1.6.0\n"
+    result, calls = run(refs=refs, version="1.6.0", no_setup=no_setup)
+    assert result.returncode == 0, result.stderr
+    assert calls[:2] == [
+        "tg-mcp --version",
+        f"uv tool install --quiet --no-config --python 3.13 git+https://github.com/kxddry/tg-mcp@{SHA}",
+    ]
+    setup = [] if no_setup else ["tg-mcp doctor --offline", "tg-mcp config --mode stdio"]
+    assert calls[2:] == ["tg-mcp --version", *setup]
+    assert (config / ".env").read_text() == "TELEGRAM_API_HASH=keep-me\n"
+    assert (config / "personal.session").read_bytes() == b"keep-me"
+    assert "keep-me" not in result.stdout + result.stderr
+    result, calls = run(no_setup=True)
+    assert result.returncode == 0, result.stderr
+    assert calls == ["tg-mcp --version"]
+    assert "Keeping tg-mcp 1.6.0" in result.stdout
+
+
+@pytest.mark.parametrize(("revision", "version"), [(SHA, "1.5.0"), (PREVIEW, "1.6.0")])
+def test_windows_installer_keeps_non_preview(installer, revision, version):
+    home, run = installer
+    install_preview(home, revision, version)
+    result, calls = run(no_setup=True)
+    assert result.returncode == 0, result.stderr
+    assert calls == ["tg-mcp --version"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("kxddry", "other"),
+        (" }]", ' }, { name = "extra" }]'),
+        ('git = "', 'extras = ["custom"], git = "'),
+        ('python = "3.13"', 'python = "3.14"'),
+        ("[tool]", '[tool.options]\nresolution = "lowest"\n[tool]'),
+        ('tg-mcp.exe", from', 'another.exe", from'),
+        ('from = "tg-mcp"', 'from = "other"'),
+    ],
+)
+def test_windows_installer_rejects_customized_preview(installer, before, after):
+    home, run = installer
+    receipt = install_preview(home)
+    receipt.write_text(receipt.read_text(encoding="utf-8").replace(before, after, 1), encoding="utf-8")
     result, calls = run()
     assert result.returncode and not calls
-    shutil.copy(home / "tools/tg-mcp/Scripts/tg-mcp.exe", home / "bin")
-    receipt = home / "tools/tg-mcp/uv-receipt.toml"
-    receipt.write_text(receipt.read_text().replace("kxddry", "other"))
+
+
+def test_windows_installer_avoids_dependency_overrides(installer, monkeypatch):
+    home, run = installer
+    install_preview(home)
+    monkeypatch.setenv("UV_OVERRIDE", "custom.txt")
+    result, calls = run()
+    assert result.returncode and calls == ["tg-mcp --version"]
+
+
+def test_windows_installer_rejects_foreign_or_missing_launcher(installer):
+    home, run = installer
+    install_preview(home)
+    launcher = home / "bin/tg-mcp.exe"
+    launcher.write_bytes(b"other")
+    result, calls = run()
+    assert result.returncode and not calls
+    launcher.unlink()
     result, calls = run()
     assert result.returncode and not calls

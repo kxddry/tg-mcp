@@ -36,6 +36,9 @@ param([switch]$NoSetup)
     }
 
     function Install-Release {
+        if ($env:UV_CONSTRAINT -or $env:UV_OVERRIDE -or $env:UV_EXCLUDE -or $env:UV_BUILD_CONSTRAINT) {
+            throw 'Clear uv dependency overrides before running this installer.'
+        }
         $number = '(?:0|[1-9][0-9]{0,8})'
         $pattern = "^(\S+)\s+refs/tags/v($number\.$number\.$number)(\^\{\})?$"
         $tags = @{}
@@ -47,16 +50,17 @@ param([switch]$NoSetup)
             }
         }
         $latest = $tags.Keys | Sort-Object -Descending | Select-Object -First 1
-        if (-not $latest) { throw "No stable release found at $repo." }
+        # Keep fresh installs working until the first Windows tag is visible.
+        if ($latest -eq [version]'1.5.0') {
+            if (Test-Path -LiteralPath $exe) { return }
+            $tags[$latest] = '30d5ed091cfa73a05832025de9cc1e866d5942f1'
+            Write-Host "Using the Windows preview."
+        } elseif (-not $latest -or $latest -lt [version]'1.6.0') {
+            throw "Windows requires a stable tg-mcp release at or above v1.6.0."
+        }
         $commit = $tags[$latest]
         if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid commit for v$latest." }
 
-        # The v1.5.0 tag predates native Windows support. Retire this pin at the next release.
-        if ($latest -le [version]'1.5.0') {
-            $commit = '30d5ed091cfa73a05832025de9cc1e866d5942f1'
-            $latest = [version]'1.5.0'
-            Write-Host "Using the Windows preview at $commit."
-        }
         Write-Host "Installing tg-mcp v$latest"
         Invoke-Checked $uv @('tool', 'install', '--quiet', '--no-config', '--python', '3.13', "git+$repo@$commit")
         if ((Invoke-Checked $exe @('--version')) -cne "tg-mcp $latest") {
@@ -64,29 +68,43 @@ param([switch]$NoSetup)
         }
     }
 
-    function Confirm-ExistingTool {
-        $prefix = Join-Path (Invoke-Checked $uv @('tool', 'dir')) 'tg-mcp'
+    function Test-WindowsPreview {
         # uv copies Windows launchers. Check both the copy and the source before login.
         $check = @'
 import filecmp, pathlib, sys, tomllib
 exe, root, repo = sys.argv[1:]
-root = pathlib.Path(root)
+exe, root = pathlib.Path(exe), pathlib.Path(root)
 with (root / 'uv-receipt.toml').open('rb') as f:
-    requirements = tomllib.load(f)['tool']['requirements']
-if not any(r.get('name') == 'tg-mcp' and r.get('git', '').split('?')[0].removesuffix('.git') == repo
-           for r in requirements):
+    tool = tomllib.load(f)['tool']
+requirements = tool['requirements']
+if len(requirements) != 1 or set(requirements[0]) != {'name', 'git'}:
+    sys.exit('Refusing to change a customized uv installation.')
+requirement = requirements[0]
+source, _, revision = requirement['git'].partition('?')
+if requirement['name'] != 'tg-mcp' or source.removesuffix('.git') != repo:
     sys.exit('The existing tg-mcp tool is from a different source.')
-if not filecmp.cmp(root / 'Scripts/tg-mcp.exe', exe, shallow=False):
+original = root / 'Scripts/tg-mcp.exe'
+if (not exe.is_file() or exe.is_symlink() or not original.is_file() or original.is_symlink()
+        or not filecmp.cmp(original, exe, shallow=False)):
     sys.exit('The existing tg-mcp.exe does not match the uv tool.')
+# Only the original Windows installer used this revision as its 1.5.0 preview.
+if revision == 'rev=30d5ed091cfa73a05832025de9cc1e866d5942f1':
+    entries = tool.get('entrypoints', [])
+    if (set(tool) != {'requirements', 'python', 'entrypoints'} or tool['python'] != '3.13'
+            or len(entries) != 1 or pathlib.Path(entries[0]['install-path']) != exe
+            or entries[0].get('name') not in (exe.stem, exe.name)
+            or entries[0].get('from', 'tg-mcp') != 'tg-mcp'):
+        sys.exit('Refusing to change a customized uv installation.')
+    print('preview')
 '@
-        Invoke-Checked (Join-Path $prefix 'Scripts/python.exe') @('-IS', '-c', $check, $exe, $prefix, $repo)
+        $kind = Invoke-Checked $python @('-IS', '-c', $check, $exe, $prefix, $repo)
+        return $kind -ceq 'preview'
     }
 
     function Connect-Telegram {
         # Python 3.13 creates a private directory on Windows with mode 0700.
-        $prefix = Join-Path (Invoke-Checked $uv @('tool', 'dir')) 'tg-mcp'
         $mkdir = 'import pathlib, sys; pathlib.Path(sys.argv[1]).mkdir(0o700, parents=True, exist_ok=True)'
-        Invoke-Checked (Join-Path $prefix 'Scripts/python.exe') @('-IS', '-c', $mkdir, $config)
+        Invoke-Checked $python @('-IS', '-c', $mkdir, $config)
         Push-Location -LiteralPath $config
         try {
             if (-not (Test-Path -LiteralPath '.env')) {
@@ -112,11 +130,18 @@ if not filecmp.cmp(root / 'Scripts/tg-mcp.exe', exe, shallow=False):
         $env:GIT_TERMINAL_PROMPT = '0'
         $uv = Get-Uv
         $bin = Invoke-Checked $uv @('tool', 'dir', '--bin')
+        $prefix = Join-Path (Invoke-Checked $uv @('tool', 'dir')) 'tg-mcp'
+        $python = Join-Path $prefix 'Scripts/python.exe'
         $exe = Join-Path $bin 'tg-mcp.exe'
-        if (Test-Path -LiteralPath $exe) {
-            Confirm-ExistingTool
+        if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $prefix)) {
+            $preview = Test-WindowsPreview
             $installed = Invoke-Checked $exe @('--version')
-            Write-Host "Keeping $installed. Run tg-mcp update to check for updates."
+            if ($preview -and $installed -is [string] -and $installed -ceq 'tg-mcp 1.5.0') {
+                Write-Host 'Upgrading the Windows preview.'
+                Install-Release
+            } else {
+                Write-Host "Keeping $installed. Run tg-mcp update to check for updates."
+            }
         } else {
             Install-Release
         }
