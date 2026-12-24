@@ -1,4 +1,4 @@
-"""Guided setup for the per-user installation. Never edit an MCP client's files."""
+"""Guided setup for the per-user installation and optional client registration."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import os
 import sys
-from contextlib import chdir
+from contextlib import ExitStack, chdir
 from pathlib import Path
 
 from rich.console import Console
@@ -14,6 +14,7 @@ from rich.highlighter import JSONHighlighter
 from rich.text import Text
 from telethon import errors
 
+from tg_mcp import registration
 from tg_mcp.cli_wizard import (
     SUPPORTED_CLIENTS,
     ConfigMode,
@@ -32,7 +33,8 @@ _CLIENT_NAMES = {
     "cursor": "Cursor",
     "codex": "Codex",
     "t3-code": "T3 Code",
-    "all": "All clients",
+    "more": "More clients via add-mcp",
+    "all": "Print all built-in examples",
 }
 
 
@@ -43,7 +45,7 @@ def _step(console: Console, index: int, title: str) -> None:
 
 
 def _client_choice(console: Console) -> str:
-    clients = (*SUPPORTED_CLIENTS, "all")
+    clients = (*SUPPORTED_CLIENTS, "more", "all")
     for number, name in enumerate(clients, 1):
         console.print(Text.assemble((f"      {number}   ", _ACCENT), _CLIENT_NAMES[name]))
     console.print()
@@ -55,6 +57,73 @@ def _client_choice(console: Console) -> str:
             if reply in {str(number), name, _CLIENT_NAMES[name].lower()}:
                 return name
         console.print(f"      Choose a number from 1 to {len(clients)}.", style="yellow")
+
+
+def _show_clients(console: Console, clients: dict[str, registration.Client]) -> list[registration.Client]:
+    ordered = sorted(clients.values(), key=lambda client: (not client.detected, client.title.lower()))
+    for i, client in enumerate(ordered, 1):
+        console.print(
+            Text.assemble(
+                (f"      {i:2}  ", _ACCENT),
+                client.title,
+                (f"   {client.id}", "dim"),
+                ("   detected" if client.detected else "", _SUCCESS),
+            )
+        )
+    return ordered
+
+
+def _register(console: Console, client_id: str, mode: ConfigMode, env_file: Path, *, confirm: bool) -> bool:
+    if mode == "http":
+        from tg_mcp.cli_proxy import proxy_target
+
+        try:
+            proxy_target(env_file)
+        except ValueError as exc:
+            raise registration.RegistrationError(
+                "Automatic HTTP setup requires a loopback server and token configured in .env."
+            ) from exc
+    with ExitStack() as stack:
+        spec = registration.server_spec(env_file, mode)
+        driver = None
+        if client_id == "t3-code":
+            from tg_mcp.registration_t3 import t3_client
+
+            client = t3_client(spec)
+            console.print("      T3 Code will ask for Full access to register the server.")
+        else:
+            console.print("      Loading add-mcp…", style="dim")
+            driver = stack.enter_context(registration.registry())
+            clients = driver.clients(spec)
+            if client_id == "more" and confirm:
+                options = _show_clients(console, clients)
+                while True:
+                    reply = (
+                        console.input(Text("      Client number or id [cancel]  ", style="bold"))
+                        .strip()
+                        .lower()
+                    )
+                    if not reply:
+                        return False
+                    if reply in clients:
+                        client_id = reply
+                        break
+                    if reply.isdecimal() and 1 <= int(reply) <= len(options):
+                        client_id = options[int(reply) - 1].id
+                        break
+            if client_id not in clients:
+                raise registration.RegistrationError("Unknown client. Run tg-mcp setup --list-clients.")
+            client = clients[client_id]
+            console.print(f"      {client.path}", soft_wrap=True)
+        if confirm:
+            answer = console.input(Text(f"      Add telegram to {client.title}? [Y/n]  ", style="bold"))
+            if answer.strip().lower() not in ("", "y", "yes"):
+                return False
+        status = registration.change(env_file, client, mode, remove=False, registry=driver)
+        action = "Already configured" if status == "present" else "Added telegram"
+        console.print(f"      {action} in {client.title}.", style=_SUCCESS)
+        console.print("      Reconnect the client, then ask your agent to check Telegram health.")
+        return True
 
 
 def _checks(console: Console, report: DoctorReport, env_file: Path) -> ConfigMode | None:
@@ -89,7 +158,7 @@ def _checks(console: Console, report: DoctorReport, env_file: Path) -> ConfigMod
     return "http" if details["transport"] == "http" and details["http_token_configured"] else "stdio"
 
 
-def _setup(console: Console, client: str | None, env_file: Path) -> int:
+def _setup(console: Console, client: str | None, env_file: Path, *, connect: bool = False) -> int:
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     directory = env_file.parent
     _step(console, 1, "Telegram")
@@ -102,6 +171,8 @@ def _setup(console: Console, client: str | None, env_file: Path) -> int:
     if env_file.is_file():
         console.print(f"      Using {env_file}", soft_wrap=True)
     elif not interactive:
+        if connect:
+            raise registration.RegistrationError("Sign in with tg-mcp setup before connecting a client.")
         console.print("      Installed. Finish signing in from a terminal with")
         console.print(f"      tg-mcp setup{' --client ' + client if client else ''}", style=_ACCENT)
         return 0
@@ -147,13 +218,25 @@ def _setup(console: Console, client: str | None, env_file: Path) -> int:
     if not client:
         client = _client_choice(console) if interactive else "all"
     if mode == "http":
-        console.print("      Start one shared server. Use the private token from your .env in the client.")
+        console.print("      Start one shared server. Automatic connections read the token from .env.")
         console.print(
             f"      tg-mcp serve --transport http --env-file {_shell_quote(str(env_file))}", soft_wrap=True
         )
     else:
         console.print("      Use one stdio client at a time. It starts the server for you.")
     console.print()
+
+    if client != "all" and (interactive or connect):
+        try:
+            if _register(console, client, mode, env_file, confirm=not connect):
+                return 0
+        except registration.RegistrationError as exc:
+            if connect or client == "more":
+                raise
+            console.print(f"      {exc}", style="yellow")
+            console.print("      You can also use the settings below.")
+        if client == "more":
+            return 0
 
     # Soft wrapping leaves long commands and JSON values intact when copied.
     snippet = render_client_config(client, mode=mode, env_file=env_file)
@@ -174,13 +257,36 @@ def run_setup_cli(argv: list[str]) -> int:
         description="Sign in once, check ~/.config/tg-mcp offline and print the client settings.",
         allow_abbrev=False,
     )
-    parser.add_argument("--client", choices=(*SUPPORTED_CLIENTS, "all"), help="Skip the client picker.")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--client", choices=(*SUPPORTED_CLIENTS, "all"), help="Skip the client picker.")
+    action.add_argument("--list-clients", action="store_true", help="List supported client IDs.")
+    action.add_argument("--connect", metavar="ID", help="Register one client without the picker.")
+    action.add_argument(
+        "--disconnect", metavar="ID", help="Remove an owned entry. Use all for every owned entry."
+    )
     args = parser.parse_args(argv)
+    if args.connect in ("all", "more", ""):
+        parser.error("--connect needs a single client ID")
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb"
     console = Console(color_system="auto" if color else None, markup=False, emoji=False, highlight=False)
     env_file = Path.home() / ".config" / "tg-mcp" / ".env"
     try:
-        return _setup(console, args.client, env_file)
+        if args.list_clients:
+            with registration.registry() as driver:
+                _show_clients(console, driver.clients(registration.server_spec(env_file, "stdio")))
+            console.print("          T3 Code   t3-code   native MCP")
+            return 0
+        if args.disconnect is not None:
+            results = registration.disconnect(env_file, args.disconnect)
+            if not results:
+                console.print("      No managed connections.")
+            for name, result in results:
+                console.print(f"      {name}  /  {result}")
+            return int(any(status not in {"removed", "absent", "unmanaged"} for _, status in results))
+        return _setup(console, args.connect or args.client, env_file, connect=args.connect is not None)
+    except registration.RegistrationError as exc:
+        console.print(f"      {exc}", style="red")
+        return 1
     except (KeyboardInterrupt, EOFError):
         console.print("\n      Setup paused. Run tg-mcp setup to continue.")
         return 130

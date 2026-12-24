@@ -230,6 +230,14 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 $null = Test-Tool
             }
         }
+        if (Test-Path -LiteralPath (Join-Path $config 'clients.json') -PathType Leaf) {
+            Write-Note 'Disconnect client entries created by this installation if still unchanged'
+            if (!$DryRun) {
+                try { Invoke-Checked $exe @('setup', '--disconnect', 'all') }
+                catch { Write-Note 'Review remaining client entries after removal.' }
+                $null = Test-Tool
+            }
+        }
         if ($DryRun) {
             Write-Note "Would remove these paths with uv"
             Write-Host "      $exe"
@@ -240,7 +248,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
         Uninstall-UvTool
         Write-OK 'Uninstalled tg-mcp'
         Write-Host
-        Write-Host '      Remove the telegram entry from your MCP client.'
+        Write-Host '      Remove any manually added telegram entries from your clients.'
         Write-Host '      To revoke access, end this session in Telegram > Settings > Devices.'
     }
 

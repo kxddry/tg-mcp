@@ -19,10 +19,11 @@ from tg_mcp.config import AppConfig, load_config
 logger = logging.getLogger(__name__)
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-_SUBCOMMANDS = frozenset({"serve", "stop", "setup", "init", "auth", "doctor", "config", "update"})
+_SUBCOMMANDS = frozenset({"serve", "stop", "proxy", "setup", "init", "auth", "doctor", "config", "update"})
 _SUBCOMMAND_HELP = """subcommands:
   setup    Sign in, check the installation and connect an MCP client
   serve    Run the MCP server (default when invoked without a subcommand)
+  proxy    Connect a stdio client to your local authenticated HTTP server
   stop     Gracefully stop a standalone HTTP server from this installation
   init     Interactive Telegram login wizard and .env setup
   auth     Alias for init (add or re-authenticate an account)
@@ -194,7 +195,7 @@ def main(argv: list[str] | None = None) -> None:
     tokens = list(sys.argv[1:]) if argv is None else list(argv)
 
     # Windows pipes use the active code page by default. Keep paths and release notes intact.
-    if sys.platform == "win32" and tokens and tokens[0] in _SUBCOMMANDS - {"serve"}:
+    if sys.platform == "win32" and tokens and tokens[0] in _SUBCOMMANDS - {"serve", "proxy"}:
         for stream in (sys.stdout, sys.stderr):
             reconfigure = getattr(stream, "reconfigure", None)
             if reconfigure and not stream.isatty():
@@ -203,6 +204,11 @@ def main(argv: list[str] | None = None) -> None:
     if tokens and tokens[0] in _SUBCOMMANDS:
         subcmd = tokens[0]
         rest = tokens[1:]
+        if subcmd == "proxy":
+            from tg_mcp.cli_proxy import run_proxy_cli
+
+            run_proxy_cli(rest)
+            return
         if subcmd == "serve":
             parser = build_parser(prog="tg-mcp serve")
             args = parser.parse_args(rest)

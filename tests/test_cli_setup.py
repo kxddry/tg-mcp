@@ -79,7 +79,12 @@ def test_failed_checks_stop_before_client_setup(home, capsys, damage):
 
 
 def test_interactive_login_and_selection(home, monkeypatch):
-    answers = iter(["1234", "qr", "n", "invalid", "T3 Code"])
+    from tg_mcp import registration_t3
+
+    answers = iter(["1234", "qr", "n", "invalid", "T3 Code", "n"])
+    monkeypatch.setattr(
+        registration_t3.subprocess, "check_output", lambda *a, **k: b'{"url":"http://localhost:3000/mcp"}'
+    )
     stream = io.StringIO()
     console = Console(file=stream, force_terminal=True, width=80, markup=False, highlight=False)
     monkeypatch.setattr(

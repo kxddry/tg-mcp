@@ -306,6 +306,7 @@ def test_uninstall_stops_only_on_apply_and_preserves_personal_data(installer):
     config.mkdir(parents=True)
     (config / ".env").write_text("private-api-key")
     (config / "personal.session").write_bytes(b"session")
+    (config / "clients.json").write_text("{}")
     result, calls = run("-Uninstall -DryRun", refs="")
     assert result.returncode == 0 and not calls and "Would remove" in result.stdout
     result, calls = run("-Uninstall", refs="", STOP_EXIT="1")
@@ -314,7 +315,11 @@ def test_uninstall_stops_only_on_apply_and_preserves_personal_data(installer):
     assert result.returncode and "Uninstalled" not in result.stdout and prefix.exists()
     result, calls = run("-Uninstall", refs="")
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp stop", "uv tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert calls == [
+        "tg-mcp stop",
+        "tg-mcp setup --disconnect all",
+        "uv tool uninstall --quiet --offline --no-config tg-mcp",
+    ]
     assert "Uninstalled" in result.stdout and "private-api-key" not in result.stdout
     assert not prefix.exists() and not (home / "bin/tg-mcp.exe").exists()
     assert (config / ".env").read_text() == "private-api-key"

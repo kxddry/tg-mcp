@@ -943,10 +943,12 @@ name = "tg-mcp"
 version = "1.6.1"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "cachetools" },
     { name = "defusedxml" },
     { name = "filelock" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "packaging" },
     { name = "pillow" },
@@ -958,6 +960,7 @@ dependencies = [
     { name = "segno" },
     { name = "starlette" },
     { name = "telethon" },
+    { name = "tomlkit" },
     { name = "uvicorn" },
 ]
 
@@ -972,10 +975,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.8,<5" },
     { name = "cachetools", specifier = ">=6.2,<8" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "filelock", specifier = ">=4.7,<5" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "packaging", specifier = ">=25.0" },
     { name = "pillow", specifier = ">=13.0.0" },
@@ -987,6 +992,7 @@ requires-dist = [
     { name = "segno", specifier = ">=1.6,<2" },
     { name = "starlette", specifier = ">=1.10.0" },
     { name = "telethon", specifier = ">=1.46.0" },
+    { name = "tomlkit", specifier = ">=0.13,<1" },
     { name = "uvicorn", specifier = ">=0.57.0" },
 ]
 
@@ -997,6 +1003,15 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "ruff", specifier = ">=0.17.0" },
     { name = "ty", specifier = ">=1.4.0" },
+]
+
+[[package]]
+name = "tomlkit"
+version = "0.15.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/85/4a7c68111c057a6498f5bc721ef93b388b420bb31d7020759f18a5f0c2ec/tomlkit-0.15.3.tar.gz", hash = "sha256:b3c3020ec1a4bd469d12e31fb4da938e7f6ba758cdbec3fd9047db63120eaf81", size = 204435, upload-time = "2026-11-24T07:21:10.422Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl", hash = "sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1", size = 55467, upload-time = "2026-11-24T07:21:11.239Z" },
 ]
 
 [[package]]

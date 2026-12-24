@@ -6,5 +6,7 @@
 !CHANGELOG.md
 !LICENSE
 !tg_mcp/*.py
+!tg_mcp/add_mcp/*.json
+!tg_mcp/add_mcp/*.mjs
 !tg_mcp/CHANGELOG.md
 !tg_mcp/tools/*.py

@@ -13,6 +13,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  TEST_ADD_MCP: '1'
+
 jobs:
   windows:
     name: Windows

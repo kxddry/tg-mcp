@@ -46,6 +46,9 @@ dependencies = [
     "filelock>=4.7,<5",
     "rich>=14,<16",
     "segno>=1.6,<2",
+    "tomlkit>=0.13,<1",
+    "httpx2>=2.18,<3",
+    "anyio>=4.8,<5",
 ]
 
 [project.urls]

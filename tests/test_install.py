@@ -217,7 +217,14 @@ def test_uninstall_preserves_accounts_and_database(tmp_path):
     prefix = tmp_path / "tools/tg-mcp"
     (prefix / ".tg-mcp-runtime").mkdir()
     data = tmp_path / ".config/tg-mcp"
-    for name in (".env", "personal.session", "data/mirror.sqlite3", "data/mirror.sqlite3-wal", "other.txt"):
+    for name in (
+        ".env",
+        "personal.session",
+        "data/mirror.sqlite3",
+        "data/mirror.sqlite3-wal",
+        "other.txt",
+        "clients.json",
+    ):
         item = data / name
         item.parent.mkdir(parents=True, exist_ok=True)
         item.write_bytes(b"keep-me")
@@ -230,10 +237,10 @@ def test_uninstall_preserves_accounts_and_database(tmp_path):
     assert prefix.exists()
     result, calls = install(tmp_path, "--uninstall", refs="")
     assert result.returncode == 0, result.stderr
-    assert calls == ["stop", "tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert calls == ["stop", "setup --disconnect all", "tool uninstall --quiet --offline --no-config tg-mcp"]
     assert "Uninstalled" in result.stdout and "keep-me" not in result.stdout
     assert not prefix.exists() and not (tmp_path / "tool bin/tg-mcp").is_symlink()
-    assert [p.read_bytes() for p in data.rglob("*") if p.is_file()] == [b"keep-me"] * 5
+    assert [p.read_bytes() for p in data.rglob("*") if p.is_file()] == [b"keep-me"] * 6
     result, calls = install(tmp_path, "--uninstall")
     assert result.returncode == 0 and not calls
 

@@ -202,6 +202,17 @@ remove_tool() {
             verify_tool
         fi
     fi
+    if [[ -f "$config/clients.json" ]]; then
+        note "Disconnect client entries created by this installation if still unchanged"
+        if ! "$dry_run"; then
+            if [[ -t 1 ]] && ( : </dev/tty ) 2>/dev/null; then
+                "$exe" setup --disconnect all </dev/tty || note "Review remaining client entries after removal."
+            else
+                "$exe" setup --disconnect all </dev/null || note "Review remaining client entries after removal."
+            fi
+            verify_tool
+        fi
+    fi
     if "$dry_run"; then
         note "Would remove these paths with uv"
         printf '      %s\n      %s\n' "$exe" "$prefix"
@@ -210,7 +221,7 @@ remove_tool() {
     note "Removing the launcher and its uv environment"
     uninstall_uv_tool
     success "Uninstalled tg-mcp"
-    printf '\n      Remove the telegram entry from your MCP client.\n'
+    printf '\n      Remove any manually added telegram entries from your clients.\n'
     printf '      To revoke access, end this session in Telegram > Settings > Devices.\n'
 }
 
