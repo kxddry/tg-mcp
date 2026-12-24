@@ -4,8 +4,9 @@ import json
 import re
 from pathlib import Path
 
-from PIL import Image
+from defusedxml.ElementTree import parse
 
+from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_batch_tools import _make_dialog, _make_msg, _make_user
 from tests.test_tools import call_json, make_env
 from tg_mcp import __version__
@@ -19,16 +20,44 @@ GUIDE = (ROOT / "docs" / "guide.md").read_text()
 EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", GUIDE, re.S)]
 
 
-def test_readme_uses_the_release_and_example_frames():
+def test_readme_installs_current_release():
     assert f"uv tool install git+https://github.com/kxddry/tg-mcp@v{__version__}" in README
-    data = json.loads((ROOT / "docs/assets/inspect.json").read_text())
-    with Image.open(ROOT / "docs/assets/inspect.jpg") as sheet:
-        assert sheet.size == (data["width"], data["height"])
-        assert sheet.format == "JPEG"
-        sheet.verify()
-    assert len(data["frame_manifest"]) == data["frames"]
-    assert data["frame_manifest"][1]["timecode"] in README
-    assert data["transcribe_skipped"] == "no_audio"
+
+
+async def test_readme_folder_demo(tmp_path):
+    server, ctx, client = make_env(tmp_path, exposed_spec="read-only")
+    maya = _make_user(101, "Maya")
+    client.entities[maya.id] = maya
+    spec = b"# Storage\n\nfiles.folder_id ON DELETE SET NULL"
+    doc = _make_doc_msg(44, maya.id, mime_type="text/markdown", size=len(spec), filename="storage.md")
+    client.media_bytes[doc.id] = spec
+    client.messages_by_chat[-202] = [
+        _make_msg(41, -202, "If I delete a folder, do the files go too?", sender=maya),
+    ]
+    client.messages_by_chat[maya.id] = [
+        _make_msg(42, maya.id, "About that folder question.", sender=maya),
+        _make_msg(43, maya.id, "Keep them. They should show up in All Files.", sender=maya),
+        _make_msg(doc.id, maya.id, "", sender=maya, media=doc.media),
+    ]
+    try:
+        (example,) = re.findall(r"```json\n(.*?)\n```", README, re.S)
+        search, context, inspection = [
+            await call_json(server, call["name"], call["arguments"]) for call in json.loads(example)
+        ]
+        dm, question = search["data"]["results"]
+        anchor, decision, attachment = context["data"]["messages"]
+        assert dm["id"] == anchor["id"] and dm["chat_id"] == maya.id
+        assert question["chat_id"] == -202 and decision["sender"] == "Maya"
+        filename = attachment["media"]["filename"]
+        assert filename == inspection["data"]["media"]["filename"] == "storage.md"
+        assert inspection["data"]["text"] == spec.decode()
+        rule = inspection["data"]["text"].splitlines()[-1]
+        diagram = "".join(parse(ROOT / "docs/assets/decision.svg").getroot().itertext())
+        assert question["text"] in diagram and decision["text"] in diagram and rule in diagram
+        assert "ON DELETE SET NULL" in README
+        print(f"\nTeam chat   {question['text']}\nMaya · DM   {decision['text']}\n{filename}  {rule}")
+    finally:
+        ctx.mirror.close()
 
 
 def test_local_document_links_resolve():
