@@ -53,6 +53,8 @@ def installer(tmp_path, request):
     home = tmp_path / "Test пользователь"
     commands = home / "bin"
     commands.mkdir(parents=True)
+    other = home / "Other tools"
+    other.mkdir()
     package = home / "tg_mcp"
     package.mkdir()
     (package / "__init__.py").touch()
@@ -67,6 +69,10 @@ def installer(tmp_path, request):
     launcher = Path(sys.executable).with_name("tg-mcp.exe" if os.name == "nt" else "tg-mcp")
     for destination in (commands / "git.exe", commands / "uv.exe", scripts / "tg-mcp.exe"):
         shutil.copy(launcher, destination)
+    # Windows commonly has more than one Git or uv executable on PATH.
+    for binary in ("git.exe", "uv.exe"):
+        (other / binary).write_bytes(b"Should not run")
+        (other / binary).chmod(0o700)
     (prefix / "uv-receipt.toml").write_text(
         '[tool]\nrequirements = [{name="tg-mcp", git="https://github.com/kxddry/tg-mcp?rev=abc"}]\n'
     )
@@ -89,7 +95,7 @@ def installer(tmp_path, request):
             env={
                 **os.environ,
                 "USERPROFILE": str(home),
-                "PATH": str(commands) + os.pathsep + os.environ["PATH"],
+                "PATH": os.pathsep.join((str(commands), str(other), os.environ["PATH"])),
                 "PYTHONPATH": str(home),
                 "INSTALLER": str(SCRIPT),
                 "REFS": refs,

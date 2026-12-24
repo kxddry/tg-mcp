@@ -13,7 +13,7 @@ param([switch]$NoSetup)
     }
 
     function Get-Uv {
-        $command = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue
+        $command = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($command) { return $command.Source }
 
         $bin = Join-Path $env:USERPROFILE '.local/bin'
@@ -103,7 +103,7 @@ if not filecmp.cmp(root / 'Scripts/tg-mcp.exe', exe, shallow=False):
         }
     }
 
-    $git = (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+    $git = (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if (-not $git) { throw 'Install Git for Windows and run the installer again.' }
     $oldEncoding, $oldPython, $oldPrompt = [Console]::OutputEncoding, $env:PYTHONUTF8, $env:GIT_TERMINAL_PROMPT
     try {
