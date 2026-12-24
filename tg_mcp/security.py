@@ -6,11 +6,13 @@ import hmac
 import os
 import re
 import stat
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
 
 from tg_mcp.config import SecurityConfig
+from tg_mcp.lifecycle import RUNTIME_DIR
 from tg_mcp.models import TgMcpError
 
 if os.name == "nt":
@@ -142,6 +144,7 @@ class PathSandbox:
     def __init__(
         self, roots: Iterable[Path], download_subdir: str = "", *, protected: Iterable[Path] = ()
     ) -> None:
+        self._runtime = (Path(sys.prefix) / RUNTIME_DIR).resolve()
         self._protected = frozenset(p.resolve() for p in protected)
         self._roots: tuple[Path, ...] = tuple(Path(r).expanduser().resolve() for r in roots)
         self._download_subdir = download_subdir.strip().strip("/")
@@ -155,10 +158,10 @@ class PathSandbox:
 
     def check_transfer(self, resolved: Path, info: os.stat_result | None = None) -> None:
         """Block server state even when a transfer root also contains private files."""
-        if resolved in self._protected:
+        if resolved.is_relative_to(self._runtime) or resolved in self._protected:
             raise TgMcpError("PROTECTED_FILE", "Server state cannot be transferred.")
         if info is not None and info.st_nlink > 1:
-            for path in self._protected:
+            for path in (*self._protected, *self._runtime.glob("*.json")):
                 try:
                     if os.path.samestat(info, path.stat()):
                         raise TgMcpError("PROTECTED_FILE", "Server state cannot be transferred.")

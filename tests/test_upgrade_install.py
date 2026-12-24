@@ -9,6 +9,7 @@ import sysconfig
 import tomllib
 from pathlib import Path
 
+import httpx
 import pytest
 
 PROJECT = """\
@@ -29,12 +30,86 @@ module-root = ""
 """
 
 
-@pytest.mark.parametrize("launcher", ["git", "uv-tool"] + (["private"] if os.name == "nt" else []))
-def test_upgrade_running_launcher(tmp_path, launcher):
-    kind = "uv-tool" if launcher == "private" else launcher
+HTTP_APP = """\
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from tg_mcp import __version__
+
+def create_http_app(cfg, http):
+    @asynccontextmanager
+    async def lifespan(app):
+        with Path("events").open("a") as log:
+            print("start", __version__, file=log, flush=True)
+            yield
+            print("stop", __version__, file=log)
+
+    async def health(request):
+        return JSONResponse([__version__, cfg.env_file.name, http.host, logging.getLevelName(logging.getLogger().level)])
+
+    return Starlette(routes=[Route("/healthz", health)], lifespan=lifespan)
+"""
+
+
+def _update_http(tmp_path, entry, run, env, port):
+    # The updater runs elsewhere. The new server must reuse the original cwd, config and overrides.
+    cwd = tmp_path / "server directory"
+    cwd.mkdir()
+    config = tmp_path / "account data.env"
+    config.write_text(
+        "TELEGRAM_API_ID=1\nTELEGRAM_API_HASH=test\nTELEGRAM_SESSION_NAME=test\n"
+        "TELEGRAM_MCP_HTTP_TOKEN=local-test-token\nMCP_TRANSPORT=stdio\nMCP_HOST=localhost\nMCP_PORT=0\n"
+    )
+    args = [
+        entry,
+        "serve",
+        "--env-file",
+        config,
+        "--transport=http",
+        "--host=127.0.0.1",
+        f"--port={port}",
+        "--log-level=WARNING",
+    ]
+    events = cwd / "events"
+    url = f"http://127.0.0.1:{port}/healthz"
+    with httpx.Client(transport=httpx.HTTPTransport(retries=6), trust_env=False) as client:
+        old = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+        try:
+            before = client.get(url).raise_for_status().json()
+            assert before == ["1.0.0", config.name, "127.0.0.1", "WARNING"]
+            output = run(entry, "update", "--apply", "--restart", "--json", cwd=tmp_path)
+            assert "local-test-token" not in output
+            report = json.loads(output)
+            assert report["server"] == "restarted"
+            assert old.wait(timeout=5) == 0
+            assert httpx.get(url, trust_env=False).raise_for_status().json() == ["20.0.0", *before[1:]]
+            assert events.read_text().splitlines() == ["start 1.0.0", "stop 1.0.0", "start 20.0.0"]
+        finally:
+            try:
+                run(entry, "stop", cwd=tmp_path)
+            finally:
+                if old.poll() is None:
+                    old.terminate()
+                    old.wait(timeout=5)
+        assert events.read_text().splitlines()[-1] == "stop 20.0.0"
+        return report
+
+
+@pytest.mark.parametrize("launcher", ["git", "uv-tool", "http"] + (["private"] if os.name == "nt" else []))
+def test_upgrade_running_launcher(tmp_path, launcher, unused_tcp_port):
+    kind = "git" if launcher == "git" else "uv-tool"
     source, work = tmp_path / "source", tmp_path / "work"
     tools, bin_dir = tmp_path / "tool dir", tmp_path / "tool bin"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "GIT_", "PYTHON", "VIRTUAL_ENV"))}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("UV_", "GIT_", "PYTHON", "VIRTUAL_ENV", "TG_", "MCP_", "TELEGRAM_"))
+        and k not in {"INVOCATION_ID", "NOTIFY_SOCKET", "JOURNAL_STREAM"}
+    }
     env.update(
         UV_TOOL_DIR=str(tools),
         UV_TOOL_BIN_DIR=str(bin_dir),
@@ -53,8 +128,11 @@ def test_upgrade_running_launcher(tmp_path, launcher):
 
     package = source / "tg_mcp"
     package.mkdir(parents=True)
-    for module in ("cli.py", "cli_update.py", "config.py", "updates.py"):
+    for module in ("cli.py", "cli_update.py", "config.py", "updates.py", "lifecycle.py"):
         shutil.copy(Path(__file__).parents[1] / "tg_mcp" / module, package)
+    if launcher == "http":
+        (package / "server.py").write_text("def build_server(cfg): return cfg, None\n")
+        (package / "transport.py").write_text(HTTP_APP)
     (source / ".gitignore").write_text(".venv/\n.env\n__pycache__/\n")
     (source / ".python-version").write_text(sys.executable, encoding="utf-8")
     # Share pytest's installed dependencies and substitute only the release discovery endpoint.
@@ -104,7 +182,10 @@ async def fetch_latest():
     run("git", "tag", "--no-sign", "v20.0.0")
     env["RELEASE_COMMIT"] = target
     (work / ".env").write_text("private")
-    report = json.loads(run(entry, "update", "--apply", "--json", cwd=work))
+    if launcher == "http":
+        report = _update_http(tmp_path, entry, run, env, unused_tcp_port)
+    else:
+        report = json.loads(run(entry, "update", "--apply", "--json", cwd=work))
     assert report["status"] == "updated" and report["installation"] == kind
     assert report["commit"] == target and report["current"] == "20.0.0"
     assert run(executable, "--version", cwd=work) == "tg-mcp 20.0.0"

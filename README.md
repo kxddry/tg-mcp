@@ -162,7 +162,10 @@ tg-mcp reads Telegram over MTProto and indexes messages locally in SQLite with F
 
 ## Updates
 
-Check with `tg-mcp update` or `health(check_updates=true)`. To upgrade, [back up your data](docs/updating.md#before-installing), stop the server and run `tg-mcp update --apply`. Reconnect your client when it finishes.
+Check with `tg-mcp update` or `health(check_updates=true)`. [Back up your data](docs/updating.md#before-installing), then run `tg-mcp update --apply`.
+
+- **Standalone HTTP** on `main` shuts down cleanly and asks `Launch the server now? [Y/n]` after a successful upgrade. Use `--restart` to skip the prompt. With 1.6.0 and earlier, stop and start the server yourself for the first upgrade.
+- **Stdio** clients own the server process. Disconnect before updating and reconnect afterwards.
 
 Using the Windows preview? Run the [PowerShell installer](#install) once more to switch to stable.
 

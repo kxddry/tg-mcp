@@ -76,7 +76,7 @@ The [Bash](install.sh) and [PowerShell](install.ps1) installers run from `main`.
 
 MCP cannot run the installer, even with `TELEGRAM_EXPOSED_TOOLS=all`. The local `tg-mcp update --apply` command verifies the tag target with Git and pins the commit. It checks the installed version before reporting success. On Windows it temporarily renames the running launcher so uv can replace it. A Git checkout must be clean, on `main` and able to fast-forward. A uv tool must belong to the current tool directory and use the official repository. Installing code trusts the upstream repository, GitHub, your host's Git and uv configuration and the dependency sources. Tag and commit checks do not prove publisher identity cryptographically. Use a reviewed build if you require independent provenance.
 
-Stop the server and keep a private, consistent backup before upgrading. The CLI leaves service lifecycle and rollback to the operator. Follow the [update guide](docs/updating.md).
+Keep a private, consistent backup before upgrading. The local CLI coordinates HTTP shutdown with an OS file lock and a per-process request in the installation's private `.tg-mcp-runtime` directory. Only a single standalone HTTP server can be restarted. Its registration stores launch settings and a fingerprint of shell overrides. Keep the installation outside transfer roots and writable only by trusted users. The CLI uses the verified launcher and requires the previous authentication setting if a token was configured. The MCP and HTTP APIs expose no shutdown or installation command. See the [update guide](docs/updating.md#restart-a-standalone-http-server).
 
 ## Reporting a vulnerability
 

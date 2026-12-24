@@ -510,8 +510,8 @@ class TestCliHelpers:
             "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(
-            cli_mod.uvicorn,
-            "run",
+            cli_mod,
+            "_run_http",
             lambda app, **kwargs: uvicorn_calls.append({"app": app, **kwargs}),
         )
 
@@ -565,7 +565,7 @@ class TestCliHelpers:
             "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(cli_mod, "configure_logging", lambda _: logging.INFO)
-        monkeypatch.setattr(cli_mod.uvicorn, "run", lambda app, **kwargs: None)
+        monkeypatch.setattr(cli_mod, "_run_http", lambda app, **kwargs: None)
         monkeypatch.delenv("TELEGRAM_MCP_HTTP_TOKEN", raising=False)
 
         # Non-loopback without token -> logs WARNING

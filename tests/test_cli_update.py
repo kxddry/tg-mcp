@@ -28,7 +28,7 @@ def test_check_does_not_install_and_apply_never_downgrades(monkeypatch, capsys, 
     monkeypatch.chdir(tmp_path)
     release = Release(Version(version), NEXT.commit)
     monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=release))
-    install = Mock()
+    install = Mock(return_value=None)
     monkeypatch.setattr(cli_update, "apply_release", install)
     cli.main(["update", "--check", "--json"])
     check = json.loads(capsys.readouterr().out)
@@ -138,6 +138,7 @@ def checkout(tmp_path, monkeypatch):
     git(remote, "add", ".")
     git(remote, "commit", "-m", "baseline")
     git(tmp_path, "clone", "--no-tags", str(remote), str(local))
+    (local / ".venv").mkdir()
     (local / ".env").write_text("private")
     (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="77.0.0"\n')
     git(remote, "commit", "-am", "release")
@@ -348,3 +349,68 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         assert commands[-1] == (str(executable), "--version")
     else:
         assert not installs
+
+
+@pytest.mark.parametrize(
+    "options,reply,restarted",
+    [
+        ([], "", True),
+        ([], "n", False),
+        (["--restart"], None, True),
+        (["--no-restart"], None, False),
+        (["--json"], None, True),
+        (["--json", "--no-restart"], None, False),
+    ],
+)
+def test_launch_question_after_verified_upgrade(monkeypatch, capsys, tmp_path, options, reply, restarted):
+    monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=NEXT))
+    launch = Mock()
+    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "tg-mcp", tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    prompt = Mock(return_value=reply)
+    monkeypatch.setattr("builtins.input", prompt)
+    cli.main(["update", "--apply", *options])
+    if reply is None:
+        prompt.assert_not_called()
+    else:
+        prompt.assert_called_once_with("Launch the server now? [Y/n] ")
+    assert launch.start.called is restarted
+    out = capsys.readouterr().out
+    if "--json" in options:
+        assert json.loads(out)["server"] == ("restarted" if restarted else "stopped")
+
+
+def test_install_and_restart_failures_are_distinct(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=NEXT))
+    launch = Mock()
+    launch.start.side_effect = OSError("private")
+    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "tg-mcp", tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["update", "--apply", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert exc.value.code == 1 and report["status"] == "updated"
+    assert report["server"] == "restart_failed" and "private" not in report["error"]
+
+
+def test_checkout_preflight_before_shutdown_and_sync_failure(checkout, monkeypatch):
+    local, release, _ = checkout
+    stop = Mock()
+    monkeypatch.setattr(cli_update.lifecycle, "stop_server", stop)
+    with pytest.raises(UpdateError):
+        apply_release(NEXT)
+    stop.assert_not_called()
+
+    run = cli_update._run
+
+    def fail_sync(cwd, *args, **kwargs):
+        if args[:2] == ("uv", "sync"):
+            raise UpdateError("sync failed")
+        return run(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(cli_update, "_run", fail_sync)
+    with pytest.raises(UpdateError, match="server is stopped"):
+        apply_release(release)
+    stop.assert_called_once()
+    stop.return_value.start.assert_not_called()
+    assert git(local, "rev-parse", "HEAD") == release.commit

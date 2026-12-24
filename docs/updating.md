@@ -20,7 +20,7 @@ The server shares one check across concurrent calls. It caches successes for an 
 ## Before installing
 
 1. Read the [changelog](../CHANGELOG.md). Check the configured tools and the data paths in your environment file.
-2. Disconnect stdio clients or stop the HTTP server. Keep each session under one process.
+2. Disconnect stdio clients. Stop services through their manager. For a live standalone HTTP server, use a consistent online backup or stop the server before copying its files. Keep each session under one process.
 3. Save a private backup of your configuration, session files and databases. Use the actual paths from your configuration. On Windows, after all processes have stopped, copy the entire `$HOME\.config\tg-mcp` directory, including SQLite sidecars, to a private location. Back up any custom paths separately. On macOS or Linux with the default `data/` layout and SQLite CLI, run the following.
 
 ```bash
@@ -57,7 +57,19 @@ The command returns `updated` in JSON mode only after checking the new executabl
 
 For a Git checkout, use `.\.venv\Scripts\tg-mcp.exe` on Windows or `.venv/bin/tg-mcp` on macOS and Linux in place of `tg-mcp`. The updater accepts a clean `main` branch with the official origin. It checks the annotated or lightweight tag target, verifies project metadata, fast-forwards to the selected commit and runs `uv sync --locked --inexact`. It refuses to overwrite ignored files. If Git advanced but dependency sync failed, fix the reported problem and rerun `uv sync --locked --inexact` before starting the server.
 
-For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It never starts or restarts services.
+For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It can restart a standalone HTTP server as described below.
+
+### Restart a standalone HTTP server
+
+Version 1.6.0 and earlier need one manual stop, upgrade and start. Once both the running server and updater support local shutdown, use the same OS user, installation and shell settings for the update.
+
+1. Run `tg-mcp update --apply`. The updater checks the release and installation first. If a newer release is available, it asks the running HTTP server to close. Uvicorn drains requests and the server closes Telegram sessions and SQLite stores before installation begins.
+2. After verifying the installed version, the updater asks `Launch the server now? [Y/n]`. Press Enter to start the new server in the background with the original working directory, environment file, host, port and log level. The updater waits for Uvicorn to bind. Check account connectivity with `health()`.
+3. Use `tg-mcp stop` to shut down the background server. To see logs in your terminal, run your original `tg-mcp serve` command again.
+
+Use `tg-mcp update --apply --restart` to skip the question or `--no-restart` to leave the server stopped. Scripts and `--json` default to restarting a previously running server. A stopped server stays stopped. The JSON report includes `server` when a restart was considered. Values are `restarted`, `stopped` and `restart_failed`. If installation succeeded but startup failed, the CLI reports `status="updated"` and exits 1. Check for an existing process before starting another copy after a timeout.
+
+If multiple servers share the installation, stop them separately. Stdio clients, systemd and containers manage their own processes. Use [the deployment guide](deployment.md) for those setups. If the upgrade fails after shutdown, check the installed version and dependencies before restarting.
 
 ### From 1.4 to 1.5
 

@@ -10,12 +10,12 @@ import os
 import subprocess
 import sys
 import tomllib
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tg_mcp import __version__
+from tg_mcp import __version__, lifecycle
 from tg_mcp.updates import REPOSITORY, Release, UpdateChecker, changelog
 
 _ORIGINS = {REPOSITORY, "git@github.com:kxddry/tg-mcp", "ssh://git@github.com/kxddry/tg-mcp"}
@@ -85,7 +85,7 @@ def _release_launcher(executable: Path) -> Generator[None]:
                 running.replace(executable)
 
 
-def _update_checkout(root: Path, release: Release) -> Path:
+def _update_checkout(root: Path, release: Release, stop: Callable[[], None]) -> Path:
     def git(*args: str, error: str = "Could not inspect the tg-mcp checkout.") -> str:
         return _run(root, "git", *args, error=error)
 
@@ -126,6 +126,9 @@ def _update_checkout(root: Path, release: Release) -> Path:
         raise UpdateError("The selected commit does not match the project and version.")
     if clean_main() != original:
         raise UpdateError("The checkout changed during the release check. Run the update again.")
+    stop()
+    if clean_main() != original:
+        raise UpdateError("The checkout changed during shutdown. Run the update again.")
     git(
         "merge",
         "--ff-only",
@@ -148,7 +151,7 @@ def _update_checkout(root: Path, release: Release) -> Path:
     return executable
 
 
-def _update_tool(prefix: Path, release: Release) -> Path:
+def _update_tool(prefix: Path, release: Release, stop: Callable[[], None]) -> Path:
     error = "Use the uv installation and tool directories that own this executable."
     tool_dir = Path(_run(prefix, "uv", "tool", "dir", error=error)).resolve()
     bin_dir = Path(_run(prefix, "uv", "tool", "dir", "--bin", error=error)).resolve()
@@ -196,6 +199,7 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
     if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
         raise UpdateError("The remote tag differs from the checked commit. No update applied.")
+    stop()
     with _release_launcher(launcher):
         _run(
             prefix,
@@ -212,17 +216,47 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     return executable
 
 
-def apply_release(release: Release) -> None:
+def apply_release(release: Release) -> tuple[lifecycle.Launch, Path, Path] | None:
     kind, path = _installation()
     if kind == "manual":
         raise UpdateError(_MANUAL)
+    prefix = path / ".venv" if kind == "git" else path
+    stopped = None
     try:
-        command = _update_checkout(path, release) if kind == "git" else _update_tool(path, release)
-    except (OSError, ValueError) as exc:
-        raise UpdateError("Could not verify installation metadata. " + _MANUAL) from exc
-    error = "Installation could not be verified. Check tg-mcp --version before starting."
-    if _run(path, str(command), "--version", error=error) != f"tg-mcp {release.version}":
-        raise UpdateError(error)
+        with lifecycle.maintenance(prefix) as directory:
+
+            def stop() -> None:
+                nonlocal stopped
+                stopped = lifecycle.stop_server(directory)
+
+            install = _update_checkout if kind == "git" else _update_tool
+            command = install(path, release, stop)
+            error = "Installation could not be verified. Check tg-mcp --version before starting."
+            if _run(path, str(command), "--version", error=error) != f"tg-mcp {release.version}":
+                raise UpdateError(error)
+    except (lifecycle.LifecycleError, UpdateError, OSError, ValueError, KeyError, TypeError) as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, (lifecycle.LifecycleError, UpdateError))
+            else ("Could not verify installation or server metadata. " + _MANUAL)
+        )
+        if stopped:
+            message += " The HTTP server is stopped. Check the installation before restarting it."
+        raise UpdateError(message) from exc
+    return (stopped, command, prefix) if stopped else None
+
+
+def _launch_now(restart: bool | None, as_json: bool, version: str) -> bool:
+    if restart is not None:
+        return restart
+    if as_json or not sys.stdin.isatty() or not sys.stdout.isatty():
+        return True
+    print(f"Installed tg-mcp {version}. The HTTP server is stopped.")
+    try:
+        return input("Launch the server now? [Y/n] ").strip().lower() in {"", "y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
 
 
 def run_update_cli(argv: list[str]) -> int:
@@ -236,11 +270,19 @@ def run_update_cli(argv: list[str]) -> int:
     action.add_argument(
         "--apply",
         action="store_true",
-        help="Install a newer release into this uv tool or clean main checkout. Stop the server first.",
+        help="Upgrade this installation and gracefully stop its standalone HTTP server.",
     )
     action.add_argument("--changelog", action="store_true", help="Show bundled release notes offline.")
+    parser.add_argument(
+        "--restart",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Relaunch a previously running HTTP server in the background. Prompts in a terminal, defaults to yes in scripts.",
+    )
     parser.add_argument("--json", action="store_true", help="Print a machine-readable report.")
     args = parser.parse_args(argv)
+    if args.restart is not None and not args.apply:
+        parser.error("--restart and --no-restart require --apply")
     if args.changelog:
         notes = changelog()
         print(json.dumps({"version": __version__, "changelog": notes}) if args.json else notes.rstrip())
@@ -254,16 +296,35 @@ def run_update_cli(argv: list[str]) -> int:
         result["error"] = "Could not check stable tags on GitHub. Try again later."
     elif args.apply and result["status"] == "available":
         try:
-            apply_release(checker.release)
+            pending = apply_release(checker.release)
         except UpdateError as exc:
             result["error"] = str(exc)
         else:
             result.update({"status": "updated", "previous": __version__, "current": result["latest"]})
 
+            if pending:
+                launch, executable, prefix = pending
+                result["server"] = "stopped"
+                if _launch_now(args.restart, args.json, str(checker.release.version)):
+                    try:
+                        launch.start(executable, prefix)
+                    except (lifecycle.LifecycleError, OSError) as exc:
+                        result["server"] = "restart_failed"
+                        result["error"] = (
+                            str(exc)
+                            if isinstance(exc, lifecycle.LifecycleError)
+                            else (
+                                "Could not launch the updated server. Run tg-mcp serve in the original terminal."
+                            )
+                        )
+                    else:
+                        result["server"] = "restarted"
+
     if args.json:
         print(json.dumps(result))
     else:
-        print(f"tg-mcp {result['current']} ({result['installation']})")
+        if not (result.get("server") and args.restart is None and sys.stdin.isatty() and sys.stdout.isatty()):
+            print(f"tg-mcp {result['current']} ({result['installation']})")
         if "error" in result:
             print(result["error"], file=sys.stderr)
         elif result["status"] == "available":
@@ -271,9 +332,14 @@ def run_update_cli(argv: list[str]) -> int:
             if result["installation"] == "manual":
                 print(_MANUAL)
             else:
-                print("Back up the mirror, stop the server, then run tg-mcp update --apply.")
+                print("Back up the mirror, disconnect stdio clients, then run tg-mcp update --apply.")
         elif result["status"] == "updated":
-            print(f"Updated from {result['previous']}. Start the server or reconnect your stdio client.")
+            if result.get("server") == "restarted":
+                print("HTTP server restarted in the background. Run tg-mcp stop to shut it down.")
+            elif result.get("server") == "stopped":
+                print("HTTP server left stopped.")
+            else:
+                print(f"Updated from {result['previous']}. Start the server or reconnect your stdio client.")
         elif result["status"] == "ahead":
             print(f"Ahead of the latest stable version ({result['latest']}).")
         else:

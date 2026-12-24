@@ -1225,8 +1225,8 @@ class TestCliDispatchCompatibility:
             "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(
-            cli_mod.uvicorn,
-            "run",
+            cli_mod,
+            "_run_http",
             lambda app, **kwargs: uvicorn_calls.append({"app": app, **kwargs}),
         )
 

@@ -8,19 +8,21 @@ import logging
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import uvicorn
 
-from tg_mcp import __version__
+from tg_mcp import __version__, lifecycle
 from tg_mcp.config import AppConfig, load_config
 
 logger = logging.getLogger(__name__)
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-_SUBCOMMANDS = frozenset({"serve", "init", "auth", "doctor", "config", "update"})
+_SUBCOMMANDS = frozenset({"serve", "stop", "init", "auth", "doctor", "config", "update"})
 _SUBCOMMAND_HELP = """subcommands:
   serve    Run the MCP server (default when invoked without a subcommand)
+  stop     Gracefully stop a standalone HTTP server from this installation
   init     Interactive Telegram login wizard and .env setup
   auth     Alias for init (add or re-authenticate an account)
   doctor   Run environment, config, session, DB, and connectivity checks
@@ -125,13 +127,36 @@ def _run_serve(args: argparse.Namespace) -> None:
     if transport not in ("http", "stdio"):
         raise SystemExit(f"Unsupported transport '{transport}'. Expected 'http' or 'stdio'.")
 
+    try:
+        with lifecycle.register(cfg, args.log_level) as state:
+            _serve(cfg, args, state)
+    except lifecycle.LifecycleError as exc:
+        raise SystemExit(str(exc)) from exc
+
+
+def _run_http(app: Any, *, state: Path | None, **options: Any) -> None:
+    async def check_stop() -> None:
+        # Uvicorn calls this after binding and then on its main loop.
+        if state is not None:
+            if not state.with_suffix(".ready").exists():
+                state.with_suffix(".ready").touch()
+            if state.with_suffix(".stop").exists():
+                server.should_exit = True
+
+    server = uvicorn.Server(uvicorn.Config(app, callback_notify=check_stop, timeout_notify=1, **options))
+    server.run()
+    if not server.started:
+        raise SystemExit("HTTP server startup failed.")
+
+
+def _serve(cfg: AppConfig, args: argparse.Namespace, state: Path | None) -> None:
     from tg_mcp.server import build_server
     from tg_mcp.transport import create_http_app
 
     server, _ctx = build_server(cfg)
 
     try:
-        if transport == "stdio":
+        if cfg.http.transport == "stdio":
             logger.info("Starting tg-mcp %s over stdio", __version__)
             asyncio.run(server.run_stdio_async())
             return
@@ -150,8 +175,9 @@ def _run_serve(args: argparse.Namespace) -> None:
             cfg.http.host,
             cfg.http.port,
         )
-        uvicorn.run(
+        _run_http(
             app,
+            state=state,
             host=cfg.http.host,
             port=cfg.http.port,
             log_level=args.log_level.lower(),
@@ -180,6 +206,18 @@ def main(argv: list[str] | None = None) -> None:
             parser = build_parser(prog="tg-mcp serve")
             args = parser.parse_args(rest)
             _run_serve(args)
+            return
+
+        if subcmd == "stop":
+            argparse.ArgumentParser(prog="tg-mcp stop").parse_args(rest)
+            try:
+                with lifecycle.maintenance(Path(sys.prefix).resolve()) as directory:
+                    stopped = lifecycle.stop_server(directory, for_update=False)
+            except lifecycle.LifecycleError as exc:
+                raise SystemExit(str(exc)) from exc
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise SystemExit("Could not verify local server state.") from exc
+            print("HTTP server stopped." if stopped else "No registered HTTP server is running.")
             return
 
         if subcmd == "update":
