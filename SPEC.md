@@ -18,7 +18,7 @@ The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbl
 
 `TG_UPDATE_CHECK` accepts `manual` (default), `daily` and `off`. Daily mode starts one cancellable task for startup and 24-hour checks. `updates.py` chooses the highest stable `vMAJOR.MINOR.PATCH` among the first 100 repository tags. It validates the 40-character commit ID and constructs its own links. Concurrent requests share a one-hour success cache or a five-minute failure cache per process. Completed checks publish a health resource update. Failures report `unavailable` without invalidating the rest of health.
 
-`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` upgrades a supported installation to a newer stable commit and runs the installed executable to verify the result. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
+`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` verifies a newer stable commit. On Windows it prints commands for a manual update after the launcher exits. On POSIX it installs and verifies the new version. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
 
 ## Capabilities
 
@@ -69,7 +69,7 @@ Five independent optional tools cover `draft`, `send`, `message_action`, `triage
 
 ## Mirror, migrations and coverage
 
-`config.py` checks for state file collisions before the server opens the stores. The transfer sandbox reserves those files. `storage.py` opens separate mirror and watch databases with mode `0600`, checks for incompatible tables and enables SQLite WAL, `synchronous=NORMAL` and a busy timeout. `mirror.py` serializes writes. The mirror holds `accounts`, `chats`, `topics`, `messages`, `contacts`, `drafts`, `folders`, `transcripts`, `sync_state` and two FTS5 indexes. `telegram://schema` returns actual table DDL, identity, coverage notes, metadata fields and FTS joins. `telegram://inbox` selects up to 100 non-archived dialogs with unread messages or manual marks. For forum counters it requires a complete topic snapshot from the last ten minutes.
+`config.py` checks for state file collisions before the server opens the stores. The transfer sandbox reserves those files. `storage.py` opens separate mirror and watch databases (mode `0600` on POSIX, inherited directory ACLs on Windows), checks for incompatible tables and enables SQLite WAL, `synchronous=NORMAL` and a busy timeout. `mirror.py` serializes writes. The mirror holds `accounts`, `chats`, `topics`, `messages`, `contacts`, `drafts`, `folders`, `transcripts`, `sync_state` and two FTS5 indexes. `telegram://schema` returns actual table DDL, identity, coverage notes, metadata fields and FTS joins. `telegram://inbox` selects up to 100 non-archived dialogs with unread messages or manual marks. For forum counters it requires a complete topic snapshot from the last ten minutes.
 
 `mirror_index.py` defines additive columns and the external-content `messages_fts` index. A transactional upgrade repairs legacy bot flags, forum topics, stale coverage and empty speech entries. It rebuilds the index and its synchronization triggers when required. Reopening the same version preserves valid progress. Old rows cannot distinguish hidden edits, missing poll data or an unseen earlier message from loss of information. Fetching a new snapshot replaces stale fields. Sparse updates preserve omitted metadata.
 

@@ -25,6 +25,10 @@ def test_readme_uses_the_installer():
     url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh"
     assert f"curl -fsSL {url} | bash\n" in README
     assert f"curl -fsSL {url} | bash -s -- --no-setup" in README
+    windows_url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1"
+    assert f"Invoke-RestMethod {windows_url} | Invoke-Expression" in README
+    assert f"$installer = Invoke-RestMethod {windows_url}" in README
+    assert "& ([scriptblock]::Create($installer)) -NoSetup" in README
 
 
 async def test_readme_folder_demo(tmp_path):

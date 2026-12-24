@@ -21,7 +21,7 @@ The server shares one check across concurrent calls. It caches successes for an 
 
 1. Read the [changelog](../CHANGELOG.md). Check the configured tools and the data paths in your environment file.
 2. Disconnect stdio clients or stop the HTTP server. Keep each session under one process.
-3. Save a private backup of your configuration, session files and databases. Use the actual paths from your configuration. For example, from a directory with the default `data/` layout and the SQLite CLI installed, run the following.
+3. Save a private backup of your configuration, session files and databases. Use the actual paths from your configuration. On Windows, after all processes have stopped, copy the entire `$HOME\.config\tg-mcp` directory, including SQLite sidecars, to a private location. Back up any custom paths separately. On macOS or Linux with the default `data/` layout and SQLite CLI, run the following.
 
 ```bash
 set -euo pipefail
@@ -40,7 +40,11 @@ This example copies only the databases. Keep backup directories outside all tran
 
 ## Install from 1.3 onward
 
-For a standalone `uv tool` install, use the same OS user and tool directories as the original installation.
+Use the same OS user and tool directories as the original installation.
+
+On Windows, run `tg-mcp update`, then `tg-mcp update --apply` in PowerShell. When a new version is available, the second command checks the target commit and prints the commands to run after it exits. It returns a nonzero status because Windows can lock the running launcher. Run the printed commands, then check `tg-mcp doctor --offline --env-file "$HOME\.config\tg-mcp\.env"`. For a checkout use `.\.venv\Scripts\tg-mcp.exe`.
+
+On macOS or Linux, run the following.
 
 ```bash
 tg-mcp update
@@ -90,7 +94,7 @@ For rollback, stop the server. Reinstall the previous tag in a clean environment
 
 ## Publishing a stable version
 
-1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile and the [changelog](../CHANGELOG.md) in sync. The [installer](../install.sh) selects the newest stable tag automatically. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.
+1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile and the [packaged changelog](../tg_mcp/CHANGELOG.md) in sync. Both [Bash](../install.sh) and [PowerShell](../install.ps1) select the newest stable tag. Retire the PowerShell preview pin and its test once the first Windows release is available. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.
 2. Tag the tested commit on `main` with a new `vMAJOR.MINOR.PATCH` and push the tag. The updater can discover it immediately. Treat published tags as immutable.
 3. Publish a stable [GitHub Release](https://github.com/kxddry/tg-mcp/releases) for that tag. Use the matching changelog section, including migration warnings, and make links absolute. For the newest version, run `gh release create "$tag" --verify-tag --latest --title "$title" --notes-file "$notes_file"` from the repository.
 4. Verify both channels. Check that [Latest](https://github.com/kxddry/tg-mcp/releases/latest) opens the new release and that `tg-mcp update --json` reports its version and commit.

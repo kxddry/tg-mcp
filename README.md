@@ -44,13 +44,19 @@ For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 wi
 
 ## Install
 
-You need Git and curl on macOS or Linux.
+**Windows** (PowerShell 5.1 or 7, [Git for Windows](https://gitforwindows.org/))
+
+```powershell
+Invoke-RestMethod https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | Invoke-Expression
+```
+
+**macOS and Linux** (Git and curl)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash
 ```
 
-The [script](install.sh) uses [uv](https://docs.astral.sh/uv/) to install the latest stable release. It downloads uv if needed.
+Both installers download [uv](https://docs.astral.sh/uv/) if needed. The [PowerShell installer](install.ps1) uses a tested Windows build until the first stable release with Windows support. The [Bash installer](install.sh) uses the latest stable release.
 
 1. Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Sign in by phone or QR. Leave HTTP off for a single client.
 2. Use the printed configuration for Claude Code, Claude Desktop, Cursor, Codex, or T3 Code. Your client can read all your cloud chats unless you [limit access](#permissions) first.
@@ -60,14 +66,18 @@ The [script](install.sh) uses [uv](https://docs.astral.sh/uv/) to install the la
 <details>
 <summary>Install without signing in</summary>
 
+```powershell
+$installer = Invoke-RestMethod https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
+& ([scriptblock]::Create($installer)) -NoSetup
+```
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash -s -- --no-setup
 ```
 
-Run the first command again in a terminal to sign in. The script keeps your installed version and credentials. After setup you can check the installation and print the configuration again.
+Run the installer again without the flag to sign in. It keeps your installed version and credentials. After setup, run these commands from `~/.config/tg-mcp` to print the configuration again.
 
-```bash
-cd "$HOME/.config/tg-mcp"
+```text
 tg-mcp doctor --offline
 tg-mcp config --mode stdio
 ```
@@ -152,7 +162,7 @@ tg-mcp reads Telegram over MTProto and indexes messages locally in SQLite with F
 
 ## Updates
 
-Check for updates with `tg-mcp update` or `health(check_updates=true)`. Install them locally with `tg-mcp update --apply`.
+Check for updates with `tg-mcp update` or `health(check_updates=true)`. On Windows, `tg-mcp update --apply` verifies the release and prints the PowerShell commands to run after exit. On macOS and Linux it installs the update.
 
 [Back up first](docs/updating.md#before-installing) · [Upgrading to 1.5](docs/updating.md#from-14-to-15) · [From 1.2 or earlier](docs/updating.md#from-12-or-earlier) · [Changelog](CHANGELOG.md)
 

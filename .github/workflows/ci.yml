@@ -25,6 +25,22 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+      - name: Install and verify the Windows release
+        if: github.event_name == 'push'
+        shell: powershell
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}\tg tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}\tg bin
+        run: |
+          & .\install.ps1 -NoSetup
+          & .\install.ps1 -NoSetup
+          $exe = Join-Path $env:UV_TOOL_BIN_DIR 'tg-mcp.exe'
+          $snippet = & $exe config --client claude-desktop --mode stdio
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $config = $snippet | Select-Object -Skip 1 | Out-String | ConvertFrom-Json
+          $command = $config.mcpServers.telegram.command
+          if (!(Test-Path -LiteralPath $command -PathType Leaf)) { throw "Missing launcher: $command" }
+          & $command --version
       - name: Install video tools
         run: |
           if (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
