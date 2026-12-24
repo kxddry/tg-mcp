@@ -158,13 +158,6 @@ def test_windows_installer_rejects_pre_windows_tags(installer):
     assert result.returncode and not calls
 
 
-def test_preview_before_first_windows_release(installer):
-    _, run = installer
-    result, calls = run(refs=f"{SHA}\trefs/tags/v1.5.0\n", version="1.5.0", no_setup=True)
-    assert result.returncode == 0, result.stderr
-    assert calls[0].endswith(f"@{PREVIEW}")
-
-
 def install_preview(home, revision=PREVIEW, version="1.5.0"):
     prefix = home / "tools/tg-mcp"
     shutil.copytree(home / "package", prefix, symlinks=True)

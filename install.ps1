@@ -50,12 +50,7 @@ param([switch]$NoSetup)
             }
         }
         $latest = $tags.Keys | Sort-Object -Descending | Select-Object -First 1
-        # Keep fresh installs working until the first Windows tag is visible.
-        if ($latest -eq [version]'1.5.0') {
-            if (Test-Path -LiteralPath $exe) { return }
-            $tags[$latest] = '30d5ed091cfa73a05832025de9cc1e866d5942f1'
-            Write-Host "Using the Windows preview."
-        } elseif (-not $latest -or $latest -lt [version]'1.6.0') {
+        if (-not $latest -or $latest -lt [version]'1.6.0') {
             throw "Windows requires a stable tg-mcp release at or above v1.6.0."
         }
         $commit = $tags[$latest]
