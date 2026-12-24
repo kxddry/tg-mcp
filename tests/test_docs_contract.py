@@ -10,7 +10,6 @@ from benchmarks import local, worker
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_batch_tools import _make_dialog, _make_msg, _make_user
 from tests.test_tools import call_json, make_env
-from tg_mcp import __version__
 from tg_mcp.config import READ_TOOLS, load_config
 from tg_mcp.server import build_server
 from tg_mcp.webhooks import WatchStore, WebhookConfig, WebhookDispatcher, _matches_contains
@@ -22,8 +21,10 @@ EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", GUID
 README_EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", README, re.S)]
 
 
-def test_readme_installs_current_release():
-    assert f"uv tool install git+https://github.com/kxddry/tg-mcp@v{__version__}" in README
+def test_readme_uses_the_installer():
+    url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh"
+    assert f"curl -fsSL {url} | bash\n" in README
+    assert f"curl -fsSL {url} | bash -s -- --no-setup" in README
 
 
 async def test_readme_folder_demo(tmp_path):

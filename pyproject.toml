@@ -70,7 +70,7 @@ build-backend = "uv_build"
 module-root = ""
 module-name = "tg_mcp"
 source-include = [
-    ".dockerignore", ".env.example", ".python-version", "Dockerfile",
+    ".dockerignore", ".env.example", ".python-version", "Dockerfile", "install.sh",
     "CHANGELOG.md", "SECURITY.md", "SPEC.md", "docs/*.md", "docs/assets/*",
     "benchmarks/*.md", "benchmarks/*.py", "benchmarks/*.json", "benchmarks/*.txt",
     "tests/*.py", "uv.lock",

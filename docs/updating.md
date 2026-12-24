@@ -67,15 +67,15 @@ Check `health().data.transcribe.timestamp_model` before requesting timed speech.
 
 ## From 1.2 or earlier
 
-The `update` subcommand first ships with 1.3. Complete the [backup steps](#before-installing) first.
+The `update` subcommand first shipped with 1.3. Complete the [backup steps](#before-installing), then set the shell variable `tag` to the [release tag](https://github.com/kxddry/tg-mcp/releases/latest) you want to install, including its leading `v`.
 
 - Set `TELEGRAM_EXPOSED_TOOLS=read-only` for the first start. An explicit `all` now enables deletion, forwarding, bot interactions and dialog changes. Enable `watch` by name if you need existing watches to resume.
-- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.5.0`.
+- For a uv tool, run `uv tool install "git+https://github.com/kxddry/tg-mcp@${tag:?Set the release tag first}"`.
 - For a clean Git checkout on `main` with the official origin, run the following from the repository root.
 
 ```bash
-git fetch origin refs/tags/v1.5.0:refs/tags/v1.5.0
-git merge --ff-only --no-overwrite-ignore 'v1.5.0^{commit}'
+git fetch origin "refs/tags/${tag:?Set the release tag first}:refs/tags/$tag"
+git merge --ff-only --no-overwrite-ignore "refs/tags/$tag^{commit}"
 uv sync --locked
 .venv/bin/tg-mcp --version
 ```
@@ -90,7 +90,7 @@ For rollback, stop the server. Reinstall the previous tag in a clean environment
 
 ## Publishing a stable version
 
-1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile, the [changelog](../CHANGELOG.md) and installation examples in sync. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.
+1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile and the [changelog](../CHANGELOG.md) in sync. The [installer](../install.sh) selects the newest stable tag automatically. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.
 2. Tag the tested commit on `main` with a new `vMAJOR.MINOR.PATCH` and push the tag. The updater can discover it immediately. Treat published tags as immutable.
 3. Publish a stable [GitHub Release](https://github.com/kxddry/tg-mcp/releases) for that tag. Use the matching changelog section, including migration warnings, and make links absolute. For the newest version, run `gh release create "$tag" --verify-tag --latest --title "$title" --notes-file "$notes_file"` from the repository.
 4. Verify both channels. Check that [Latest](https://github.com/kxddry/tg-mcp/releases/latest) opens the new release and that `tg-mcp update --json` reports its version and commit.
