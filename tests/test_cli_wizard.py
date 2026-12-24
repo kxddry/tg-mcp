@@ -211,9 +211,9 @@ class TestInitWizard:
             created_clients.append(c)
             return c
 
-        # Prompts: account label (default personal), API ID, method (phone), phone, code, enable HTTP (y)
-        inputs = _make_inputs(["", "123456", "phone", "+15551234567", "123-45", "y"])
-        secrets_in = _make_inputs(["abcdef1234567890"])
+        # Prompts: account label (default personal), API ID, method (phone), phone, enable HTTP (y)
+        inputs = _make_inputs(["", "123456", "phone", "+15551234567", "y"])
+        secrets_in = _make_inputs(["abcdef1234567890", "123-45"])
 
         result = await run_init(
             env_file=env_path,
@@ -285,10 +285,10 @@ class TestInitWizard:
             created_clients.append(c)
             return c
 
-        # Account & method passed via flags; prompts: API ID, phone, code, enable HTTP (n)
-        inputs = _make_inputs(["654321", "+15559990000", "98765", "n"])
-        # Secrets: API Hash, then 2FA password
-        secrets_in = _make_inputs(["hash_value_2fa", "my-cloud-2fa-pass"])
+        # Account & method passed via flags; prompts: API ID, phone, enable HTTP (n)
+        inputs = _make_inputs(["654321", "+15559990000", "n"])
+        # Secrets: API hash, code, then 2FA password
+        secrets_in = _make_inputs(["hash_value_2fa", "98765", "my-cloud-2fa-pass"])
 
         result = await run_init(
             env_file=env_path,
@@ -352,8 +352,9 @@ class TestInitWizard:
             {"phone": None, "code": None, "password": "qr-2fa-secret", "phone_code_hash": None}
         ]
         out_text = "\n".join(printed)
-        assert "tg://login?token=fake_qr_token_123" in out_text
-        assert "tg://login?token=refreshed_token_1" in out_text
+        assert "tg://login" not in out_text
+        grids = [item for item in printed if "█" in item]
+        assert len(grids) == 2 and grids[0] != grids[1]
 
     async def test_init_multi_account_preserves_comments_and_existing_accounts(
         self,
@@ -385,8 +386,8 @@ class TestInitWizard:
             )
 
         # Press Enter for API ID & Hash to reuse existing defaults; no HTTP prompt since token already set.
-        inputs = _make_inputs(["", "+15550001111", "54321"])
-        secrets_in = _make_inputs([""])
+        inputs = _make_inputs(["", "+15550001111"])
+        secrets_in = _make_inputs(["", "54321"])
 
         result = await run_init(
             env_file=env_path,
@@ -437,8 +438,8 @@ class TestInitWizard:
             encoding="utf-8",
         )
 
-        inputs = _make_inputs(["999888", "+15552223333", "11111"])
-        secrets_in = _make_inputs(["second_account_hash"])
+        inputs = _make_inputs(["999888", "+15552223333"])
+        secrets_in = _make_inputs(["second_account_hash", "11111"])
 
         await run_init(
             env_file=env_path,

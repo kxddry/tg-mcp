@@ -8,6 +8,7 @@ import contextlib
 import getpass
 import importlib.metadata
 import inspect
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import httpx
@@ -292,8 +294,8 @@ def _resolve_api_credentials(
             raise ValueError("TELEGRAM_API_ID must be a positive integer.")
         return api_id_val, default_api_hash
 
-    print_fn(f"Telegram API credentials are obtained at: {TELEGRAM_APPS_URL}")
-    print_fn("Log in -> 'API development tools' -> create an app to get App api_id and App api_hash.")
+    print_fn(f"Open {TELEGRAM_APPS_URL} and sign in.")
+    print_fn("Under API development tools, create an app or use your existing API ID and hash.")
 
     while True:
         prompt = f"Telegram API ID [{default_api_id}]: " if default_api_id else "Telegram API ID: "
@@ -351,7 +353,7 @@ async def _authenticate_phone(
     else:
         print_fn("A verification code has been sent via Telegram.")
         while True:
-            raw_code = input_fn("Verification code: ").strip()
+            raw_code = secret_fn("Verification code (hidden): ").strip()
             code = _CODE_CLEAN_RE.sub("", raw_code)
             if code:
                 break
@@ -385,16 +387,20 @@ async def _authenticate_qr(
     input_fn: Callable[[str], str],
     secret_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
-    qr_timeout_sec: float = 120.0,
+    qr_timeout_sec: float | None = None,
 ) -> None:
+    import segno
+
     qr_login = await client.qr_login()
     while True:
-        print_fn("")
-        print_fn("QR login instructions:")
-        print_fn("  1. Open Telegram on your phone -> Settings -> Devices -> Link Desktop Device")
-        print_fn("  2. Open or scan this login URL:")
-        print_fn(f"     {qr_login.url}")
-        print_fn("Waiting for Telegram authorization...")
+        if non_interactive:
+            print_fn(f"Telegram login URL: {qr_login.url}")
+        else:
+            print_fn("In Telegram, open Settings > Devices > Link Desktop Device.")
+            print_fn("Scan this code with your phone. Keep it private.")
+            output = io.StringIO()
+            segno.make_qr(qr_login.url).terminal(out=output, compact=True)
+            print_fn(output.getvalue().rstrip("\n"))
         try:
             await qr_login.wait(timeout=qr_timeout_sec)
             return
@@ -471,14 +477,15 @@ async def run_init(
     print_fn: Callable[[str], None] = print,
     client_factory: Callable[[str, int, str], Any] | None = None,
     environ: Mapping[str, str] | None = None,
-    qr_timeout_sec: float = 120.0,
+    qr_timeout_sec: float | None = None,
+    guided: bool = False,
 ) -> InitResult:
     """Authenticate a Telegram account, tighten file permissions, and update `.env`."""
     proc_env = os.environ if environ is None else environ
     env_path = Path(env_file).expanduser().resolve()
     existing_env = _read_env_file_values(env_path)
 
-    if not non_interactive:
+    if not non_interactive and not guided:
         print_fn(f"tg-mcp setup wizard (v{__version__})")
         print_fn(f"Target config file: {env_path}")
         if existing_env:
@@ -625,7 +632,7 @@ async def run_init(
     http_token_generated = False
     if not existing_env.get("TELEGRAM_MCP_HTTP_TOKEN", "").strip() and not non_interactive:
         enable_http = _prompt_yes_no(
-            "Enable Streamable HTTP mode with an auto-generated Bearer token? [y/N]: ",
+            "Share one HTTP server across several clients? [y/N]: ",
             default=False,
             input_fn=input_fn,
         )
@@ -635,7 +642,15 @@ async def run_init(
                 updates["MCP_TRANSPORT"] = "http"
             http_token_generated = True
 
-    _update_env_file(env_path, updates)
+    if guided:
+        # A partial .env would make the next setup skip login. Publish all keys at
+        # once and leave any configuration created during authentication alone.
+        with TemporaryDirectory(dir=env_path.parent) as tmp:
+            staged = Path(tmp) / ".env"
+            _update_env_file(staged, updates)
+            os.link(staged, env_path)
+    else:
+        _update_env_file(env_path, updates)
 
     identity_parts: list[str] = []
     if full_name:
@@ -646,19 +661,22 @@ async def run_init(
         identity_parts.append(f"id={user_id}")
     identity_desc = ", ".join(identity_parts) if identity_parts else "authorized"
 
-    print_fn("")
-    print_fn(f"Authenticated account '{label}' ({identity_desc}).")
-    permissions = " (chmod 600)" if os.name == "posix" else ""
-    print_fn(f"Saved config:  {env_path}{permissions}")
-    print_fn(f"Saved session: {session_file}{permissions}")
-    if http_token_generated:
-        print_fn("Generated TELEGRAM_MCP_HTTP_TOKEN and saved it to .env (not echoed for safety).")
-    print_fn("")
-    print_fn("Next steps:")
-    quoted_env = _shell_quote(str(env_path))
-    print_fn(f"  1. Verify setup:        tg-mcp doctor --env-file {quoted_env}")
-    print_fn(f"  2. Generate MCP config: tg-mcp config --env-file {quoted_env}")
-    print_fn(f"  3. Start server:        tg-mcp serve --env-file {quoted_env}")
+    if not guided:
+        print_fn("")
+        print_fn(f"Authenticated account '{label}' ({identity_desc}).")
+        permissions = " (chmod 600)" if os.name == "posix" else ""
+        print_fn(f"Saved config:  {env_path}{permissions}")
+        print_fn(f"Saved session: {session_file}{permissions}")
+        if http_token_generated:
+            print_fn("Generated TELEGRAM_MCP_HTTP_TOKEN and saved it to .env (not echoed for safety).")
+        print_fn("")
+        print_fn("Next steps:")
+        quoted_env = _shell_quote(str(env_path))
+        mode = "http" if http_token_generated or existing_env.get("TELEGRAM_MCP_HTTP_TOKEN") else "stdio"
+        print_fn(f"  1. Verify setup:        tg-mcp doctor --offline --env-file {quoted_env}")
+        print_fn(f"  2. Generate MCP config: tg-mcp config --mode {mode} --env-file {quoted_env}")
+        if mode == "http":
+            print_fn(f"  3. Start server:        tg-mcp serve --env-file {quoted_env}")
 
     return InitResult(
         account=label,

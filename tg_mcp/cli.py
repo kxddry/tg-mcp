@@ -19,8 +19,9 @@ from tg_mcp.config import AppConfig, load_config
 logger = logging.getLogger(__name__)
 
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-_SUBCOMMANDS = frozenset({"serve", "stop", "init", "auth", "doctor", "config", "update"})
+_SUBCOMMANDS = frozenset({"serve", "stop", "setup", "init", "auth", "doctor", "config", "update"})
 _SUBCOMMAND_HELP = """subcommands:
+  setup    Sign in, check the installation and connect an MCP client
   serve    Run the MCP server (default when invoked without a subcommand)
   stop     Gracefully stop a standalone HTTP server from this installation
   init     Interactive Telegram login wizard and .env setup
@@ -224,6 +225,13 @@ def main(argv: list[str] | None = None) -> None:
             from tg_mcp.cli_update import run_update_cli
 
             if rc := run_update_cli(rest):
+                raise SystemExit(rc)
+            return
+
+        if subcmd == "setup":
+            from tg_mcp.cli_setup import run_setup_cli
+
+            if rc := run_setup_cli(rest):
                 raise SystemExit(rc)
             return
 

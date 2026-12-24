@@ -44,6 +44,8 @@ dependencies = [
     "cachetools>=6.2,<8",
     "pywin32>=310; sys_platform == 'win32'",
     "filelock>=4.7,<5",
+    "rich>=14,<16",
+    "segno>=1.6,<2",
 ]
 
 [project.urls]
