@@ -1,0 +1,172 @@
+{
+  "local": {
+    "1x1": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 40,
+      "responses": 74,
+      "total": 114
+    },
+    "1x10": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 40,
+      "responses": 210,
+      "total": 250
+    },
+    "8x1": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 243,
+      "responses": 286,
+      "total": 529
+    },
+    "8x10": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 243,
+      "responses": 1359,
+      "total": 1602
+    }
+  },
+  "chigwell": {
+    "1x1": {
+      "tools": 181,
+      "catalog": 53591,
+      "calls": 1,
+      "requests": 20,
+      "responses": 46,
+      "total": 66
+    },
+    "1x10": {
+      "tools": 181,
+      "catalog": 53591,
+      "calls": 1,
+      "requests": 20,
+      "responses": 479,
+      "total": 499
+    },
+    "8x1": {
+      "tools": 181,
+      "catalog": 53591,
+      "calls": 8,
+      "requests": 160,
+      "responses": 379,
+      "total": 539
+    },
+    "8x10": {
+      "tools": 181,
+      "catalog": 53591,
+      "calls": 8,
+      "requests": 160,
+      "responses": 3846,
+      "total": 4006
+    }
+  },
+  "dryeab": {
+    "1x1": {
+      "tools": 9,
+      "catalog": 2465,
+      "calls": 1,
+      "requests": 18,
+      "responses": 117,
+      "total": 135
+    },
+    "1x10": {
+      "tools": 9,
+      "catalog": 2465,
+      "calls": 1,
+      "requests": 14,
+      "responses": 685,
+      "total": 699
+    },
+    "8x1": {
+      "tools": 9,
+      "catalog": 2465,
+      "calls": 8,
+      "requests": 144,
+      "responses": 944,
+      "total": 1088
+    },
+    "8x10": {
+      "tools": 9,
+      "catalog": 2465,
+      "calls": 8,
+      "requests": 112,
+      "responses": 5473,
+      "total": 5585
+    }
+  },
+  "fast": {
+    "1x1": {
+      "tools": 9,
+      "catalog": 6693,
+      "calls": 1,
+      "requests": 19,
+      "responses": 83,
+      "total": 102
+    },
+    "1x10": {
+      "tools": 9,
+      "catalog": 6693,
+      "calls": 1,
+      "requests": 19,
+      "responses": 760,
+      "total": 779
+    },
+    "8x1": {
+      "tools": 9,
+      "catalog": 6693,
+      "calls": 8,
+      "requests": 152,
+      "responses": 663,
+      "total": 815
+    },
+    "8x10": {
+      "tools": 9,
+      "catalog": 6693,
+      "calls": 8,
+      "requests": 152,
+      "responses": 6027,
+      "total": 6179
+    }
+  },
+  "full": {
+    "1x1": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 18,
+      "responses": 209,
+      "total": 227
+    },
+    "1x10": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 18,
+      "responses": 1138,
+      "total": 1156
+    },
+    "8x1": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 46,
+      "responses": 1132,
+      "total": 1178
+    },
+    "8x10": {
+      "tools": 9,
+      "catalog": 2595,
+      "calls": 1,
+      "requests": 46,
+      "responses": 8539,
+      "total": 8585
+    }
+  }
+}

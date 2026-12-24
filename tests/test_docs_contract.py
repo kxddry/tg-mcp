@@ -6,6 +6,7 @@ from pathlib import Path
 
 from defusedxml.ElementTree import parse
 
+from benchmarks import local, worker
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_batch_tools import _make_dialog, _make_msg, _make_user
 from tests.test_tools import call_json, make_env
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text()
 GUIDE = (ROOT / "docs" / "guide.md").read_text()
 EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", GUIDE, re.S)]
+README_EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", README, re.S)]
 
 
 def test_readme_installs_current_release():
@@ -40,9 +42,9 @@ async def test_readme_folder_demo(tmp_path):
         _make_msg(doc.id, maya.id, "", sender=maya, media=doc.media),
     ]
     try:
-        (example,) = re.findall(r"```json\n(.*?)\n```", README, re.S)
+        example = next(e for e in README_EXAMPLES if isinstance(e, list))
         search, context, inspection = [
-            await call_json(server, call["name"], call["arguments"]) for call in json.loads(example)
+            await call_json(server, call["name"], call["arguments"]) for call in example
         ]
         dm, question = search["data"]["results"]
         anchor, decision, attachment = context["data"]["messages"]
@@ -60,8 +62,30 @@ async def test_readme_folder_demo(tmp_path):
         ctx.mirror.close()
 
 
+async def test_benchmark_batch_returns_all_messages(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    chats = worker.inbox()
+    assert len(chats) == 8
+    _, calls = await local.measure(chats, 10)
+    worker.verify("local", chats, 10, calls)
+    (call,) = calls
+    assert {"steps": call[1]["steps"][:2]} in README_EXAMPLES
+
+
+def test_readme_benchmark_chart():
+    results = json.loads((ROOT / "benchmarks/results.json").read_text())
+    chart = parse(ROOT / "docs/assets/benchmark.svg")
+    bars = chart.find(".//*[@id='bars']")
+    rows = [results[name]["8x10"] for name in ("local", "chigwell", "dryeab", "fast")]
+    assert [int(rect.attrib["width"]) for rect in bars] == [r["requests"] + r["responses"] for r in rows]
+    labels = [int(el.text.replace(",", "")) for el in chart.find(".//*[@class='number']")]
+    assert labels == [r["total"] for r in rows] + [r["calls"] for r in rows]
+    savings = [round(100 * (1 - rows[0]["total"] / row["total"])) for row in rows[1:]]
+    assert f"{min(savings)}–{max(savings)}% fewer tokens" in README
+
+
 def test_local_document_links_resolve():
-    for doc in (*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")):
+    for doc in (*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), ROOT / "benchmarks/README.md"):
         for href in re.findall(r"\]\(([^()\s]+)\)", doc.read_text()):
             if "://" in href:
                 continue

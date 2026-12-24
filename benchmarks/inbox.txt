@@ -1,0 +1,111 @@
+Maya
+I moved the album mockups.
+Please use the second link.
+One last thing about folders.
+Keep the files when a folder goes away.
+They should show up in All Files.
+No confirmation dialog for empty folders.
+I updated the spec this morning.
+The migration can go out first.
+Support wants a rollback plan.
+Can you send me the test case?
+The review is at four.
+Will you be there?
+
+Alex
+The shop called back.
+I sent them the other photo.
+They can straighten the fender.
+Paint is included.
+The light is a separate line item.
+I asked for the part number twice.
+They finally found it in the catalog.
+Delivery takes three days.
+Thursday is the earliest slot.
+I can drop the car off then.
+Can you pick it up on Friday?
+Let me know before lunch.
+
+Sam
+New build is up.
+I tested it on my phone.
+The freeze is still there.
+It only happens on the first launch.
+Tap the map twice.
+Then switch to the list.
+The spinner stops but the list stays empty.
+I put a recording in the bug thread.
+No crash report this time.
+The old build works fine.
+I can try another device tonight.
+Which version of Android do you need?
+
+Lea
+We got the sample invoice.
+The totals match now.
+A few edge cases are left.
+Some customers pay in two installments.
+Others need a separate receipt for shipping.
+We can handle both manually this week.
+Please prioritize the date filter.
+I need it for the board report.
+The deadline moved to Tuesday.
+A CSV is enough for now.
+Could you send a preview on Monday?
+No need to include customer names.
+
+Max
+I checked the venue.
+The big room is taken.
+The studio next door has space.
+About forty seats.
+They have a projector and two microphones.
+We have to bring our own adapter.
+The doors open at six.
+I booked a sound check for five.
+Can you get there a little early?
+I need help with the chairs.
+The speakers are arriving together.
+I will meet them outside.
+
+Iris
+The package arrived.
+I opened it after work.
+The jacket fits perfectly.
+The shoes are too small.
+I left the tags on.
+The shop will exchange them in person.
+They only have the blue pair left.
+Can you check the other branch?
+I could go there tomorrow.
+The receipt is in the box.
+I took a picture just in case.
+Please keep the bag until Saturday.
+
+Noah
+I restored the staging snapshot.
+All indexes are back.
+The replay finished overnight.
+Two jobs failed on the first attempt.
+Both passed on retry.
+The counts match across regions.
+I left the old queue paused.
+The consumer needs a new group ID.
+Do you want me to change that?
+Traffic is quiet right now.
+The next import starts at noon.
+We have about an hour.
+
+Zoe
+Found a quieter place for dinner.
+It is near the station.
+They have a table by the window.
+The kitchen closes at nine.
+I booked for seven thirty.
+We can add one more person.
+Is Ben coming too?
+I need a headcount by five.
+There is a bus from the office.
+It stops across the street.
+The terrace is closed for winter.
+See you inside.

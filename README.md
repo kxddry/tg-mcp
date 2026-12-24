@@ -2,30 +2,45 @@
 
 **Give your agent the context that never made it into the issue.** tg-mcp lets Codex, Cursor, T3 Code, and other MCP clients search your Telegram accounts, follow replies, and read attachments. **Read-only by default.**
 
-[**Install**](#install) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions) · [Docker](docs/deployment.md#docker)
+[**Install**](#install) · [Benchmark](#agent-benchmark) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions)
 
-## “Before you write the migration, check Telegram.”
+## Agent benchmark
 
-> The issue says “delete a folder.” Did we agree to delete the files inside it too? Check the team chat, my DMs with Maya, and the spec she sent.
+> “Read the last 10 messages in each of these 8 chats. Keep the IDs so I can reply.”
 
-![The team chat asks whether deleting a folder deletes its files. Maya says to keep them in All Files. Her attachment storage.md specifies ON DELETE SET NULL.](docs/assets/decision.svg)
+**80 messages in one MCP call.** Selecting just IDs and text with `batch` used **60–74% fewer tokens** than the three other Telegram MCP servers we tested on this task.
 
-**Keep the files.** Maya confirmed it in a DM. Use `ON DELETE SET NULL` as specified in `storage.md` and test that the files still appear in **All Files** when the folder is gone.
+![Request and response tokens for 80 messages. tg-mcp batch used 1,602 tokens in one MCP call. chigwell/telegram-mcp used 4,006, dryeab/mcp-telegram 5,585 and fast-mcp-telegram 6,179, each in eight calls.](docs/assets/benchmark.svg)
+
+We gave each server the same eight synthetic chats and verified every ID and message body. The chart counts tool requests and response text with `o200k_base`. One MCP call still reads eight Telegram histories.
+
+[**Full results**](benchmarks/README.md) · [Run it yourself](benchmarks/README.md#reproduce) · [Sample inbox](benchmarks/inbox.txt)
 
 <details>
-<summary>See the three MCP calls behind this answer</summary>
+<summary>What saves tokens, and when does it help?</summary>
 
-Searching for “folder” finds the group question and a DM that says “About that folder question.” **The answer itself never mentions the word.** Reading the next two messages turns up Maya’s decision and the attached spec.
+Each step in the `batch` call reads one chat. The server applies `select` before the result reaches the model. Here are the first two steps from the eight-chat request.
 
 ```json
-[
-  {"name": "search", "arguments": {"query": "folder"}},
-  {"name": "messages", "arguments": {"chat": 101, "around_id": 42, "context_size": 2}},
-  {"name": "media", "arguments": {"action": "inspect", "chat": 101, "msg_id": 44}}
-]
+{
+  "steps": [
+    {
+      "id": "810000001",
+      "tool": "messages",
+      "args": {"chat": 810000001, "limit": 10},
+      "select": ["id", "text"]
+    },
+    {
+      "id": "810000002",
+      "tool": "messages",
+      "args": {"chat": 810000002, "limit": 10},
+      "select": ["id", "text"]
+    }
+  ]
+}
 ```
 
-The [demo test](tests/test_docs_contract.py) runs each call through the read-only MCP server with fictional chats and a Markdown attachment. Your agent interprets the results. [Run the example offline](#development).
+The regular `messages` tool can also read eight chats in one call. With senders, dates, links, and other metadata, that took **8,585 tokens**. For just one message in one chat, chigwell used **66 tokens** to our **114** with `batch`.
 
 </details>
 
@@ -66,6 +81,33 @@ Follow the printed instructions for **Codex**, **Cursor**, **T3 Code**, **Claude
 </details>
 
 ## Try it
+
+### “Before you write the migration, check Telegram.”
+
+> The issue says “delete a folder.” Did we agree to delete the files inside it too? Check the team chat, my DMs with Maya, and the spec she sent.
+
+![The team chat asks whether deleting a folder deletes its files. Maya says to keep them in All Files. Her attachment storage.md specifies ON DELETE SET NULL.](docs/assets/decision.svg)
+
+**Keep the files.** Maya confirmed it in a DM. Use `ON DELETE SET NULL` as specified in `storage.md` and test that the files still appear in **All Files** when the folder is gone.
+
+<details>
+<summary>See the three MCP calls behind this answer</summary>
+
+Searching for “folder” finds the group question and a DM that says “About that folder question.” **The answer itself never mentions the word.** Reading the next two messages turns up Maya’s decision and the attached spec.
+
+```json
+[
+  {"name": "search", "arguments": {"query": "folder"}},
+  {"name": "messages", "arguments": {"chat": 101, "around_id": 42, "context_size": 2}},
+  {"name": "media", "arguments": {"action": "inspect", "chat": 101, "msg_id": 44}}
+]
+```
+
+The [demo test](tests/test_docs_contract.py) runs each call through the read-only MCP server with fictional chats and a Markdown attachment. Your agent interprets the results. [Run the example offline](#development).
+
+</details>
+
+### More prompts
 
 | Task | Ask your agent |
 | --- | --- |
