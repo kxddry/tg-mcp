@@ -2,6 +2,18 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.6.1 (2026-12-24)
+
+### Upgrading from 1.6.0
+
+**Stop the server yourself for this upgrade.** [Back up your data](https://github.com/kxddry/tg-mcp/blob/v1.6.1/docs/updating.md#before-installing), run `tg-mcp update --apply`, then start the server again. The restart prompt works on subsequent upgrades once both the server and updater run 1.6.1 or later.
+
+### Standalone HTTP servers
+
+- When a newer release is available, `tg-mcp update --apply` checks the release, shuts down the running server and verifies the installed version. At `Launch the server now? [Y/n]`, press Enter to restart in the background with the same working directory, environment file, host, port and log level.
+- Use `--restart` to skip the prompt or `--no-restart` to leave the server stopped. Scripts and `--json` restart a previously running server by default. An idle installation stays idle.
+- Run `tg-mcp stop` to shut down a standalone HTTP server. The updater leaves multiple instances, stdio clients and managed services under their owners' control. See the [restart guide](https://github.com/kxddry/tg-mcp/blob/v1.6.1/docs/updating.md#restart-a-standalone-http-server).
+
 ## 1.6.0 (2026-12-24)
 
 ### Windows support

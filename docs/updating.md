@@ -61,7 +61,7 @@ For standalone installations, the updater checks the owning uv environment, laun
 
 ### Restart a standalone HTTP server
 
-Version 1.6.0 and earlier need one manual stop, upgrade and start. Once both the running server and updater support local shutdown, use the same OS user, installation and shell settings for the update.
+If you're upgrading from 1.6.0 or earlier, stop the server yourself before updating and start it again afterwards. Once the running server and updater are both on 1.6.1 or later, use the same OS user, installation and shell settings for the update.
 
 1. Run `tg-mcp update --apply`. The updater checks the release and installation first. If a newer release is available, it asks the running HTTP server to close. Uvicorn drains requests and the server closes Telegram sessions and SQLite stores before installation begins.
 2. After verifying the installed version, the updater asks `Launch the server now? [Y/n]`. Press Enter to start the new server in the background with the original working directory, environment file, host, port and log level. The updater waits for Uvicorn to bind. Check account connectivity with `health()`.
