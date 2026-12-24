@@ -10,12 +10,15 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
+from typing import TYPE_CHECKING
 
 import httpx
-from mcp.server.subscriptions import InMemorySubscriptionBus, ResourceUpdated
 from packaging.version import Version
 
 from tg_mcp import __version__
+
+if TYPE_CHECKING:
+    from mcp.server.subscriptions import InMemorySubscriptionBus
 
 logger = logging.getLogger(__name__)
 REPOSITORY = "https://github.com/kxddry/tg-mcp"
@@ -147,6 +150,9 @@ class UpdateChecker:
                 self.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
                 self._next_check = time.monotonic() + (_CHECK_INTERVAL if release else _ERROR_INTERVAL)
         if self._subscriptions is not None:
+            # Keep the CLI updater from locking the server's native modules on Windows.
+            from mcp.server.subscriptions import ResourceUpdated
+
             try:
                 await self._subscriptions.publish(ResourceUpdated("telegram://health"))
             except Exception:

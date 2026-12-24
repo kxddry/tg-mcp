@@ -172,17 +172,37 @@ def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout, monkeypatch):
     ]
 
 
-def test_windows_checkout_verifies_commit_before_manual_merge(checkout, monkeypatch):
+def test_windows_checkout_syncs_after_verified_merge(checkout, monkeypatch):
     monkeypatch.setattr(cli_update, "_WINDOWS", True)
     local, release, calls = checkout
-    before = git(local, "rev-parse", "HEAD")
-    with pytest.raises(UpdateError) as err:
-        apply_release(release)
-    assert f"git merge --ff-only --no-overwrite-ignore {release.commit}" in str(err.value)
-    assert r".\.venv\Scripts\tg-mcp.exe --version" in str(err.value)
-    assert git(local, "rev-parse", "FETCH_HEAD^{commit}") == release.commit
-    assert git(local, "rev-parse", "HEAD") == before
-    assert calls == [("uv", "--version")]
+    executable = local / ".venv/Scripts/tg-mcp.exe"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"launcher")
+    apply_release(release)
+    assert git(local, "rev-parse", "HEAD") == release.commit
+    assert executable.read_bytes() == b"launcher"
+    assert calls == [
+        ("uv", "--version"),
+        ("uv", "sync", "--locked", "--inexact"),
+        (str(executable), "--version"),
+    ]
+
+
+@pytest.mark.parametrize("replacement", [None, b"launcher", b"new launcher"])
+def test_windows_launcher_replacement(tmp_path, monkeypatch, replacement):
+    monkeypatch.setattr(cli_update, "_WINDOWS", True)
+    exe = tmp_path / "tg-mcp.exe"
+    exe.write_bytes(b"launcher")
+    if replacement is None:
+        with pytest.raises(UpdateError, match="failed"), cli_update._release_launcher(exe):
+            assert not exe.exists()
+            raise UpdateError("failed")
+    else:
+        with cli_update._release_launcher(exe):
+            assert not exe.exists()
+            exe.write_bytes(replacement)
+    assert exe.read_bytes() == (replacement or b"launcher")
+    assert list(tmp_path.iterdir()) == [exe]
 
 
 @pytest.mark.parametrize("change", ["switch", "edit", "move"])
@@ -315,15 +335,6 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         return ""
 
     monkeypatch.setattr(cli_update, "_run", run)
-    if windows:
-        with pytest.raises(UpdateError) as err:
-            apply_release(NEXT)
-        assert not any("install" in command for command in commands)
-        if case in {"ok", "stale"}:
-            assert f"git+{updates.REPOSITORY}@{NEXT.commit}" in str(err.value)
-        else:
-            assert NEXT.commit not in str(err.value)
-        return
     if case == "ok":
         apply_release(NEXT)
     else:

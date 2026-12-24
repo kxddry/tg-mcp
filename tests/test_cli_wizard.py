@@ -1221,7 +1221,9 @@ class TestCliDispatchCompatibility:
         fake_server_mod = types.ModuleType("tg_mcp.server")
         fake_server_mod.build_server = lambda cfg: (_FakeServer(), object())  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "tg_mcp.server", fake_server_mod)
-        monkeypatch.setattr(cli_mod, "create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg))
+        monkeypatch.setattr(
+            "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
+        )
         monkeypatch.setattr(
             cli_mod.uvicorn,
             "run",

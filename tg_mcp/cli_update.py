@@ -10,7 +10,10 @@ import os
 import subprocess
 import sys
 import tomllib
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from tg_mcp import __version__
 from tg_mcp.updates import REPOSITORY, Release, UpdateChecker, changelog
@@ -58,6 +61,30 @@ def _installation() -> tuple[str, Path]:
     return "manual", prefix
 
 
+@contextmanager
+def _release_launcher(executable: Path) -> Generator[None]:
+    """Windows can rename a running launcher, but uv cannot unlink or overwrite it."""
+    if not _WINDOWS:
+        yield
+        return
+    if executable.is_symlink() or not executable.is_file():
+        raise UpdateError("Expected a regular tg-mcp.exe launcher. Check the installation.")
+    # Stay on the same volume. A different uv version can generate a different
+    # launcher, in which case Windows may keep the old image open until we exit.
+    with TemporaryDirectory(dir=executable.parent, prefix=".tg-mcp-", ignore_cleanup_errors=True) as tmp:
+        running = Path(tmp) / executable.name
+        executable.rename(running)
+        try:
+            yield
+        finally:
+            # Recover a missing entry point on failure. Reuse an identical image
+            # on success so that the running file needs no deferred deletion.
+            if not executable.exists():
+                running.rename(executable)
+            elif filecmp.cmp(running, executable, shallow=False):
+                running.replace(executable)
+
+
 def _update_checkout(root: Path, release: Release) -> Path:
     def git(*args: str, error: str = "Could not inspect the tg-mcp checkout.") -> str:
         return _run(root, "git", *args, error=error)
@@ -99,13 +126,6 @@ def _update_checkout(root: Path, release: Release) -> Path:
         raise UpdateError("The selected commit does not match the project and version.")
     if clean_main() != original:
         raise UpdateError("The checkout changed during the release check. Run the update again.")
-    if _WINDOWS:
-        raise UpdateError(
-            "Windows can lock the running tg-mcp.exe. Stop the server, then run in this checkout:\n"
-            f"git merge --ff-only --no-overwrite-ignore {release.commit}\n"
-            "uv sync --locked --inexact\n"
-            r".\.venv\Scripts\tg-mcp.exe --version"
-        )
     git(
         "merge",
         "--ff-only",
@@ -114,16 +134,18 @@ def _update_checkout(root: Path, release: Release) -> Path:
         release.commit,
         error="Git refused the fast-forward. Check the checkout and ignored files.",
     )
-    _run(
-        root,
-        "uv",
-        "sync",
-        "--locked",
-        "--inexact",
-        timeout=300,
-        error="Git advanced but dependency sync failed. Run uv sync --locked --inexact before starting.",
-    )
-    return root / ".venv" / "bin" / "tg-mcp"
+    executable = root / ".venv" / ("Scripts/tg-mcp.exe" if _WINDOWS else "bin/tg-mcp")
+    with _release_launcher(executable):
+        _run(
+            root,
+            "uv",
+            "sync",
+            "--locked",
+            "--inexact",
+            timeout=300,
+            error="Git advanced but dependency sync failed. Run uv sync --locked --inexact before starting.",
+        )
+    return executable
 
 
 def _update_tool(prefix: Path, release: Release) -> Path:
@@ -133,11 +155,19 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     if prefix != tool_dir / "tg-mcp":
         raise UpdateError(error)
     executable = bin_dir / ("tg-mcp.exe" if _WINDOWS else "tg-mcp")
+    launcher = executable
     if _WINDOWS:
         # uv copies the Windows launcher instead of linking it into the tools bin directory.
         original = prefix / "Scripts" / executable.name
-        if executable.is_symlink() or not filecmp.cmp(executable, original, shallow=False):
+        if (
+            original.is_symlink()
+            or executable.is_symlink()
+            or not filecmp.cmp(executable, original, shallow=False)
+        ):
             raise UpdateError(error)
+        # uv strips .exe from argv[0]. A client can launch the private copy directly.
+        if Path(sys.argv[0]).with_suffix(".exe").resolve() == original:
+            launcher = original
     elif executable.resolve() != (prefix / "bin" / "tg-mcp").resolve():
         raise UpdateError(error)
     tool = tomllib.loads((prefix / "uv-receipt.toml").read_text(encoding="utf-8")).get("tool", {})
@@ -146,6 +176,8 @@ def _update_tool(prefix: Path, release: Release) -> Path:
         not isinstance(requirements, list)
         or len(requirements) != 1
         or not isinstance(requirements[0], dict)
+        or set(requirements[0]) != {"name", "git"}
+        or set(tool) - {"requirements", "python", "entrypoints"}
         or requirements[0].get("name") != "tg-mcp"
         or str(requirements[0].get("git")).partition("?")[0].removesuffix(".git") != REPOSITORY
     ):
@@ -164,24 +196,19 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
     if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
         raise UpdateError("The remote tag differs from the checked commit. No update applied.")
-    if _WINDOWS:
-        raise UpdateError(
-            "Windows can lock the running tg-mcp.exe. Stop the server, then run in PowerShell:\n"
-            f"uv tool install --no-config --python 3.13 git+{REPOSITORY}@{release.commit}\n"
-            "tg-mcp --version"
+    with _release_launcher(launcher):
+        _run(
+            prefix,
+            "uv",
+            "tool",
+            "install",
+            "--no-config",
+            "--python",
+            sys.executable,
+            f"git+{REPOSITORY}@{release.commit}",
+            timeout=300,
+            error="uv could not install the release. Check the installation before starting.",
         )
-    _run(
-        prefix,
-        "uv",
-        "tool",
-        "install",
-        "--no-config",
-        "--python",
-        sys.executable,
-        f"git+{REPOSITORY}@{release.commit}",
-        timeout=300,
-        error="uv could not install the release. Check the installation before starting.",
-    )
     return executable
 
 
@@ -243,10 +270,6 @@ def run_update_cli(argv: list[str]) -> int:
             print(f"Version {result['latest']} available. {result['changelog_url']}")
             if result["installation"] == "manual":
                 print(_MANUAL)
-            elif _WINDOWS:
-                print(
-                    "Back up the mirror and run tg-mcp update --apply to verify the release and print the update commands."
-                )
             else:
                 print("Back up the mirror, stop the server, then run tg-mcp update --apply.")
         elif result["status"] == "updated":

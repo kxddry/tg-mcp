@@ -14,7 +14,6 @@ import uvicorn
 
 from tg_mcp import __version__
 from tg_mcp.config import AppConfig, load_config
-from tg_mcp.transport import create_http_app
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +126,7 @@ def _run_serve(args: argparse.Namespace) -> None:
         raise SystemExit(f"Unsupported transport '{transport}'. Expected 'http' or 'stdio'.")
 
     from tg_mcp.server import build_server
+    from tg_mcp.transport import create_http_app
 
     server, _ctx = build_server(cfg)
 
