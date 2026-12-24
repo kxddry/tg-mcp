@@ -28,9 +28,13 @@ def test_readme_uses_the_installer():
     assert f"curl -fsSL {url} | bash -s -- --uninstall" in README
     windows_url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1"
     assert f"irm {windows_url} | iex" in README
-    assert f"$installer = irm {windows_url}" in README
-    assert "& ([scriptblock]::Create($installer)) -NoSetup" in README
-    assert "& ([scriptblock]::Create($installer)) -Uninstall" in README
+    for flag in ("-NoSetup", "-Uninstall"):
+        assert f"& ([scriptblock]::Create((irm {windows_url}))) {flag}" in README
+    for block in re.findall(r"```(?:powershell|bash)\n(.*?)\n```", README, re.S):
+        if "raw.githubusercontent.com" in block:
+            assert len(block.splitlines()) == 1
+            assert "git clone" not in block and "cd " not in block
+    assert "same [install command](#install)" in README
     assert "tg-mcp setup" in README
 
 

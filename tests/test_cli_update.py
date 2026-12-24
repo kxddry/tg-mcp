@@ -300,7 +300,20 @@ def test_detect_only_the_active_installation(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("windows", [True] if sys.platform == "win32" else [True, False])
-@pytest.mark.parametrize("case", ["ok", "foreign", "other_bin", "customized", "unverified", "stale"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "foreign",
+        "other_bin",
+        "customized",
+        "unverified",
+        "stale",
+        "archive",
+        "foreign_archive",
+        "branch_archive",
+    ],
+)
 def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monkeypatch, case, windows):
     monkeypatch.setattr(cli_update, "_WINDOWS", windows)
     prefix = tmp_path / "tools/tg-mcp"
@@ -315,9 +328,12 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         executable.symlink_to(binary)
     url = updates.REPOSITORY + ("-fork" if case == "foreign" else ".git")
     extra = ', {name="other"}' if case == "customized" else ""
-    (prefix / "uv-receipt.toml").write_text(
-        f'[tool]\nrequirements=[{{ name="tg-mcp", git="{url}?rev=prior" }}{extra}]'
-    )
+    source = f'git="{url}?rev=prior"'
+    if case.endswith("archive"):
+        repository = updates.REPOSITORY + ("-fork" if case == "foreign_archive" else "")
+        target = "main" if case == "branch_archive" else "0" * 40
+        source = f'url="{repository}/archive/{target}.tar.gz"'
+    (prefix / "uv-receipt.toml").write_text(f'[tool]\nrequirements=[{{ name="tg-mcp", {source} }}{extra}]')
     monkeypatch.setattr(cli_update, "_installation", lambda: ("uv-tool", prefix))
     commands = []
 
@@ -336,13 +352,17 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         return ""
 
     monkeypatch.setattr(cli_update, "_run", run)
-    if case == "ok":
+    if case in {"ok", "archive"}:
         apply_release(NEXT)
     else:
         with pytest.raises(UpdateError):
             apply_release(NEXT)
     installs = [command for command in commands if "install" in command]
-    if case in {"ok", "stale"}:
+    if case == "archive":
+        assert not any(command[0] == "git" for command in commands)
+        assert len(installs) == 1
+        assert installs[0][-1] == f"tg-mcp @ {updates.REPOSITORY}/archive/{NEXT.commit}.tar.gz"
+    elif case in {"ok", "stale"}:
         (command,) = installs
         assert command[-1] == f"git+{updates.REPOSITORY}@{NEXT.commit}"
         assert "--force" not in command

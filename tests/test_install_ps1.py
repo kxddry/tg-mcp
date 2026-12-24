@@ -14,7 +14,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "install.ps1"
 SHELLS = ["powershell.exe", "pwsh.exe"] if os.name == "nt" else ["pwsh"]
 SHA = "a3" * 20
 PREVIEW = "30d5ed091cfa73a05832025de9cc1e866d5942f1"
-REFS = f"{SHA}\trefs/tags/v1.10.0\n"
+REFS = [{"name": "v1.10.0", "commit": {"sha": SHA}}]
 
 # Reuse the installed entry point so even the stubs are native Windows executables.
 STUB = """
@@ -28,9 +28,7 @@ def main():
     bin_dir, tools = home / "bin", home / "tools"
     name, args = Path(sys.argv[0]).stem, sys.argv[1:]
     if name == "git":
-        assert args[0] == "ls-remote"
-        print(os.environ["REFS"], end="")
-        return
+        raise AssertionError("The installer must work without Git.")
     if name == "uv" and args[:2] == ["tool", "dir"]:
         print(bin_dir if "--bin" in args else tools)
         return
@@ -48,6 +46,9 @@ def main():
             shutil.copy(home / "package/uv-receipt.toml", prefix)
         else:
             shutil.copytree(home / "package", prefix, symlinks=True)
+        receipt = prefix / "uv-receipt.toml"
+        url = args[-1].removeprefix('tg-mcp @ ')
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace('git = "https://github.com/kxddry/tg-mcp?rev=' + os.environ["SHA"], 'url = "' + url), encoding="utf-8")
         shutil.copy(prefix / "Scripts/tg-mcp.exe", bin_dir)
         (prefix / "version").write_text(os.environ["VERSION"])
     elif name == "tg-mcp" and args == ["--version"]:
@@ -56,6 +57,8 @@ def main():
         print(os.environ.get("HELP_TEXT", "legacy"))
     elif name == "tg-mcp" and args == ["stop"]:
         return int(os.environ.get("STOP_EXIT", 0))
+    elif name == "tg-mcp" and args[0] == "doctor":
+        assert Path.cwd().samefile(home / ".config/tg-mcp")
     elif name != "tg-mcp" or args[0] not in ("config", "doctor", "setup"):
         return 2
 """
@@ -106,6 +109,8 @@ def installer(tmp_path, request):
         command = (
             f"& ([scriptblock]::Create(({source}))) {options}" if options else f"{source} | Invoke-Expression"
         )
+        # Only the public release metadata call is mocked.
+        command = "function Invoke-RestMethod { $env:REFS | ConvertFrom-Json }; " + command
         result = subprocess.run(
             [shell, "-NoProfile", "-NonInteractive", "-Command", command],
             cwd=home,
@@ -120,7 +125,8 @@ def installer(tmp_path, request):
                 "PATH": os.pathsep.join((str(commands), str(other), os.environ["PATH"])),
                 "PYTHONPATH": str(home),
                 "INSTALLER": str(SCRIPT),
-                "REFS": refs,
+                "REFS": json.dumps(refs),
+                "SHA": SHA,
                 "VERSION": version,
                 **env,
             },
@@ -132,15 +138,14 @@ def installer(tmp_path, request):
 
 def test_select_stable_windows_release_and_preserve_config(installer):
     home, run = installer
-    refs = (
-        f"{'b' * 40}\trefs/tags/v1.9.9\n"
-        f"{SHA}\trefs/tags/v1.10.0^{{}}\n"
-        f"{'c' * 40}\trefs/tags/v1.10.0\n"
-        f"{'d' * 40}\trefs/tags/v2.0.0-rc.1\n"
-    )
+    refs = [
+        {"name": "v1.9.9", "commit": {"sha": "b" * 40}},
+        *REFS,
+        {"name": "v2.0.0-rc.1", "commit": {"sha": "d" * 40}},
+    ]
     result, calls = run(refs=refs, no_setup=True)
     assert result.returncode == 0, result.stderr
-    assert calls[0].endswith(f"git+https://github.com/kxddry/tg-mcp@{SHA}")
+    assert calls[0].endswith(f"tg-mcp @ https://github.com/kxddry/tg-mcp/archive/{SHA}.tar.gz")
     assert calls[1:] == ["tg-mcp --version"]
     config = home / ".config/tg-mcp/.env"
     assert not config.parent.exists()
@@ -153,8 +158,8 @@ def test_select_stable_windows_release_and_preserve_config(installer):
     assert calls == [
         "tg-mcp --version",
         "tg-mcp --help",
-        "tg-mcp doctor --offline",
-        "tg-mcp config --mode stdio",
+        f"tg-mcp doctor --offline --env-file {config}",
+        f"tg-mcp config --mode stdio --env-file {config}",
     ]
     assert config.read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert "keep-me" not in result.stdout + result.stderr
@@ -162,7 +167,7 @@ def test_select_stable_windows_release_and_preserve_config(installer):
 
 def test_windows_installer_rejects_bad_release(installer):
     _, run = installer
-    result, calls = run(refs="bad\trefs/tags/v1.10.0\n")
+    result, calls = run(refs=[{"name": "v1.10.0", "commit": {"sha": "bad"}}])
     assert result.returncode and not calls
     result, calls = run(version="1.9.9")
     assert result.returncode
@@ -172,7 +177,7 @@ def test_windows_installer_rejects_bad_release(installer):
 
 def test_windows_installer_rejects_pre_windows_tags(installer):
     _, run = installer
-    refs = f"{SHA}\trefs/tags/v1.5.99\n{SHA}\trefs/tags/v1.6.0-rc.1\n"
+    refs = [{"name": name, "commit": {"sha": SHA}} for name in ("v1.5.99", "v1.6.0-rc.1")]
     result, calls = run(refs=refs, no_setup=True)
     assert result.returncode and not calls
 
@@ -195,14 +200,23 @@ def test_windows_installer_migrates_preview_once(installer, no_setup):
     config.mkdir(parents=True)
     (config / ".env").write_text("TELEGRAM_API_HASH=keep-me\n")
     (config / "personal.session").write_bytes(b"keep-me")
-    refs = f"{SHA}\trefs/tags/v1.6.0\n"
+    refs = [{"name": "v1.6.0", "commit": {"sha": SHA}}]
     result, calls = run(refs=refs, version="1.6.0", no_setup=no_setup)
     assert result.returncode == 0, result.stderr
     assert calls[:2] == [
         "tg-mcp --version",
-        f"uv tool install --quiet --no-config --python 3.13 git+https://github.com/kxddry/tg-mcp@{SHA}",
+        f"uv tool install --quiet --no-config --python 3.13 tg-mcp @ https://github.com/kxddry/tg-mcp/archive/{SHA}.tar.gz",
     ]
-    setup = [] if no_setup else ["tg-mcp --help", "tg-mcp doctor --offline", "tg-mcp config --mode stdio"]
+    env_file = config / ".env"
+    setup = (
+        []
+        if no_setup
+        else [
+            "tg-mcp --help",
+            f"tg-mcp doctor --offline --env-file {env_file}",
+            f"tg-mcp config --mode stdio --env-file {env_file}",
+        ]
+    )
     assert calls[2:] == ["tg-mcp --version", *setup]
     assert (config / ".env").read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert (config / "personal.session").read_bytes() == b"keep-me"

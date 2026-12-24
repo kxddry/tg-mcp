@@ -1,8 +1,11 @@
 """Exercise the piped installer without a terminal, network, or real uv installation."""
 
+import json
+import multiprocessing
 import os
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -13,7 +16,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="Bash installer for macO
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install.sh"
 COMMIT = "a3" * 20
-STABLE = f"{COMMIT}\trefs/tags/v1.10.0\n"
+STABLE = [{"name": "v1.10.0", "commit": {"sha": COMMIT}}]
 
 
 def install(home, *args, refs=STABLE, version="1.10.0", bootstrap=False, **env):
@@ -27,12 +30,13 @@ def install(home, *args, refs=STABLE, version="1.10.0", bootstrap=False, **env):
         executable.write_text("#!/bin/bash\nset -euo pipefail\n" + body + "\n")
         executable.chmod(0o700)
 
-    stub("curl", "exit 1")
-    stub("git", '[[ "$1" == ls-remote ]] && printf "%s" "$REFS"')
+    stub("curl", '[[ "$*" == *"/tags?per_page=100" ]] && printf "%s" "$REFS"')
+    stub("git", "exit 1")
     stub(
         "uv",
         """
 case "$*" in
+    "run "*) exec "$PYTHON_EXE" -ISB -c "${!#}" ;;
     "tool dir") echo "$HOME/tools" ;;
     "tool dir --bin") echo "$HOME/tool bin" ;;
     "tool install "*)
@@ -41,7 +45,7 @@ case "$*" in
         ln -s "$PYTHON_EXE" "$HOME/tools/tg-mcp/bin/python"
         cat > "$HOME/tools/tg-mcp/uv-receipt.toml" <<RECEIPT
 [tool]
-requirements = [{name="tg-mcp", git="https://github.com/kxddry/tg-mcp?rev=$REVISION"}]
+requirements = [{name="tg-mcp", url="https://github.com/kxddry/tg-mcp/archive/$REVISION.tar.gz"}]
 python = "3.13"
 entrypoints = [{name="tg-mcp", install-path="$HOME/tool bin/tg-mcp", from="tg-mcp"}]
 RECEIPT
@@ -63,6 +67,7 @@ esac""",
         stub(
             "curl",
             """
+if [[ "$*" == *"/tags?per_page=100" ]]; then printf "%s" "$REFS"; exit; fi
 echo download >> "$HOME/calls"
 cat <<'UV'
 set -eu
@@ -80,7 +85,8 @@ echo "$*" >> "$HOME/calls"
 case "$1" in
     --version) echo "tg-mcp $VERSION" ;;
     --help) echo "${HELP_TEXT:-legacy}" ;;
-    doctor|config|setup) exit 0 ;;
+    doctor) [[ "$PWD" == "$HOME/.config/tg-mcp" ]] ;;
+    config|setup) exit 0 ;;
     stop) exit "${STOP_EXIT:-0}" ;;
     *) exit 1 ;;
 esac""",
@@ -92,7 +98,7 @@ esac""",
         env={
             "HOME": str(home),
             "PATH": f"{commands}:/usr/bin:/bin",
-            "REFS": refs,
+            "REFS": json.dumps(refs),
             "VERSION": version,
             "REVISION": COMMIT,
             "PYTHON_EXE": sys.executable,
@@ -106,22 +112,22 @@ esac""",
     return result, (home / "calls").read_text().splitlines()
 
 
-@pytest.mark.parametrize("annotated", [False, True])
-def test_install_pins_latest_stable_commit_without_a_terminal(tmp_path, annotated):
-    refs = f"{'b' * 40}\trefs/tags/v2.0.0-rc.1\n"
-    if annotated:
-        refs += f"{COMMIT}\trefs/tags/v1.10.0^{{}}\n{'c' * 40}\trefs/tags/v1.10.0\n"
-    else:
-        refs += STABLE
-    refs += f"{'d' * 40}\trefs/tags/v1.9.9\n"
+def test_install_pins_latest_stable_commit_without_a_terminal(tmp_path):
+    refs = [
+        {"name": "v2.0.0-rc.1", "commit": {"sha": "b" * 40}},
+        {"name": "v1.9.9", "commit": {"sha": "d" * 40}},
+        *STABLE,
+    ]
     result, calls = install(tmp_path, refs=refs)
     assert result.returncode == 0, result.stderr
-    assert f"git+{REPOSITORY}@{COMMIT}" in calls[0].split()
+    assert calls[0].endswith(f"tg-mcp @ {REPOSITORY}/archive/{COMMIT}.tar.gz")
     assert calls[1:] == ["--version", "--help"]
-    assert "init" in result.stdout + result.stderr
+    assert "same command" in result.stdout and "cd " not in result.stdout
 
 
-@pytest.mark.parametrize("refs", ["", f"{COMMIT}\trefs/tags/v1.0.0-beta\n", "bad\trefs/tags/v1.2.3\n"])
+@pytest.mark.parametrize(
+    "refs", [[], [{"name": "v1.0.0-beta"}], [{"name": "v1.2.3", "commit": {"sha": "bad"}}]]
+)
 def test_install_rejects_missing_or_invalid_stable_ref(tmp_path, refs):
     result, calls = install(tmp_path, refs=refs)
     assert result.returncode != 0
@@ -282,7 +288,10 @@ def test_client_selection_for_both_generations(tmp_path):
     (tmp_path / ".config/tg-mcp/.env").touch()
     legacy = "  init     Interactive Telegram login wizard and .env setup\n  auth     Alias for init"
     result, calls = install(tmp_path, "--client", "t3-code", HELP_TEXT=legacy)
-    assert result.returncode == 0 and calls[-1] == "config --mode stdio --client t3-code"
+    assert (
+        result.returncode == 0
+        and calls[-1] == f"config --mode stdio --client t3-code --env-file {tmp_path}/.config/tg-mcp/.env"
+    )
     result, calls = install(tmp_path, "--client", "codex", HELP_TEXT="  setup    Sign in")
     assert result.returncode == 0 and calls == ["--version", "--help", "setup --client codex"]
 
@@ -300,3 +309,49 @@ def test_missing_uv_never_bootstraps_on_preview_or_uninstall(tmp_path):
     result, calls = install(tmp_path, "--uninstall", bootstrap=True, refs="")
     assert result.returncode == 0 and calls == ["tool uninstall --quiet --offline --no-config tg-mcp"]
     assert uv.exists() and not (tmp_path / ".config").exists()
+
+
+def test_same_piped_command_reopens_setup_and_confirms_removal(tmp_path):
+    # pexpect calls forkpty, which requires a single-threaded parent on macOS.
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as worker:
+        worker.submit(_terminal_flow, tmp_path).result()
+
+
+def _terminal_flow(tmp_path):
+    import pexpect
+
+    # The installer arrives via a pipe. Only the operator's answers come from /dev/tty.
+    assert install(tmp_path, "--no-setup")[0].returncode == 0
+    other = tmp_path / "unrelated project"
+    other.mkdir()
+    (other / ".env").write_text("leave this alone")
+    config = tmp_path / ".config/tg-mcp"
+    config.mkdir(parents=True)
+    (config / ".env").write_text("session settings")
+
+    def rerun(action, confirmation=None):
+        with pexpect.spawn(
+            "/bin/bash",
+            ["-c", 'cat "$1" | /bin/bash', "bash", str(SCRIPT)],
+            cwd=str(other),
+            env={"HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin:/bin", "VERSION": "1.10.0"},
+            encoding="utf-8",
+            timeout=10,
+        ) as child:
+            child.expect_exact("Choose [1]")
+            child.sendline(action)
+            if confirmation is not None:
+                child.expect_exact("Uninstall tg-mcp? [y/N]")
+                child.sendline(confirmation)
+            child.expect(pexpect.EOF)
+        assert child.exitstatus == 0
+
+    exe = tmp_path / "tool bin/tg-mcp"
+    rerun("")
+    assert f"doctor --offline --env-file {config}/.env" in (tmp_path / "calls").read_text()
+    rerun("2", "")
+    assert exe.exists()
+    rerun("2", "y")
+    assert not exe.is_symlink()
+    assert (config / ".env").read_text() == "session settings"
+    assert (other / ".env").read_text() == "leave this alone"

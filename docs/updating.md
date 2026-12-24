@@ -57,7 +57,7 @@ The command returns `updated` in JSON mode only after checking the new executabl
 
 For a Git checkout, use `.\.venv\Scripts\tg-mcp.exe` on Windows or `.venv/bin/tg-mcp` on macOS and Linux in place of `tg-mcp`. The updater accepts a clean `main` branch with the official origin. It checks the annotated or lightweight tag target, verifies project metadata, fast-forwards to the selected commit and runs `uv sync --locked --inexact`. It refuses to overwrite ignored files. If Git advanced but dependency sync failed, fix the reported problem and rerun `uv sync --locked --inexact` before starting the server.
 
-For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It can restart a standalone HTTP server as described below.
+For standalone installations, the updater verifies the uv environment, launcher and installation source. New installations use the official archive pinned to the commit in the GitHub tags response. Older Git-based installations also verify the remote tag with Git and keep the original installation method. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It can restart a standalone HTTP server as described below.
 
 ### Restart a standalone HTTP server
 

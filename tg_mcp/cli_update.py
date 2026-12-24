@@ -7,6 +7,7 @@ import asyncio
 import filecmp
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -179,26 +180,34 @@ def _update_tool(prefix: Path, release: Release, stop: Callable[[], None]) -> Pa
         not isinstance(requirements, list)
         or len(requirements) != 1
         or not isinstance(requirements[0], dict)
-        or set(requirements[0]) != {"name", "git"}
         or set(tool) - {"requirements", "python", "entrypoints"}
         or requirements[0].get("name") != "tg-mcp"
-        or str(requirements[0].get("git")).partition("?")[0].removesuffix(".git") != REPOSITORY
     ):
         raise UpdateError("This is not a standalone uv tool installation from the official repository.")
-    ref = f"refs/tags/{release.tag}"
-    refs = _run(
-        prefix,
-        "git",
-        "ls-remote",
-        "--tags",
-        REPOSITORY,
-        ref,
-        ref + "^{}",
-        error="Could not verify the selected tag with Git.",
-    )
-    targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
-    if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
-        raise UpdateError("The remote tag differs from the checked commit. No update applied.")
+    req = requirements[0]
+    if set(req) == {"name", "url"} and re.fullmatch(
+        re.escape(REPOSITORY) + r"/archive/[0-9a-f]{40}\.tar\.gz", str(req["url"])
+    ):
+        # Release.commit comes from the same GitHub tags API as the first install.
+        source = f"tg-mcp @ {REPOSITORY}/archive/{release.commit}.tar.gz"
+    elif set(req) == {"name", "git"} and str(req["git"]).partition("?")[0].removesuffix(".git") == REPOSITORY:
+        ref = f"refs/tags/{release.tag}"
+        refs = _run(
+            prefix,
+            "git",
+            "ls-remote",
+            "--tags",
+            REPOSITORY,
+            ref,
+            ref + "^{}",
+            error="Could not verify the selected tag with Git.",
+        )
+        targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
+        if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
+            raise UpdateError("The remote tag differs from the checked commit. No update applied.")
+        source = f"git+{REPOSITORY}@{release.commit}"
+    else:
+        raise UpdateError("This is not a standalone uv tool installation from the official repository.")
     stop()
     with _release_launcher(launcher):
         _run(
@@ -209,7 +218,7 @@ def _update_tool(prefix: Path, release: Release, stop: Callable[[], None]) -> Pa
             "--no-config",
             "--python",
             sys.executable,
-            f"git+{REPOSITORY}@{release.commit}",
+            source,
             timeout=300,
             error="uv could not install the release. Check the installation before starting.",
         )

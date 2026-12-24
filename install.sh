@@ -36,6 +36,9 @@ success() { printf '  %sOK%s  %s\n' "$green" "$reset" "$*"; }
 
 usage() {
     cat <<'HELP'
+Run from any folder to install. Run the same command again to set up or uninstall.
+  curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash
+
 Usage: bash install.sh [--dry-run] [--client NAME | --no-setup]
        bash install.sh --uninstall [--dry-run]
 
@@ -65,7 +68,6 @@ get_uv() {
             note "Would install uv in $dir, then the latest stable tg-mcp with Python 3.13."
             return
         fi
-        command -v git >/dev/null || fail "Install Git and run the installer again."
         command -v curl >/dev/null || fail "Install curl or uv and run the installer again."
         note "Installing uv in $dir (shell profiles stay unchanged)"
         # Finish the download before running any of it. Keep the outer script off stdin.
@@ -83,7 +85,7 @@ verify_tool() {
        -L "$exe" && -x "$exe" && "$exe" -ef "$prefix/bin/tg-mcp" ]] ||
         fail "Cannot verify $exe against $prefix. Check 'uv tool list --show-paths'."
     "$prefix/bin/python" -ISB - "$exe" "$prefix" "$repo" "$config" "${1:-existing}" <<'PY'
-import filecmp, pathlib, sys, tomllib
+import filecmp, pathlib, re, sys, tomllib
 
 exe, root, repo, config, expected = sys.argv[1:]
 exe, root, config = map(pathlib.Path, (exe, root, config))
@@ -112,16 +114,25 @@ try:
     requirement, = tool['requirements']
     entry, = tool['entrypoints']
     if (set(tool) - {'requirements', 'python', 'entrypoints'}
-            or set(requirement) != {'name', 'git'} or requirement['name'] != 'tg-mcp'
+            or requirement['name'] != 'tg-mcp'
             or entry['name'] not in (exe.stem, exe.name) or entry.get('from', 'tg-mcp') != 'tg-mcp'
             or pathlib.Path(entry['install-path']) != exe):
         refuse()
-    source, _, revision = requirement['git'].partition('?')
-    if source.removesuffix('.git') != repo:
-        sys.exit('The existing tg-mcp tool is from a different source.')
-    if expected != 'existing' and revision != 'rev=' + expected:
+    if set(requirement) == {'name', 'url'}:
+        match = re.fullmatch(re.escape(repo) + r'/archive/([0-9a-f]{40})[.]tar[.]gz', requirement['url'])
+        if not match:
+            refuse()
+        commit = match[1]
+    elif expected == 'existing' and set(requirement) == {'name', 'git'}:
+        source, _, revision = requirement['git'].partition('?')
+        if source.removesuffix('.git') != repo:
+            sys.exit('The existing tg-mcp tool is from a different source.')
+        commit = revision.removeprefix('rev=')
+    else:
+        refuse()
+    if expected != 'existing' and commit != expected:
         sys.exit('The installed revision does not match the selected release.')
-    if windows and revision == 'rev=30d5ed091cfa73a05832025de9cc1e866d5942f1':
+    if windows and 'git' in requirement and revision == 'rev=30d5ed091cfa73a05832025de9cc1e866d5942f1':
         if tool.get('python') != '3.13':
             refuse()
         print('preview')
@@ -131,35 +142,36 @@ PY
 }
 
 install_release() {
-    local refs ref sha tag='' commit='' version
-    local number='(0|[1-9][0-9]{0,8})'
-    local stable="^refs/tags/v${number}\\.${number}\\.${number}$"
-
-    command -v git >/dev/null || fail "Install Git and run the installer again."
+    local release tag commit version
     note "Checking stable releases at $repo"
-    refs="$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --sort=-version:refname "$repo" 'v*')" ||
-        fail "Could not read release tags. Check Git and your connection to GitHub."
-    while read -r sha ref; do
-        if [[ "$ref" =~ $stable ]]; then
-            tag="${ref#refs/tags/}"
-            commit="$sha"
-            break
-        fi
-    done <<< "$refs"
-    [[ -n "$tag" ]] || fail "No stable release found at $repo."
+    # uv provides the same Python used for installation, including on a bare Mac.
+    release="$(curl -fsS --proto '=https' --connect-timeout 10 --max-time 30 --retry 2 \
+        'https://api.github.com/repos/kxddry/tg-mcp/tags?per_page=100' |
+        uv run --quiet --no-config --no-project --isolated --python 3.13 python -ISB -c '
+import json, re, sys
 
-    # Annotated tags have a separate peeled commit, lightweight tags point to it directly.
-    while read -r sha ref; do
-        if [[ "$ref" == "refs/tags/$tag^{}" ]]; then
-            commit="$sha"
-            break
-        fi
-    done <<< "$refs"
+number = r"(0|[1-9][0-9]{0,8})"
+stable = re.compile("v" + r"[.]".join([number] * 3))
+try:
+    releases = {}
+    for item in json.load(sys.stdin):
+        match = stable.fullmatch(item["name"])
+        if match:
+            releases[tuple(map(int, match.groups()))] = item
+    latest = releases[max(releases)]
+    sha = latest["commit"]["sha"]
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        sys.exit("Invalid release commit.")
+    print(latest["name"], sha)
+except (KeyError, ValueError, TypeError):
+    sys.exit("No valid stable release found.")
+')" || fail "Could not read stable releases from GitHub. Check your connection and try again."
+    read -r tag commit <<< "$release"
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid commit for $tag."
     [[ ! -e "$exe" && ! -L "$exe" && ! -e "$prefix" && ! -L "$prefix" ]] ||
         fail "The installation changed during the release check. Run the installer again."
     note "Installing tg-mcp $tag (${commit:0:12}) with Python 3.13"
-    GIT_TERMINAL_PROMPT=0 uv tool install --quiet --no-config --python 3.13 "git+$repo@$commit" ||
+    uv tool install --quiet --no-config --python 3.13 "tg-mcp @ $repo/archive/$commit.tar.gz" ||
         fail "uv could not install $tag. Fix the error above and rerun the installer."
     verify_tool "$commit"
     if ! version="$("$exe" --version)" || [[ "$version" != "tg-mcp ${tag#v}" ]]; then
@@ -202,12 +214,37 @@ remove_tool() {
     printf '      To revoke access, end this session in Telegram > Settings > Devices.\n'
 }
 
+manage_tool() {
+    local choice
+    printf '\n  %s1%s   Set up Telegram or show client settings\n' "$accent" "$reset"
+    printf '  %s2%s   Uninstall tg-mcp and keep personal data\n' "$accent" "$reset"
+    printf '  %s3%s   Exit\n\n' "$accent" "$reset"
+    while true; do
+        printf '      Choose [1]  '
+        IFS= read -r choice || return 0
+        case "$choice" in
+            ''|1|setup) configure_telegram; return ;;
+            2|uninstall)
+                printf '\n      Remove %s and its uv environment.\n' "$exe"
+                printf '      A standalone HTTP server will stop. Telegram files will stay.\n'
+                printf '      Uninstall tg-mcp? [y/N]  '
+                IFS= read -r choice || return 0
+                case "$choice" in
+                    [yY]|[yY][eE][sS]) verify_tool; remove_tool ;;
+                    *) note "Cancelled. No changes made." ;;
+                esac
+                return ;;
+            3|q|exit) return ;;
+            *) note "Choose 1, 2 or 3." ;;
+        esac
+    done
+}
+
 configure_telegram() (
-    local help
+    local help env_file="$config/.env"
     umask 077
     [[ ! -L "$config" && ! -L "$config/.env" ]] || fail "Check the linked configuration at $config."
     mkdir -p "$config"
-    cd "$config"
     # With curl | bash, stdin is the installer. Only prompt on the terminal.
     if [[ -t 1 ]] && ( : </dev/tty ) 2>/dev/null; then
         exec </dev/tty
@@ -224,25 +261,22 @@ configure_telegram() (
         fi
         return
     fi
-    if [[ ! -e .env ]]; then
+    if [[ ! -e "$env_file" ]]; then
         if [[ ! -t 0 ]]; then
-            printf 'To sign in from a terminal, run:\n  cd %q\n' "$config"
-            printf '  %q init --account personal\n  %q doctor --offline\n' "$exe" "$exe"
-            printf '  %q config --mode stdio --client %s\n' "$exe" "${client:-all}"
+            note "Run the same command in a terminal to sign in."
             return
         fi
-        "$exe" init --account personal
+        "$exe" init --account personal --env-file "$env_file"
     fi
-    "$exe" doctor --offline
-    if [[ -n "$client" ]]; then
-        "$exe" config --mode stdio --client "$client"
-    else
-        "$exe" config --mode stdio
-    fi
+    # Older versions resolve relative database paths from the working directory.
+    # This function runs in a subshell, so the operator stays in the original folder.
+    cd -- "$config"
+    "$exe" doctor --offline --env-file "$env_file"
+    "$exe" config --mode stdio --client "${client:-all}" --env-file "$env_file"
 )
 
 main() {
-    local bin exe prefix tools version original_path="$PATH"
+    local bin exe prefix tools version
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -h|--help) usage; return ;;
@@ -282,7 +316,11 @@ main() {
             else
                 version="$("$exe" --version)" || fail "Could not start $exe. Check 'uv tool list --show-paths'."
                 [[ "$version" =~ ^tg-mcp\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Unexpected tg-mcp version output."
-                success "Keeping $version. Run tg-mcp update to check for updates."
+                success "Keeping $version"
+                if [[ -z "$client" && -t 1 ]] && "$setup" && ( : </dev/tty ) 2>/dev/null; then
+                    manage_tool </dev/tty
+                    return
+                fi
             fi
         elif "$uninstall"; then
             success "tg-mcp is already absent from $prefix. Your data is unchanged."
@@ -304,11 +342,9 @@ main() {
         return
     fi
     printf '      %s\n' "$exe"
-    if [[ ! "$(PATH="$original_path" command -v tg-mcp || true)" -ef "$exe" ]]; then
-        printf "\n      To use tg-mcp in this shell, run\n      export PATH=%q:\"\$PATH\"\n" "$bin"
-    fi
     if "$setup"; then
         configure_telegram
+        if [[ -t 1 ]]; then note "Run this command again to set up or uninstall."; fi
     else
         note "Setup skipped. Rerun without --no-setup to sign in."
     fi

@@ -12,6 +12,9 @@ param(
     $ErrorActionPreference = 'Stop'
     if ($Help) {
         Write-Host @'
+Run from any folder to install. Run the same command again to set up or uninstall.
+  & { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }
+
 Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
        .\install.ps1 -Uninstall [-DryRun]
 
@@ -81,7 +84,6 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
                 Write-Note "Would install uv in $bin, then the latest stable tg-mcp with Python 3.13."
                 return
             }
-            if (-not $git) { throw 'Install Git for Windows and run the installer again.' }
             Write-Note "Installing uv in $bin (shell profiles stay unchanged)"
             $oldDir, $oldFlag = $env:UV_INSTALL_DIR, $env:UV_NO_MODIFY_PATH
             try {
@@ -99,19 +101,17 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
     }
 
     function Install-Release([switch]$UpgradePreview) {
-        if (-not $git) { throw 'Install Git for Windows and run the installer again.' }
         if ($env:UV_CONSTRAINT -or $env:UV_OVERRIDE -or $env:UV_EXCLUDE -or $env:UV_BUILD_CONSTRAINT) {
             throw 'Clear uv dependency overrides before running this installer.'
         }
         Write-Note "Checking stable releases at $repo"
         $number = '(?:0|[1-9][0-9]{0,8})'
-        $pattern = "^(\S+)\s+refs/tags/v($number\.$number\.$number)(\^\{\})?$"
+        $pattern = "^v($number\.$number\.$number)$"
         $tags = @{}
-        foreach ($ref in (Invoke-Checked $git @('ls-remote', '--tags', $repo, 'v*'))) {
-            if ($ref -cmatch $pattern) {
-                $version = [version]$Matches[2]
-                # Prefer the peeled commit of an annotated tag regardless of ref order.
-                if ($Matches[3] -or -not $tags.ContainsKey($version)) { $tags[$version] = $Matches[1] }
+        $releases = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -Uri 'https://api.github.com/repos/kxddry/tg-mcp/tags?per_page=100'
+        foreach ($ref in $releases) {
+            if ($ref.name -cmatch $pattern) {
+                $tags[[version]$Matches[1]] = $ref.commit.sha
             }
         }
         $latest = $tags.Keys | Sort-Object -Descending | Select-Object -First 1
@@ -119,7 +119,7 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
             throw "Windows requires a stable tg-mcp release at or above v1.6.0."
         }
         $commit = $tags[$latest]
-        if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid commit for v$latest." }
+        if ($commit -isnot [string] -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid commit for v$latest." }
 
         if ($UpgradePreview) {
             if (!(Test-Tool)) { throw 'The preview changed during the release check. Run the installer again.' }
@@ -127,7 +127,7 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
             throw 'The installation changed during the release check. Run the installer again.'
         }
         Write-Note "Installing tg-mcp v$latest ($($commit.Substring(0,12))) with Python 3.13"
-        Invoke-Checked $uv @('tool', 'install', '--quiet', '--no-config', '--python', '3.13', "git+$repo@$commit")
+        Invoke-Checked $uv @('tool', 'install', '--quiet', '--no-config', '--python', '3.13', "tg-mcp @ $repo/archive/$commit.tar.gz")
         $null = Test-Tool $commit
         try {
             $installed = Invoke-Checked $exe @('--version')
@@ -154,7 +154,7 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
             }
         }
         $check = @'
-import filecmp, pathlib, sys, tomllib
+import filecmp, pathlib, re, sys, tomllib
 
 exe, root, repo, config, expected = sys.argv[1:]
 exe, root, config = map(pathlib.Path, (exe, root, config))
@@ -183,16 +183,25 @@ try:
     requirement, = tool['requirements']
     entry, = tool['entrypoints']
     if (set(tool) - {'requirements', 'python', 'entrypoints'}
-            or set(requirement) != {'name', 'git'} or requirement['name'] != 'tg-mcp'
+            or requirement['name'] != 'tg-mcp'
             or entry['name'] not in (exe.stem, exe.name) or entry.get('from', 'tg-mcp') != 'tg-mcp'
             or pathlib.Path(entry['install-path']) != exe):
         refuse()
-    source, _, revision = requirement['git'].partition('?')
-    if source.removesuffix('.git') != repo:
-        sys.exit('The existing tg-mcp tool is from a different source.')
-    if expected != 'existing' and revision != 'rev=' + expected:
+    if set(requirement) == {'name', 'url'}:
+        match = re.fullmatch(re.escape(repo) + r'/archive/([0-9a-f]{40})[.]tar[.]gz', requirement['url'])
+        if not match:
+            refuse()
+        commit = match[1]
+    elif expected == 'existing' and set(requirement) == {'name', 'git'}:
+        source, _, revision = requirement['git'].partition('?')
+        if source.removesuffix('.git') != repo:
+            sys.exit('The existing tg-mcp tool is from a different source.')
+        commit = revision.removeprefix('rev=')
+    else:
+        refuse()
+    if expected != 'existing' and commit != expected:
         sys.exit('The installed revision does not match the selected release.')
-    if windows and revision == 'rev=30d5ed091cfa73a05832025de9cc1e866d5942f1':
+    if windows and 'git' in requirement and revision == 'rev=30d5ed091cfa73a05832025de9cc1e866d5942f1':
         if tool.get('python') != '3.13':
             refuse()
         print('preview')
@@ -235,6 +244,33 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
         Write-Host '      To revoke access, end this session in Telegram > Settings > Devices.'
     }
 
+    function Show-ToolMenu {
+        Write-Host
+        Write-Host "  ${accent}1${reset}   Set up Telegram or show client settings"
+        Write-Host "  ${accent}2${reset}   Uninstall tg-mcp and keep personal data"
+        Write-Host "  ${accent}3${reset}   Exit"
+        Write-Host
+        while ($true) {
+            $choice = Read-Host '      Choose [1]'
+            if ($null -eq $choice) { return }
+            switch -Regex ($choice.Trim()) {
+                '^(1|setup)?$' { Connect-Telegram; return }
+                '^(2|uninstall)$' {
+                    Write-Host
+                    Write-Host "      Remove $exe and its uv environment."
+                    Write-Host '      A standalone HTTP server will stop. Telegram files will stay.'
+                    if ((Read-Host '      Uninstall tg-mcp? [y/N]') -match '^(y|yes)$') {
+                        $null = Test-Tool
+                        Remove-Tool
+                    } else { Write-Note 'Cancelled. No changes made.' }
+                    return
+                }
+                '^(3|q|exit)$' { return }
+                default { Write-Note 'Choose 1, 2 or 3.' }
+            }
+        }
+    }
+
     function Connect-Telegram {
         # Python 3.13 creates a private directory on Windows with mode 0700.
         $mkdir = @'
@@ -245,35 +281,35 @@ if any(p.is_symlink() or p.is_junction() for p in (config, config / '.env')):
 config.mkdir(0o700, parents=True, exist_ok=True)
 '@
         Invoke-Checked $python @('-ISB', '-c', $mkdir, $config)
-        Push-Location -LiteralPath $config
-        try {
-            $options = @()
-            if ($Client) { $options = @('--client', $Client) }
-            # Keep supporting stable versions released before the combined setup wizard.
-            if ((Invoke-Checked $exe @('--help')) -match '^\s+setup\s{2,}') {
-                Invoke-Checked $exe (@('setup') + $options)
+        $options = @()
+        if ($Client) { $options = @('--client', $Client) }
+        # Keep supporting stable versions released before the combined setup wizard.
+        if ((Invoke-Checked $exe @('--help')) -match '^\s+setup\s{2,}') {
+            Invoke-Checked $exe (@('setup') + $options)
+            return
+        }
+        $envFile = Join-Path $config '.env'
+        if (-not (Test-Path -LiteralPath $envFile)) {
+            if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+                Write-Note 'Run the same command in a terminal to sign in.'
                 return
             }
-            if (-not (Test-Path -LiteralPath '.env')) {
-                if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-                    Write-Host "Run the installer in a terminal to sign in, or run tg-mcp init --account personal in $config."
-                    return
-                }
-                Invoke-Checked $exe @('init', '--account', 'personal')
-            }
-            Invoke-Checked $exe @('doctor', '--offline')
-            Invoke-Checked $exe (@('config', '--mode', 'stdio') + $options)
+            Invoke-Checked $exe @('init', '--account', 'personal', '--env-file', $envFile)
+        }
+        # Older versions resolve relative database paths from the working directory.
+        Push-Location -LiteralPath $config
+        try {
+            Invoke-Checked $exe @('doctor', '--offline', '--env-file', $envFile)
         } finally {
             Pop-Location
         }
+        Invoke-Checked $exe (@('config', '--mode', 'stdio', '--env-file', $envFile) + $options)
     }
 
-    $git = (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    $oldEncoding, $oldPython, $oldPrompt = [Console]::OutputEncoding, $env:PYTHONUTF8, $env:GIT_TERMINAL_PROMPT
+    $oldEncoding, $oldPython = [Console]::OutputEncoding, $env:PYTHONUTF8
     try {
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $env:PYTHONUTF8 = '1'
-        $env:GIT_TERMINAL_PROMPT = '0'
         Write-Banner
         if ($DryRun) { Write-Note 'Preview only. No changes will be made.' }
         $uv = Get-Uv
@@ -300,7 +336,11 @@ config.mkdir(0o700, parents=True, exist_ok=True)
                         Write-Note 'Upgrading the Windows preview.'
                         Install-Release -UpgradePreview
                     } else {
-                        Write-OK "Keeping $installed. Run tg-mcp update to check for updates."
+                        Write-OK "Keeping $installed"
+                        if (!$NoSetup -and !$Client -and ![Console]::IsInputRedirected -and ![Console]::IsOutputRedirected) {
+                            Show-ToolMenu
+                            return
+                        }
                     }
                 }
             } elseif ($Uninstall) {
@@ -321,18 +361,13 @@ config.mkdir(0o700, parents=True, exist_ok=True)
             return
         }
         Write-Host "      $exe"
-        $found = Get-Command tg-mcp.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found.Source -ne $exe) {
-            $escapedBin = $bin -replace "['\u2018-\u201b]", '$0$0'
-            Write-Host
-            Write-Host ("      To use tg-mcp in this shell, run" + [Environment]::NewLine +
-                '      $env:PATH = ''' + $escapedBin + ';'' + $env:PATH')
-        }
         if ($NoSetup) { Write-Note 'Setup skipped. Rerun without -NoSetup to sign in.' }
-        else { Connect-Telegram }
+        else {
+            Connect-Telegram
+            if (![Console]::IsOutputRedirected) { Write-Note 'Run this command again to set up or uninstall.' }
+        }
     } finally {
         [Console]::OutputEncoding = $oldEncoding
         $env:PYTHONUTF8 = $oldPython
-        $env:GIT_TERMINAL_PROMPT = $oldPrompt
     }
 }

@@ -7,7 +7,10 @@ import subprocess
 import sys
 import sysconfig
 import tomllib
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import httpx
 import pytest
@@ -245,7 +248,34 @@ def _installer_round_trip(source, home, env, run, executable, port):
             server.wait(timeout=5)
     assert not executable.exists()
     assert "already absent" in installer(remove)
-    output = installer("-Client" if windows else "--client", "t3-code")
+    # Serve a real GitHub-style archive and tag list on loopback. uv must use
+    # the pinned archive with no package index or Git checkout for the install.
+    commit = env["RELEASE_COMMIT"]
+    public = home / "public"
+    (public / "archive").mkdir(parents=True)
+    archive = public / "archive" / f"{commit}.tar.gz"
+    run("git", "archive", "--prefix=tg-mcp/", "-o", archive, commit)
+    tags = [{"name": "v20.0.0", "commit": {"sha": commit}}]
+    (public / "tags.json").write_text(json.dumps(tags))
+    handler = partial(SimpleHTTPRequestHandler, directory=public)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as httpd:
+        origin = f"http://127.0.0.1:{httpd.server_port}"
+        local.write_text(
+            script.read_text(encoding="utf-8")
+            .replace(REPOSITORY, origin)
+            .replace("https://api.github.com/repos/kxddry/tg-mcp/tags", origin + "/tags.json")
+            .replace("--proto '=https'", "--proto '=http'"),
+            encoding="utf-8",
+        )
+        env.pop("UV_OFFLINE")
+        env.update(UV_NO_INDEX="1", UV_PYTHON_DOWNLOADS="never", NO_PROXY="127.0.0.1")
+        thread = Thread(target=httpd.serve_forever)
+        thread.start()
+        try:
+            output = installer("-Client" if windows else "--client", "t3-code")
+        finally:
+            httpd.shutdown()
+            thread.join()
     assert "Verified tg-mcp 20.0.0" in output and "## T3 Code" in output
     assert "## Cursor" not in output and session.read_bytes() == b"keep"
     assert "Keeping tg-mcp 20.0.0" in installer("-NoSetup" if windows else "--no-setup")

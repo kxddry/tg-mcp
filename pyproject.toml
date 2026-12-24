@@ -57,6 +57,7 @@ Security = "https://github.com/kxddry/tg-mcp/blob/main/SECURITY.md"
 
 [dependency-groups]
 dev = [
+    "pexpect>=4.9,<5 ; sys_platform != 'win32'",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.0",

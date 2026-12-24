@@ -44,19 +44,21 @@ For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 wi
 
 ## Install
 
-**Windows** (PowerShell 5.1 or 7, [Git for Windows](https://gitforwindows.org/))
+Run **one command** in any folder. The first run installs tg-mcp and starts Telegram sign-in. Run the same command again to resume setup, show settings or [uninstall](#uninstall).
+
+**Windows** (PowerShell 5.1 or 7)
 
 ```powershell
 & { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }
 ```
 
-**macOS and Linux** (Git and curl)
+**macOS and Linux**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash
 ```
 
-The [PowerShell](install.ps1) and [Bash](install.sh) installers set up [uv](https://docs.astral.sh/uv/) if needed, install the latest stable release and verify the launcher. No shell profile changes.
+The [PowerShell](install.ps1) and [Bash](install.sh) scripts handle [uv](https://docs.astral.sh/uv/), Python and the verified release archive automatically. Git is optional. Your shell profile stays unchanged.
 
 1. **Sign in.** Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Use your phone number or scan the terminal QR code in Telegram under **Settings › Devices › Link Desktop Device**.
 2. **Choose a client.** Keep the default stdio setup for one client. Use [shared HTTP](docs/deployment.md#streamable-http) for several. The wizard checks your files offline and prints the settings to copy.
@@ -77,15 +79,14 @@ The [PowerShell](install.ps1) and [Bash](install.sh) installers set up [uv](http
 Use `codex`, `cursor`, `t3-code`, `claude-code`, `claude-desktop` or `all`. To install now and sign in later, run one of these commands.
 
 ```powershell
-$installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
-& ([scriptblock]::Create($installer)) -NoSetup
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1))) -NoSetup
 ```
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash -s -- --no-setup
 ```
 
-Run `tg-mcp setup` from any directory to resume or print settings again. If tg-mcp is outside your PATH, use the path printed by the installer. To turn off colors, set `NO_COLOR=1`.
+Repeat the original [install command](#install) and press Enter to continue setup. If tg-mcp is on your PATH, `tg-mcp setup` also works. To turn off colors, set `NO_COLOR=1`.
 
 **Older releases without `setup`** use the original login and stdio instructions. Rerun the installer without the skip flag. It keeps your existing version and credentials, except for the [Windows preview upgrade](#updates).
 
@@ -180,13 +181,19 @@ Using the Windows preview? Run the [PowerShell installer](#install) once more to
 
 ## Uninstall
 
-Disconnect stdio clients and stop managed services first. The installer can stop a single registered standalone HTTP server. It removes the verified uv tool and launcher. **Your configuration, sessions and message history stay on disk.**
+Run the **same [install command](#install)**, choose **2** and confirm with **y**. Pressing Enter at the confirmation cancels removal. **Your configuration, sessions and message history stay on disk.**
+
+Disconnect stdio clients and stop managed services first. The installer can stop a single registered standalone HTTP server. It removes the verified uv tool and launcher.
+
+<details>
+<summary>Direct uninstall for scripts and automation</summary>
+
+These commands skip the confirmation. Append `-DryRun` or `--dry-run` to preview the paths without stopping a server.
 
 **Windows**
 
 ```powershell
-$installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
-& ([scriptblock]::Create($installer)) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1))) -Uninstall
 ```
 
 **macOS and Linux**
@@ -195,17 +202,15 @@ $installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash -s -- --uninstall
 ```
 
-Add `-DryRun` or `--dry-run` to preview the paths without stopping a server. A saved script also works offline. Run `.\install.ps1 -Uninstall` or `bash install.sh --uninstall` as the original user.
+</details>
 
 Remove the `telegram` entry from your MCP client. To revoke access, end the matching session in Telegram under **Settings › Devices**. [Review the remaining private files](docs/updating.md#after-uninstalling) before deleting anything.
 
 ## Development
 
-Run the folder example without a Telegram login.
+From a source checkout, run the folder example without a Telegram login.
 
 ```bash
-git clone https://github.com/kxddry/tg-mcp.git
-cd tg-mcp
 uv sync --locked
 uv run pytest -q -s -k readme_folder_demo
 ```
