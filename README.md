@@ -47,7 +47,7 @@ For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 wi
 **Windows** (PowerShell 5.1 or 7, [Git for Windows](https://gitforwindows.org/))
 
 ```powershell
-Invoke-RestMethod https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | Invoke-Expression
+irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex
 ```
 
 **macOS and Linux** (Git and curl)
@@ -67,7 +67,7 @@ Both installers download [uv](https://docs.astral.sh/uv/) if needed. The [PowerS
 <summary>Install without signing in</summary>
 
 ```powershell
-$installer = Invoke-RestMethod https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
+$installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
 & ([scriptblock]::Create($installer)) -NoSetup
 ```
 
