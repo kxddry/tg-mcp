@@ -2,6 +2,24 @@
 
 Each stable version has a `vMAJOR.MINOR.PATCH` Git tag. Dates follow the maintainer's local calendar.
 
+## 1.5.0 (2026-12-24)
+
+### Before you upgrade
+
+- **Check event filters.** `wait` and `watch` now default to new messages only. Existing watches also migrate to `["new"]`. To keep receiving reactions, recreate those watches with `kinds=["new","reaction"]`. For all event types, pass `kinds=["new","edit","delete","reaction"]`.
+- **Review access to `triage`.** Existing grants, including `all`, now allow joining and leaving chats and blocking or unblocking users and bots. The default read-only policy still excludes these actions.
+- Back up the mirror and watch databases before restarting. The first start adds transcript source fields and watch filters in place. Refresh your MCP client's tool list after restarting. See the [upgrade guide](docs/updating.md).
+
+### Voice transcripts
+
+- Set `TELEGRAM_TRANSCRIBE_ON_READ=true` to read voice notes as text in `messages` on Premium accounts. This requires `messages` and `media`. It uses Telegram directly, without a provider key or audio download. Up to five uncached voice notes share a five-second window per call.
+- Each message returns at most one transcript. Add `include=["transcript_source"]` to see its origin. Set `TELEGRAM_INCLUDE_TRANSCRIPTS=false` to omit speech entirely from history reads.
+- Telegram and external transcripts can coexist for the same recording. Late Telegram results preserve provider timestamps. `TELEGRAM_TRANSCRIBE_PRIORITY` selects `external` (default) or `telegram` when both are cached. A single result is reused under either preference. See [speech settings](docs/guide.md#optional-speech-recognition).
+
+### Chat management
+
+- Use `triage` to join a channel or supergroup, follow an invite link, leave a group or channel, or block and unblock a user or bot. Joining via invite requires unrestricted chat access. Leaving keeps chat history intact.
+
 ## 1.4.0 (2026-12-15)
 
 ### Before you upgrade

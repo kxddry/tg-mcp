@@ -1,4 +1,4 @@
-# tg-mcp architecture and contracts (1.4)
+# tg-mcp architecture and contracts (1.5)
 
 The server connects one MCP client environment to one or more Telegram user sessions. Live reads answer questions about current state. SQLite + FTS5 supports local joins and repeated searches. A small declarative batch language moves filtering and projection to the server. Python checks permissions at registration and again during execution.
 

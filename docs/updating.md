@@ -53,6 +53,12 @@ For a Git checkout, use `.venv/bin/tg-mcp` in place of `tg-mcp`. The updater acc
 
 For standalone installations, the updater checks the owning uv environment, launcher, installation source and Git tag, then installs the exact commit. Custom tool environments, other package managers and containers need a manual install or [image rebuild](deployment.md#docker). `--apply` leaves the current installation alone if the version is the same or newer. It never starts or restarts services.
 
+### From 1.4 to 1.5
+
+Back up both databases. The first start adds `origin` and `telegram_text` to the mirror's `transcripts` table and `kinds` to the watch store. Existing transcripts remain searchable. [Telegram Premium voice recognition](guide.md#optional-speech-recognition) is opt-in.
+
+Review `triage` access before upgrading. It now covers joining, leaving, blocking and unblocking. After restarting, refresh tool discovery and check `watch(action="list")`. Existing watches and calls to `wait` default to new messages only. Recreate watches that need reactions with `kinds=["new","reaction"]`. For all four event types, use `kinds=["new","edit","delete","reaction"]`.
+
 ### From 1.3 to 1.4
 
 The first startup adds two nullable columns to `transcripts`. Existing text and sync coverage stay in place. New video grids may contain fewer tiles when scenes repeat. Use `frames=2..16` if downstream code requires evenly spaced samples. Refresh discovery to see the new media arguments.
@@ -64,12 +70,12 @@ Check `health().data.transcribe.timestamp_model` before requesting timed speech.
 The `update` subcommand first ships with 1.3. Complete the [backup steps](#before-installing) first.
 
 - Set `TELEGRAM_EXPOSED_TOOLS=read-only` for the first start. An explicit `all` now enables deletion, forwarding, bot interactions and dialog changes. Enable `watch` by name if you need existing watches to resume.
-- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.4.0`.
+- For a uv tool, run `uv tool install git+https://github.com/kxddry/tg-mcp@v1.5.0`.
 - For a clean Git checkout on `main` with the official origin, run the following from the repository root.
 
 ```bash
-git fetch origin refs/tags/v1.4.0:refs/tags/v1.4.0
-git merge --ff-only --no-overwrite-ignore 'v1.4.0^{commit}'
+git fetch origin refs/tags/v1.5.0:refs/tags/v1.5.0
+git merge --ff-only --no-overwrite-ignore 'v1.5.0^{commit}'
 uv sync --locked
 .venv/bin/tg-mcp --version
 ```
