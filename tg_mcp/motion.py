@@ -69,13 +69,18 @@ class Video:
 
 async def run_process(binary: str, *args: str, source: BinaryIO | None = None) -> bytes:
     """Run a bounded decoder with an optional, explicitly authorized file descriptor."""
+    env = {"PATH": os.defpath, "LC_ALL": "C", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
+    if os.name == "nt":
+        for key in ("SystemRoot", "SystemDrive"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     proc = await asyncio.create_subprocess_exec(
         binary,
         *args,
         stdin=source if source is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env={"PATH": os.defpath, "LC_ALL": "C", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+        env=env,
     )
     try:
         async with asyncio.timeout(15):

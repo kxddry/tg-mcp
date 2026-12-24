@@ -202,7 +202,7 @@ def _read_mirror_chat_unread_sync(db_path: Path, account: str, chat_id: int) -> 
     clean_account = sanitize_name(account)
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         row = conn.execute(
             """

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import filecmp
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from tg_mcp.updates import REPOSITORY, Release, UpdateChecker, changelog
 
 _ORIGINS = {REPOSITORY, "git@github.com:kxddry/tg-mcp", "ssh://git@github.com/kxddry/tg-mcp"}
 _MANUAL = "Use your package manager or rebuild the container with the selected tag."
+_WINDOWS = sys.platform == "win32"
 
 
 class UpdateError(Exception):
@@ -40,10 +42,10 @@ def _run(cwd: Path, *command: str, error: str, timeout: int = 30) -> str:
             check=True,
             timeout=timeout,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+        return proc.stdout.decode("utf-8").strip()
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         # Keep credentials, paths, local changes and command output out of reports.
         raise UpdateError(error) from exc
-    return proc.stdout.decode("utf-8", errors="replace").strip()
 
 
 def _installation() -> tuple[str, Path]:
@@ -97,6 +99,13 @@ def _update_checkout(root: Path, release: Release) -> Path:
         raise UpdateError("The selected commit does not match the project and version.")
     if clean_main() != original:
         raise UpdateError("The checkout changed during the release check. Run the update again.")
+    if _WINDOWS:
+        raise UpdateError(
+            "Windows can lock the running tg-mcp.exe. Stop the server, then run in this checkout:\n"
+            f"git merge --ff-only --no-overwrite-ignore {release.commit}\n"
+            "uv sync --locked --inexact\n"
+            r".\.venv\Scripts\tg-mcp.exe --version"
+        )
     git(
         "merge",
         "--ff-only",
@@ -121,8 +130,15 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     error = "Use the uv installation and tool directories that own this executable."
     tool_dir = Path(_run(prefix, "uv", "tool", "dir", error=error)).resolve()
     bin_dir = Path(_run(prefix, "uv", "tool", "dir", "--bin", error=error)).resolve()
-    executable = bin_dir / "tg-mcp"
-    if prefix != tool_dir / "tg-mcp" or executable.resolve() != (prefix / "bin" / "tg-mcp").resolve():
+    if prefix != tool_dir / "tg-mcp":
+        raise UpdateError(error)
+    executable = bin_dir / ("tg-mcp.exe" if _WINDOWS else "tg-mcp")
+    if _WINDOWS:
+        # uv copies the Windows launcher instead of linking it into the tools bin directory.
+        original = prefix / "Scripts" / executable.name
+        if executable.is_symlink() or not filecmp.cmp(executable, original, shallow=False):
+            raise UpdateError(error)
+    elif executable.resolve() != (prefix / "bin" / "tg-mcp").resolve():
         raise UpdateError(error)
     tool = tomllib.loads((prefix / "uv-receipt.toml").read_text(encoding="utf-8")).get("tool", {})
     requirements = tool.get("requirements") if isinstance(tool, dict) else None
@@ -148,6 +164,12 @@ def _update_tool(prefix: Path, release: Release) -> Path:
     targets = {name: sha for sha, name in (line.split("\t") for line in refs.splitlines())}
     if targets.get(ref + "^{}", targets.get(ref)) != release.commit:
         raise UpdateError("The remote tag differs from the checked commit. No update applied.")
+    if _WINDOWS:
+        raise UpdateError(
+            "Windows can lock the running tg-mcp.exe. Stop the server, then run in PowerShell:\n"
+            f"uv tool install --no-config --python 3.13 git+{REPOSITORY}@{release.commit}\n"
+            "tg-mcp --version"
+        )
     _run(
         prefix,
         "uv",
@@ -221,6 +243,10 @@ def run_update_cli(argv: list[str]) -> int:
             print(f"Version {result['latest']} available. {result['changelog_url']}")
             if result["installation"] == "manual":
                 print(_MANUAL)
+            elif _WINDOWS:
+                print(
+                    "Back up the mirror and run tg-mcp update --apply to verify the release and print the update commands."
+                )
             else:
                 print("Back up the mirror, stop the server, then run tg-mcp update --apply.")
         elif result["status"] == "updated":

@@ -293,8 +293,8 @@ def test_watch_store_persistence_and_redaction(tmp_path: Path) -> None:
     db_path = tmp_path / "watches.sqlite3"
     store = WatchStore(db_path)
 
-    mode = stat.S_IMODE(os.stat(db_path).st_mode)
-    assert mode == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(db_path).st_mode) == 0o600
 
     created = store.create_watch(
         webhook_url="http://127.0.0.1:3773/webhooks/super_secret_path_token?auth=xyz",

@@ -704,8 +704,9 @@ def test_storage_not_transferable_inside_overbroad_root(tmp_path):
     config = _storage_config(tmp_path, TG_ENV_FILE=str(env))
     _, ctx = build_server(config)
     try:
-        for name in ("mirror.sqlite3", "watches.sqlite3", "mirror.sqlite3-wal", "watches.sqlite3-shm"):
-            assert (tmp_path / name).stat().st_mode & 0o077 == 0
+        if os.name == "posix":
+            for name in ("mirror.sqlite3", "watches.sqlite3", "mirror.sqlite3-wal", "watches.sqlite3-shm"):
+                assert (tmp_path / name).stat().st_mode & 0o077 == 0
         for path in (
             env,
             session,

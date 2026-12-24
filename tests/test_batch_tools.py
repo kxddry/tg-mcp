@@ -390,7 +390,7 @@ async def test_tg_messages_after_map_polling_and_validation(tmp_path: Path) -> N
 
 
 async def test_tg_messages_unread_only_live_unread_mark_and_mirror_fallback(tmp_path: Path) -> None:
-    ctx, clients = _make_multi_env(tmp_path)
+    ctx, clients = _make_multi_env(tmp_path / "Данные #1")
     personal = clients["personal"]
 
     u_live = _make_user(101, "LiveUnread")

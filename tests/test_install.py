@@ -1,5 +1,6 @@
 """Exercise the piped installer without a terminal, network, or real uv installation."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from tg_mcp.updates import REPOSITORY
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="Bash installer for macOS and Linux")
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install.sh"
 COMMIT = "a3" * 20

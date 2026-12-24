@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import resource
 import sys
 import time
 from contextlib import suppress
@@ -16,6 +15,14 @@ from tg_mcp.tools.context import AppContext
 
 def _rss_mb() -> float:
     """Return current process resident memory in MiB."""
+    if sys.platform == "win32":
+        from win32api import GetCurrentProcess
+        from win32process import GetProcessMemoryInfo
+
+        return round(GetProcessMemoryInfo(GetCurrentProcess())["WorkingSetSize"] / 1024**2, 2)
+
+    import resource
+
     try:
         status_path = Path("/proc/self/status")
         if status_path.exists():

@@ -33,7 +33,7 @@ def test_packaged_notes_match_current_release():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert project["version"] == __version__
     notes = updates.changelog()
-    assert notes == (ROOT / "CHANGELOG.md").read_text()
+    assert notes == (ROOT / "tg_mcp/CHANGELOG.md").read_text(encoding="utf-8")
     assert notes.split("\n## ", 1)[1].startswith(__version__ + " (")
 
 

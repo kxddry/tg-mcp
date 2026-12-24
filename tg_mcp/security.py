@@ -13,6 +13,9 @@ from typing import BinaryIO
 from tg_mcp.config import SecurityConfig
 from tg_mcp.models import TgMcpError
 
+if os.name == "nt":
+    from tg_mcp import windows_files
+
 # Strip invisible bidi/control characters except standard whitespace (\n, \r, \t).
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 
@@ -169,6 +172,8 @@ class PathSandbox:
                 "File access requires TELEGRAM_ALLOWED_ROOTS to be configured.",
             )
         raw = Path(path).expanduser()
+        if os.name == "nt" and not windows_files.valid_path(raw):
+            raise TgMcpError("PATH_OUTSIDE_ROOTS", "Expected a local Windows file.")
         candidate = raw.resolve(strict=False)
         if not self._is_within_roots(candidate):
             raise TgMcpError(
@@ -196,25 +201,20 @@ class PathSandbox:
         resolved = self.validate_read_path(path)
 
         def opener(_name: str, flags: int) -> int:
-            directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-            directory = os.open(resolved.anchor, directory_flags)
+            if os.name == "nt":
+                with windows_files.pinned_directory(resolved.parent):
+                    fd = windows_files.open_fd(resolved, "rb")
+            else:
+                fd = _open_posix_upload(resolved, flags)
             try:
-                for part in resolved.parts[1:-1]:
-                    child = os.open(part, directory_flags, dir_fd=directory)
-                    os.close(directory)
-                    directory = child
-                fd = os.open(resolved.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                try:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode):
-                        raise TgMcpError("NOT_A_FILE", "Upload source must be a regular file.")
-                    self.check_transfer(resolved, info)
-                    return fd
-                except BaseException:
-                    os.close(fd)
-                    raise
-            finally:
-                os.close(directory)
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise TgMcpError("NOT_A_FILE", "Upload source must be a regular file.")
+                self.check_transfer(resolved, info)
+                return fd
+            except BaseException:
+                os.close(fd)
+                raise
 
         try:
             return open(resolved, "rb", opener=opener)
@@ -228,6 +228,11 @@ class PathSandbox:
                 "Downloads require TELEGRAM_ALLOWED_ROOTS to be configured.",
             )
         primary_root = self._roots[0]
+        if os.name == "nt":
+            for name in (self._download_subdir, subdir or ""):
+                part = Path(name.strip())
+                if part.anchor or not windows_files.valid_path(part):
+                    raise TgMcpError("INVALID_SUBDIR", "Expected a relative Windows subdirectory.")
         if self._download_subdir:
             if ".." in Path(self._download_subdir).parts:
                 raise TgMcpError(
@@ -256,12 +261,31 @@ class PathSandbox:
         if not (target == base or target.is_relative_to(base)) or not self._is_within_roots(target):
             raise TgMcpError("PATH_OUTSIDE_ROOTS", "Download target escapes TELEGRAM_ALLOWED_ROOTS.")
 
-        target.mkdir(parents=True, exist_ok=True)
-        final = target.resolve(strict=True)
+        if os.name == "nt":
+            with windows_files.pinned_directory(target, create=True):
+                final = target.resolve(strict=True)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            final = target.resolve(strict=True)
         base_real = base.resolve(strict=True)
         if not (final == base_real or final.is_relative_to(base_real)) or not self._is_within_roots(final):
             raise TgMcpError("PATH_OUTSIDE_ROOTS", "Download target escapes TELEGRAM_ALLOWED_ROOTS.")
         return final
+
+
+if os.name == "posix":
+
+    def _open_posix_upload(resolved: Path, flags: int) -> int:
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(resolved.anchor, directory_flags)
+        try:
+            for part in resolved.parts[1:-1]:
+                child = os.open(part, directory_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            return os.open(resolved.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
 
 
 def verify_bearer_token(provided: str | None, expected: str | None) -> bool:

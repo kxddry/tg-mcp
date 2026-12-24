@@ -101,8 +101,26 @@ def test_installer_does_not_pass_telegram_env_or_print_child_output(monkeypatch,
         cli_update._run(tmp_path, sys.executable, "-c", "import sys; sys.exit('private')", error="failed")
 
 
+def test_installer_keeps_utf8_paths_and_refuses_undecodable_output(tmp_path):
+    def run(raw: bytes) -> str:
+        return cli_update._run(
+            tmp_path,
+            sys.executable,
+            "-c",
+            f"import sys; sys.stdout.buffer.write({raw!r})",
+            error="bad output",
+        )
+
+    path = r"C:\Users\Пётр\My Tools"
+    assert run(path.encode() + b"\r\n") == path
+    with pytest.raises(UpdateError, match="^bad output$"):
+        run(b"C:\\Users\\\xff")
+
+
 def git(path, *args):
-    return subprocess.check_output(["git", "-C", str(path), *args], text=True, stderr=subprocess.PIPE).strip()
+    return subprocess.check_output(
+        ["git", "-C", str(path), *args], encoding="utf-8", stderr=subprocess.PIPE
+    ).strip()
 
 
 @pytest.fixture
@@ -114,6 +132,7 @@ def checkout(tmp_path, monkeypatch):
     git(remote, "config", "user.name", "test")
     git(remote, "config", "user.email", "test@example.invalid")
     git(remote, "config", "commit.gpgsign", "false")
+    git(remote, "config", "tag.gpgsign", "false")
     (remote / ".gitignore").write_text(".env\n.venv/\n")
     (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="1.0.0"\n')
     git(remote, "add", ".")
@@ -124,7 +143,7 @@ def checkout(tmp_path, monkeypatch):
     git(remote, "commit", "-am", "release")
     git(remote, "tag", "-a", NEXT.tag, "-m", NEXT.tag)
     release = Release(NEXT.version, git(remote, "rev-parse", "HEAD"))
-    monkeypatch.setattr(cli_update, "_ORIGINS", {str(remote)})
+    monkeypatch.setattr(cli_update, "_ORIGINS", {git(local, "remote", "get-url", "origin")})
     monkeypatch.setattr(cli_update, "_installation", lambda: ("git", local))
     calls = []
     run = cli_update._run
@@ -140,7 +159,8 @@ def checkout(tmp_path, monkeypatch):
     return local, release, calls
 
 
-def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout):
+def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout, monkeypatch):
+    monkeypatch.setattr(cli_update, "_WINDOWS", False)
     local, release, calls = checkout
     apply_release(release)
     assert git(local, "rev-parse", "HEAD") == release.commit
@@ -150,6 +170,19 @@ def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout):
         ("uv", "sync", "--locked", "--inexact"),
         (str(local / ".venv/bin/tg-mcp"), "--version"),
     ]
+
+
+def test_windows_checkout_verifies_commit_before_manual_merge(checkout, monkeypatch):
+    monkeypatch.setattr(cli_update, "_WINDOWS", True)
+    local, release, calls = checkout
+    before = git(local, "rev-parse", "HEAD")
+    with pytest.raises(UpdateError) as err:
+        apply_release(release)
+    assert f"git merge --ff-only --no-overwrite-ignore {release.commit}" in str(err.value)
+    assert r".\.venv\Scripts\tg-mcp.exe --version" in str(err.value)
+    assert git(local, "rev-parse", "FETCH_HEAD^{commit}") == release.commit
+    assert git(local, "rev-parse", "HEAD") == before
+    assert calls == [("uv", "--version")]
 
 
 @pytest.mark.parametrize("change", ["switch", "edit", "move"])
@@ -245,15 +278,19 @@ def test_detect_only_the_active_installation(tmp_path, monkeypatch):
     assert cli_update._installation() == ("uv-tool", root)
 
 
+@pytest.mark.parametrize("windows", [True] if sys.platform == "win32" else [True, False])
 @pytest.mark.parametrize("case", ["ok", "foreign", "other_bin", "customized", "unverified", "stale"])
-def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monkeypatch, case):
+def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monkeypatch, case, windows):
+    monkeypatch.setattr(cli_update, "_WINDOWS", windows)
     prefix = tmp_path / "tools/tg-mcp"
-    (prefix / "bin").mkdir(parents=True)
-    binary = prefix / "bin/tg-mcp"
-    binary.touch()
+    binary = prefix / ("Scripts/tg-mcp.exe" if windows else "bin/tg-mcp")
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"launcher")
     (tmp_path / "bin").mkdir()
-    executable = tmp_path / "bin/tg-mcp"
-    if case != "other_bin":
+    executable = tmp_path / "bin" / binary.name
+    if windows:
+        executable.write_bytes(b"different" if case == "other_bin" else binary.read_bytes())
+    elif case != "other_bin":
         executable.symlink_to(binary)
     url = updates.REPOSITORY + ("-fork" if case == "foreign" else ".git")
     extra = ', {name="other"}' if case == "customized" else ""
@@ -278,6 +315,15 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         return ""
 
     monkeypatch.setattr(cli_update, "_run", run)
+    if windows:
+        with pytest.raises(UpdateError) as err:
+            apply_release(NEXT)
+        assert not any("install" in command for command in commands)
+        if case in {"ok", "stale"}:
+            assert f"git+{updates.REPOSITORY}@{NEXT.commit}" in str(err.value)
+        else:
+            assert NEXT.commit not in str(err.value)
+        return
     if case == "ok":
         apply_release(NEXT)
     else:

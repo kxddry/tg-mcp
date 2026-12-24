@@ -15,7 +15,7 @@ from tg_mcp.sql_guard import execute_readonly_sql
 
 @pytest.fixture()
 def seeded_db(tmp_path: Path) -> Path:
-    db_path = tmp_path / "mirror data" / "mirror.sqlite3"
+    db_path = tmp_path / "Иван #1 100%" / "mirror.sqlite3"
     with MirrorStore(db_path) as store:
         store.upsert_account("main", user_id=1, username="ivan", name="Ivan")
         store.upsert_chats(

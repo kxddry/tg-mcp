@@ -166,6 +166,13 @@ def _run_serve(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     tokens = list(sys.argv[1:]) if argv is None else list(argv)
 
+    # Windows pipes use the active code page by default. Keep paths and release notes intact.
+    if sys.platform == "win32" and tokens and tokens[0] in _SUBCOMMANDS - {"serve"}:
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure and not stream.isatty():
+                reconfigure(encoding="utf-8")
+
     if tokens and tokens[0] in _SUBCOMMANDS:
         subcmd = tokens[0]
         rest = tokens[1:]

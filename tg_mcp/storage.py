@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import Literal
@@ -20,7 +21,7 @@ def open_state_db(path: Path, role: Literal["mirror", "watch"]) -> sqlite3.Conne
     """Keep Telethon session data and webhook credentials out of the queryable mirror."""
     memory = str(path) == ":memory:"
     if not memory:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             path.touch(mode=0o600, exist_ok=False)
         except FileExistsError:
@@ -29,7 +30,7 @@ def open_state_db(path: Path, role: Literal["mirror", "watch"]) -> sqlite3.Conne
     db.row_factory = sqlite3.Row
     try:
         check_state_schema(db, role)
-        if not memory:
+        if not memory and os.name == "posix":
             path.chmod(0o600)
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")

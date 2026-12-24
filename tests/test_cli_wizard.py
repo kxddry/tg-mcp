@@ -7,6 +7,7 @@ import os
 import sqlite3
 import stat
 import sys
+import tomllib
 import types
 from pathlib import Path
 from typing import Any
@@ -458,8 +459,8 @@ class TestInitWizard:
         assert acc_map["agency"].api_hash == "second_account_hash"
 
     async def test_init_non_interactive_with_env_creds_and_session_dir(self, tmp_path: Path) -> None:
-        env_path = tmp_path / "cfg" / ".env"
-        sess_dir = tmp_path / "sessions"
+        env_path = tmp_path / "Личные данные" / ".env"
+        sess_dir = tmp_path / "Maya's sessions"
         proc_env = {
             "TELEGRAM_API_ID": "424242",
             "TELEGRAM_API_HASH": "non_interactive_hash",
@@ -483,6 +484,10 @@ class TestInitWizard:
         env_vals = dotenv_values(env_path)
         assert env_vals["TELEGRAM_SESSION_DIR"] == str(sess_dir.resolve())
         assert env_vals["TELEGRAM_SESSION_NAME_CI_BOT"] == "ci_bot"
+        assert env_vals["TG_DATA_DIR"] == str(env_path.parent.resolve() / "data")
+        if os.name == "posix":
+            assert stat.S_IMODE(env_path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(sess_dir.stat().st_mode) == 0o700
 
     def test_init_cli_non_interactive_missing_creds_returns_1(self, tmp_path: Path) -> None:
         printed: list[str] = []
@@ -577,7 +582,9 @@ def _setup_healthy_env(tmp_path: Path, *, permissive: bool = False) -> tuple[Pat
 
 class TestDoctor:
     async def test_doctor_offline_pass(self, tmp_path: Path) -> None:
-        env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
+        config = tmp_path / "Иван 100%#1"
+        config.mkdir()
+        env_path, _, _, _ = _setup_healthy_env(config, permissive=False)
 
         report = await run_doctor(
             env_file=env_path,
@@ -1114,7 +1121,8 @@ class TestConfigGenerator:
             assert "http://127.0.0.1:8765/mcp" in out
             assert TOKEN_PLACEHOLDER in out
         else:
-            assert str(env_path.resolve()) in out
+            if client in {"claude-code", "codex"}:
+                assert str(env_path.resolve()) in out
             assert "--transport" in out
             assert "stdio" in out
             assert "tg-mcp" in out and "uvx" not in out and "git+https" not in out
@@ -1123,11 +1131,43 @@ class TestConfigGenerator:
             parsed = _extract_json_block(out)
             assert "mcpServers" in parsed
             assert "telegram" in parsed["mcpServers"]
+            if mode == "stdio":
+                assert parsed["mcpServers"]["telegram"]["args"][-1] == str(env_path.resolve())
         elif client == "claude-code":
             assert "claude mcp add" in out
         elif client == "codex":
             assert "codex mcp add" in out
             assert "[mcp_servers.telegram]" in out
+
+    def test_windows_stdio_paths_and_powershell_quoting(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(wizard_mod, "_WINDOWS", True)
+        scripts = tmp_path / "Scripts"
+        scripts.mkdir()
+        launcher = scripts / "tg-mcp.exe"
+        launcher.touch()
+        monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+        env = tmp_path / "Иван O’Connor's $work 🚀" / ".env"
+        args = ["--transport", "stdio", "--env-file", str(env.resolve())]
+        for name in ("claude-desktop", "t3-code", "cursor"):
+            out = render_client_config(name, mode="stdio", env_file=env)
+            settings = _extract_json_block(out)["mcpServers"]["telegram"]
+            assert settings["command"] == str(launcher)
+            assert settings["args"] == args
+        for name in ("claude-code", "codex"):
+            out = render_client_config(name, mode="stdio", env_file=env)
+            command = out.splitlines()[1]
+            assert f"'{launcher}' --transport stdio --env-file '" in command
+            assert "Иван O’’Connor''s $work 🚀" in command
+        settings = tomllib.loads(out.split("\n\n")[1])["mcp_servers"]["telegram"]
+        assert settings == {"command": str(launcher), "args": args}
+
+    def test_windows_http_command_is_a_single_powershell_line(self, monkeypatch):
+        monkeypatch.setattr(wizard_mod, "_WINDOWS", True)
+        url = "https://example.test/mcp?x=1&name=O'Connor"
+        out = render_client_config("claude-code", mode="http", url=url)
+        command = out.splitlines()[1]
+        assert "'https://example.test/mcp?x=1&name=O''Connor'" in command
+        assert f"--header 'Authorization: Bearer {TOKEN_PLACEHOLDER}'" in command
 
     def test_config_all_includes_every_client_and_derives_port_from_env(self, tmp_path: Path) -> None:
         env_path = tmp_path / ".env"

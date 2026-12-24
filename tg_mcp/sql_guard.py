@@ -7,7 +7,6 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from tg_mcp.models import TgMcpError
 from tg_mcp.security import ChatAccessPolicy
@@ -238,7 +237,7 @@ def execute_readonly_sql(
     if not path.exists():
         raise TgMcpError("MIRROR_UNAVAILABLE", f"Mirror database does not exist: {path}")
 
-    uri = f"file:{quote(str(path.resolve()), safe='/')}?mode=ro"
+    uri = f"{path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=3.0, isolation_level=None)
     cursor: sqlite3.Cursor | None = None
 

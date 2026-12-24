@@ -21,7 +21,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote
 
 import httpx
 from dotenv import dotenv_values, set_key
@@ -48,6 +47,7 @@ SUPPORTED_CLIENTS: tuple[str, ...] = (
 DEFAULT_MCP_URL = "http://127.0.0.1:8765/mcp"
 TOKEN_PLACEHOLDER = "<YOUR_HTTP_TOKEN>"
 TELEGRAM_APPS_URL = "https://my.telegram.org/apps"
+_WINDOWS = sys.platform == "win32"
 
 _LABEL_CLEAN_RE = re.compile(r"[^a-z0-9_]+")
 _MULTI_UNDERSCORE_RE = re.compile(r"_+")
@@ -138,6 +138,13 @@ def _strip_session_suffix(raw: str) -> str:
     return raw
 
 
+def _shell_quote(value: str) -> str:
+    if not _WINDOWS:
+        return shlex.quote(value)
+    # PowerShell also recognizes typographic single quotes as delimiters.
+    return "'" + re.sub(r"['\u2018-\u201b]", r"\g<0>\g<0>", value) + "'"
+
+
 def _posix_mode(path: Path) -> int | None:
     if os.name != "posix":
         return None
@@ -219,8 +226,8 @@ def _read_env_file_values(env_path: Path) -> dict[str, str]:
 
 
 def _update_env_file(env_path: Path, updates: Mapping[str, str]) -> None:
-    """Create or update `.env` preserving comments/other keys and enforcing 0600 perms."""
-    env_path.parent.mkdir(parents=True, exist_ok=True)
+    """Preserve comments and other keys. Restrict file permissions on POSIX."""
+    env_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not env_path.exists():
         env_path.write_text("# tg-mcp configuration\n", encoding="utf-8")
         _chmod_0600(env_path)
@@ -511,7 +518,7 @@ async def run_init(
         resolved_session_dir = Path(existing_env["TELEGRAM_SESSION_DIR"].strip()).expanduser().resolve()
     else:
         resolved_session_dir = env_path.parent.resolve()
-    resolved_session_dir.mkdir(parents=True, exist_ok=True)
+    resolved_session_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     suffix = _account_env_suffix(label)
     session_env_key = f"TELEGRAM_SESSION_NAME{suffix}"
@@ -641,15 +648,17 @@ async def run_init(
 
     print_fn("")
     print_fn(f"Authenticated account '{label}' ({identity_desc}).")
-    print_fn(f"Saved config:  {env_path} (chmod 600)")
-    print_fn(f"Saved session: {session_file} (chmod 600)")
+    permissions = " (chmod 600)" if os.name == "posix" else ""
+    print_fn(f"Saved config:  {env_path}{permissions}")
+    print_fn(f"Saved session: {session_file}{permissions}")
     if http_token_generated:
         print_fn("Generated TELEGRAM_MCP_HTTP_TOKEN and saved it to .env (not echoed for safety).")
     print_fn("")
     print_fn("Next steps:")
-    print_fn(f"  1. Verify setup:        tg-mcp doctor --env-file {shlex.quote(str(env_path))}")
-    print_fn(f"  2. Generate MCP config: tg-mcp config --env-file {shlex.quote(str(env_path))}")
-    print_fn(f"  3. Start server:        tg-mcp serve --env-file {shlex.quote(str(env_path))}")
+    quoted_env = _shell_quote(str(env_path))
+    print_fn(f"  1. Verify setup:        tg-mcp doctor --env-file {quoted_env}")
+    print_fn(f"  2. Generate MCP config: tg-mcp config --env-file {quoted_env}")
+    print_fn(f"  3. Start server:        tg-mcp serve --env-file {quoted_env}")
 
     return InitResult(
         account=label,
@@ -900,7 +909,7 @@ def _check_sessions(cfg: AppConfig) -> DoctorCheck:
     return DoctorCheck(
         name="sessions",
         status="PASS",
-        summary=f"{len(cfg.accounts)} session(s) present with safe permissions",
+        summary=f"{len(cfg.accounts)} session(s) present",
         details={"accounts": account_details},
     )
 
@@ -922,7 +931,7 @@ def _check_sqlite_db(name: str, db_path: Path) -> DoctorCheck:
         )
     try:
         size_bytes = db_path.stat().st_size
-        uri = f"file:{quote(str(db_path), safe='/:')}?mode=ro"
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
             check_state_schema(conn, "mirror" if name == "mirror_db" else "watch")
             rows = conn.execute("PRAGMA quick_check").fetchall()
@@ -1472,12 +1481,12 @@ def _resolve_default_mcp_url(
 
 
 def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str) -> str:
-    quoted_env = shlex.quote(env_path_str)
-    quoted_url = shlex.quote(url)
+    quoted_env = _shell_quote(env_path_str)
+    quoted_url = _shell_quote(url)
     # Keep stdio on the version the operator installed and checked. GUI clients
     # often have a different PATH, so prefer the current environment's launcher.
-    launcher = Path(sys.executable).with_name("tg-mcp")
-    command = str(launcher) if launcher.is_file() else "tg-mcp"
+    launcher = Path(sys.executable).with_name("tg-mcp.exe" if _WINDOWS else "tg-mcp")
+    command = str(launcher) if launcher.is_file() else launcher.name
     stdio_args = ["--transport", "stdio", "--env-file", env_path_str]
 
     if client == "claude-code":
@@ -1485,16 +1494,11 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
             return "\n".join(
                 [
                     "## Claude Code (stdio)",
-                    f"claude mcp add --transport stdio telegram -- {shlex.quote(command)} --transport stdio --env-file {quoted_env}",
+                    f"claude mcp add --transport stdio telegram -- {_shell_quote(command)} --transport stdio --env-file {quoted_env}",
                 ]
             )
-        return "\n".join(
-            [
-                "## Claude Code (Streamable HTTP)",
-                f"claude mcp add --transport http telegram {quoted_url} \\",
-                f'  --header "Authorization: Bearer {TOKEN_PLACEHOLDER}"',
-            ]
-        )
+        header = _shell_quote(f"Authorization: Bearer {TOKEN_PLACEHOLDER}")
+        return f"## Claude Code (Streamable HTTP)\nclaude mcp add --transport http telegram {quoted_url} --header {header}"
 
     if client == "claude-desktop":
         if mode == "stdio":
@@ -1521,8 +1525,9 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
                         "mcp-remote",
                         url,
                         "--header",
-                        f"Authorization: Bearer {TOKEN_PLACEHOLDER}",
+                        "Authorization:${TG_MCP_AUTH_HEADER}",
                     ],
+                    "env": {"TG_MCP_AUTH_HEADER": f"Bearer {TOKEN_PLACEHOLDER}"},
                 }
             }
         }
@@ -1569,15 +1574,15 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
 
     if client == "codex":
         if mode == "stdio":
-            toml_args = json.dumps(stdio_args)
+            toml_args = json.dumps(stdio_args, ensure_ascii=False)
             return "\n".join(
                 [
                     "## Codex (CLI / ~/.codex/config.toml - stdio)",
-                    f"codex mcp add telegram -- {shlex.quote(command)} --transport stdio --env-file {quoted_env}",
+                    f"codex mcp add telegram -- {_shell_quote(command)} --transport stdio --env-file {quoted_env}",
                     "",
                     "# Or add to ~/.codex/config.toml:",
                     "[mcp_servers.telegram]",
-                    f"command = {json.dumps(command)}",
+                    f"command = {json.dumps(command, ensure_ascii=False)}",
                     f"args = {toml_args}",
                 ]
             )
@@ -1588,7 +1593,7 @@ def _render_single_client(client: str, *, mode: str, url: str, env_path_str: str
                 "",
                 "# Or add to ~/.codex/config.toml:",
                 "[mcp_servers.telegram]",
-                f"url = {json.dumps(url)}",
+                f"url = {json.dumps(url, ensure_ascii=False)}",
                 f'http_headers = {{ Authorization = "Bearer {TOKEN_PLACEHOLDER}" }}',
             ]
         )

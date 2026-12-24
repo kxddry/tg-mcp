@@ -16,6 +16,9 @@ from typing import Any
 
 from tg_mcp.models import TgMcpError
 
+if os.name == "nt":
+    from tg_mcp import windows_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,13 +55,18 @@ class AuditLogger:
             record["detail"] = detail
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self._lock:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(self._path, flags, 0o600), "a", encoding="utf-8") as fh:
+            if os.name == "nt":
+                with windows_files.pinned_directory(self._path.parent, create=True):
+                    fd = windows_files.open_fd(self._path, "a")
+            else:
+                self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                fd = os.open(self._path, flags, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 info = os.fstat(fh.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise OSError("Audit destination must be a regular file with one link.")
-                if stat.S_IMODE(info.st_mode) != 0o600:
+                if os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o600:
                     os.fchmod(fh.fileno(), 0o600)
                 fh.write(line)
 

@@ -51,6 +51,9 @@ from tg_mcp.tools.serializers import (
     utc_iso,
 )
 
+if os.name == "nt":
+    from tg_mcp import windows_files
+
 # Block Pillow decompression bombs under tight RAM limits.
 if PILImage is not None:
     PILImage.MAX_IMAGE_PIXELS = 25_000_000
@@ -817,6 +820,18 @@ def _commit_download_safely(
     if not any(resolved_dir == r or resolved_dir.is_relative_to(r) for r in allowed_roots):
         raise TgMcpError("PATH_OUTSIDE_ROOTS", "Download directory escapes TELEGRAM_ALLOWED_ROOTS.")
 
+    if os.name == "nt":
+        if not windows_files.valid_path(Path(final_name)):
+            raise TgMcpError("INVALID_FILENAME", "Reserved Windows filename.")
+        with windows_files.pinned_directory(resolved_dir):
+            return _stage_download(src_path, resolved_dir, final_name, sandbox)
+    return _stage_download(src_path, resolved_dir, final_name, sandbox)
+
+
+def _stage_download(
+    src_path: Path, resolved_dir: Path, final_name: str, sandbox: PathSandbox
+) -> tuple[Path, int]:
+    allowed_roots = sandbox.roots
     dest = resolved_dir / final_name
     if dest.is_symlink():
         raise TgMcpError(
@@ -833,14 +848,14 @@ def _commit_download_safely(
         raise TgMcpError("PATH_OUTSIDE_ROOTS", "Resolved download path escapes TELEGRAM_ALLOWED_ROOTS.")
 
     sandbox.check_transfer(resolved_dest)
-    # Stage inside dest_dir with O_EXCL | O_NOFOLLOW (mode 0600), stream-copy in chunks,
-    # re-check destination is not a symlink, and commit via atomic os.replace.
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow
+    # Stage privately next to the destination and atomically replace it after the copy.
     stage_path = resolved_dir / f".tg_mcp_stage_{secrets.token_hex(8)}.tmp"
     fd: int | None = None
+    if os.name == "nt":
+        fd = windows_files.open_fd(stage_path, "xb")
+    else:
+        fd = os.open(stage_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        fd = os.open(str(stage_path), flags, 0o600)
         with os.fdopen(fd, "wb") as dst_fh:
             fd = None
             with src_path.open("rb") as src_fh:

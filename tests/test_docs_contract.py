@@ -15,8 +15,8 @@ from tg_mcp.server import build_server
 from tg_mcp.webhooks import WatchStore, WebhookConfig, WebhookDispatcher, _matches_contains
 
 ROOT = Path(__file__).resolve().parents[1]
-README = (ROOT / "README.md").read_text()
-GUIDE = (ROOT / "docs" / "guide.md").read_text()
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = (ROOT / "docs" / "guide.md").read_text(encoding="utf-8")
 EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", GUIDE, re.S)]
 README_EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```", README, re.S)]
 
@@ -87,14 +87,14 @@ def test_readme_benchmark_chart():
 
 def test_local_document_links_resolve():
     for doc in (*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), ROOT / "benchmarks/README.md"):
-        for href in re.findall(r"\]\(([^()\s]+)\)", doc.read_text()):
+        for href in re.findall(r"\]\(([^()\s]+)\)", doc.read_text(encoding="utf-8")):
             if "://" in href:
                 continue
             relative, _, anchor = href.partition("#")
             path = doc.parent / relative if relative else doc
             assert path.is_file(), (doc, href)
             if anchor:
-                headings = re.findall(r"^#+ (.*)$", path.read_text(), re.M)
+                headings = re.findall(r"^#+ (.*)$", path.read_text(encoding="utf-8"), re.M)
                 assert anchor in {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}, (
                     doc,
                     href,

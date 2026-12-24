@@ -14,6 +14,34 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Install video tools
+        run: |
+          if (!(Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress --yes
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ffmpeg -version
+          ffprobe -version
+      - run: uv run pytest -q --tb=short
+      - name: Check packaged CLI
+        run: |
+          uv build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $wheel = (Get-Item dist/*.whl).FullName
+          $notes = uv tool run --isolated --from $wheel tg-mcp update --changelog
+          if ($LASTEXITCODE -or $notes[0] -ne '# Changelog') { throw 'Missing release notes' }
+
   check:
     name: Lint, Typecheck & Test
     runs-on: ubuntu-26.04
