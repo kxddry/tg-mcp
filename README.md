@@ -2,7 +2,7 @@
 
 tg-mcp lets Claude Code, Claude Desktop, Cursor, Codex, T3 Code, and other MCP clients search chats and read attachments across your Telegram accounts. **Read-only by default.**
 
-[**Install**](#install) · [Benchmark](#agent-benchmark) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions)
+[**Install**](#install) · [Benchmark](#agent-benchmark) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions) · [Updates](#updates) · [Uninstall](#uninstall)
 
 ## Agent benchmark
 
@@ -47,7 +47,7 @@ For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 wi
 **Windows** (PowerShell 5.1 or 7, [Git for Windows](https://gitforwindows.org/))
 
 ```powershell
-irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex
+& { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }
 ```
 
 **macOS and Linux** (Git and curl)
@@ -56,15 +56,25 @@ irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash
 ```
 
-The [PowerShell](install.ps1) and [Bash](install.sh) installers set up [uv](https://docs.astral.sh/uv/) if needed and install the latest stable release.
+The [PowerShell](install.ps1) and [Bash](install.sh) installers set up [uv](https://docs.astral.sh/uv/) if needed, install the latest stable release and verify the launcher. No shell profile changes.
 
-1. Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Sign in by phone or QR. Leave HTTP off for a single client.
-2. Use the printed configuration for Claude Code, Claude Desktop, Cursor, Codex, or T3 Code. Your client can read all your cloud chats unless you [limit access](#permissions) first.
+1. **Sign in.** Get your API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Use your phone number or scan the terminal QR code in Telegram under **Settings › Devices › Link Desktop Device**.
+2. **Choose a client.** Keep the default stdio setup for one client. Use [shared HTTP](docs/deployment.md#streamable-http) for several. The wizard checks your files offline and prints the settings to copy.
+3. **Connect.** Your client can read all your cloud chats unless you [limit access](#permissions) first. After connecting, try asking your agent the following.
 
 > Who’s waiting for a reply on Telegram? Skip muted chats and quote each unanswered question.
 
 <details>
-<summary>Install without signing in</summary>
+<summary>Preview, skip sign-in or select a client</summary>
+
+| What you want | Bash | PowerShell |
+| --- | --- | --- |
+| Preview without changing files | `--dry-run` | `-DryRun` |
+| Install without signing in | `--no-setup` | `-NoSetup` |
+| Show only T3 Code settings | `--client t3-code` | `-Client t3-code` |
+| See all options | `--help` | `-Help` |
+
+Use `codex`, `cursor`, `t3-code`, `claude-code`, `claude-desktop` or `all`. To install now and sign in later, run one of these commands.
 
 ```powershell
 $installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
@@ -75,12 +85,9 @@ $installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps
 curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash -s -- --no-setup
 ```
 
-Run the installer again without the flag to sign in. It keeps your installed version and credentials. After setup, run these commands from `~/.config/tg-mcp` to print the configuration again.
+Run `tg-mcp setup` from any directory to resume or print settings again. If tg-mcp is outside your PATH, use the path printed by the installer. To turn off colors, set `NO_COLOR=1`.
 
-```text
-tg-mcp doctor --offline
-tg-mcp config --mode stdio
-```
+**Older releases without `setup`** use the original login and stdio instructions. Rerun the installer without the skip flag. It keeps your existing version and credentials, except for the [Windows preview upgrade](#updates).
 
 </details>
 
@@ -170,6 +177,27 @@ Check with `tg-mcp update` or `health(check_updates=true)`. [Back up your data](
 Using the Windows preview? Run the [PowerShell installer](#install) once more to switch to stable.
 
 [Upgrade guide](docs/updating.md) · [From 1.2 or earlier](docs/updating.md#from-12-or-earlier) · [Changelog](CHANGELOG.md)
+
+## Uninstall
+
+Disconnect stdio clients and stop managed services first. The installer can stop a single registered standalone HTTP server. It removes the verified uv tool and launcher. **Your configuration, sessions and message history stay on disk.**
+
+**Windows**
+
+```powershell
+$installer = irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1
+& ([scriptblock]::Create($installer)) -Uninstall
+```
+
+**macOS and Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash -s -- --uninstall
+```
+
+Add `-DryRun` or `--dry-run` to preview the paths without stopping a server. A saved script also works offline. Run `.\install.ps1 -Uninstall` or `bash install.sh --uninstall` as the original user.
+
+Remove the `telegram` entry from your MCP client. To revoke access, end the matching session in Telegram under **Settings › Devices**. [Review the remaining private files](docs/updating.md#after-uninstalling) before deleting anything.
 
 ## Development
 

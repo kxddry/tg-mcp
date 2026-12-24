@@ -106,6 +106,16 @@ Run `doctor --offline` with your environment file. Reconnect the stdio client or
 
 For rollback, stop the server. Reinstall the previous tag in a clean environment and restore its matching database backup before connecting it to Telegram. Keep the failed upgrade's database and WAL sidecars together for diagnosis.
 
+## After uninstalling
+
+The [uninstaller](../README.md#uninstall) leaves uv, Python, your shell profile and MCP client settings in place. Reinstalling lets you reuse the existing login. To retire the account on this machine, follow these steps.
+
+1. Remove the `telegram` server from each client. End its session in Telegram under **Settings › Devices**. Repeat for each configured account.
+2. Check `~/.config/tg-mcp` (Windows `$HOME\.config\tg-mcp`). The default files include `.env`, account sessions and `data/`. Check any custom session, mirror, watch, audit and download paths in your configuration. Keep backups private.
+3. If you want to delete local data, close all copies of the server first. Review the folder for unrelated files and remove only the files you intend to discard. Include SQLite sidecars next to their databases. Deleting a session file alone leaves the Telegram authorization active.
+
+If the script cannot verify the launcher or its uv receipt, run `uv tool list --show-paths`. Use the original OS account and the same `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` settings you used for installation. Manage a custom environment, checkout or container with the tools that created it.
+
 ## Publishing a stable version
 
 1. Keep `pyproject.toml`, `tg_mcp.__version__`, the lockfile and the [packaged changelog](../tg_mcp/CHANGELOG.md) in sync. Both [Bash](../install.sh) and [PowerShell](../install.ps1) select the newest stable tag. Run [the test suite](../README.md#development) and `uv build`. Check the packaged notes with `tg-mcp update --changelog`.

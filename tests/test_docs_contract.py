@@ -25,10 +25,13 @@ def test_readme_uses_the_installer():
     url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh"
     assert f"curl -fsSL {url} | bash\n" in README
     assert f"curl -fsSL {url} | bash -s -- --no-setup" in README
+    assert f"curl -fsSL {url} | bash -s -- --uninstall" in README
     windows_url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1"
     assert f"irm {windows_url} | iex" in README
     assert f"$installer = irm {windows_url}" in README
     assert "& ([scriptblock]::Create($installer)) -NoSetup" in README
+    assert "& ([scriptblock]::Create($installer)) -Uninstall" in README
+    assert "tg-mcp setup" in README
 
 
 async def test_readme_folder_demo(tmp_path):
