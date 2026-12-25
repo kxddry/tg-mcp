@@ -1,46 +1,10 @@
-# [![tg-mcp · Telegram for agents. Install tg-mcp](docs/assets/tg-mcp.svg)](#install)
+# tg-mcp
 
-tg-mcp lets Claude Code, Claude Desktop, Cursor, Codex, T3 Code, and other MCP clients search chats and read attachments across your Telegram accounts. **Read-only by default.**
+**Telegram MCP server for AI agents.** Search and read Telegram chats, forum topics, voice transcripts and attachments across multiple accounts from Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code and other MCP clients. Self-hosted with a local SQLite FTS5 mirror, token-saving batching, and **read-only by default**.
 
-[**Install**](#install) · [Benchmark](#agent-benchmark) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions) · [Updates](#updates) · [Uninstall](#uninstall)
+[![tg-mcp — Telegram MCP server for AI agents · Install](docs/assets/tg-mcp.svg)](#install)
 
-## Agent benchmark
-
-We fetched the last 10 messages from each of 8 chats. With `batch` and `select`, tg-mcp returned all 80 IDs and message bodies in one MCP call using **60–74% fewer tokens** than the other three servers.
-
-![Request and response tokens for 80 messages. tg-mcp batch used 1,602 tokens in one MCP call. chigwell/telegram-mcp used 4,006, dryeab/mcp-telegram 5,585 and fast-mcp-telegram 6,179, each in eight calls.](docs/assets/benchmark.svg)
-
-We verified every result against the same synthetic inbox. Token counts include requests and response text (`o200k_base`). The server still reads each chat separately.
-
-[**Full results**](benchmarks/README.md) · [Run it yourself](benchmarks/README.md#reproduce) · [Sample inbox](benchmarks/inbox.txt)
-
-<details>
-<summary>How field selection affects token usage</summary>
-
-The full `messages` response took 8,585 tokens, including senders, dates, and links. Asking for just `id` and `text` took 1,602. These are the first two steps of the batch.
-
-```json
-{
-  "steps": [
-    {
-      "id": "810000001",
-      "tool": "messages",
-      "args": {"chat": 810000001, "limit": 10},
-      "select": ["id", "text"]
-    },
-    {
-      "id": "810000002",
-      "tool": "messages",
-      "args": {"chat": 810000002, "limit": 10},
-      "select": ["id", "text"]
-    }
-  ]
-}
-```
-
-For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 with `batch`.
-
-</details>
+[**Install**](#install) · [Why tg-mcp?](#why-tg-mcp) · [Benchmark](#agent-benchmark) · [Examples](#try-it) · [Tools](docs/guide.md) · [Privacy](#permissions) · [FAQ](#faq) · [Updates](#updates) · [Uninstall](#uninstall)
 
 ## Install
 
@@ -114,6 +78,52 @@ Repeat the original [install command](#install) and press Enter to continue setu
 
 </details>
 
+## Why tg-mcp?
+
+- **One-command setup for your client.** Install tg-mcp, sign in to Telegram and register the `telegram` MCP server in Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code or one of 28 add-mcp clients. Works on macOS, Linux and Windows.
+- **Finds the message, not just the chat.** Full-text search over a local SQLite FTS5 mirror, plus live reads of current chats, forum topics, Saved Messages, channel comments, polls, reactions, voice transcripts and attachments.
+- **Read-only by default.** Only read tools are exposed until you opt in to drafts, sending, chat management or webhooks. Restrict the agent further with chat and topic allowlists.
+- **Token-efficient agent tools.** One `batch` call can run up to eight read steps with field selection. The benchmark below uses 60–74% fewer tokens on the same 80-message inbox.
+- **Self-hosted, multi-account, local-first.** Keep sessions, message data and transcripts on your machine. Add several Telegram accounts, sync incrementally, run over stdio or Streamable HTTP, and deploy with Docker or systemd.
+
+## Agent benchmark
+
+We fetched the last 10 messages from each of 8 chats. With `batch` and `select`, tg-mcp returned all 80 IDs and message bodies in one MCP call using **60–74% fewer tokens** than the other three servers.
+
+![Request and response tokens for 80 messages. tg-mcp batch used 1,602 tokens in one MCP call. chigwell/telegram-mcp used 4,006, dryeab/mcp-telegram 5,585 and fast-mcp-telegram 6,179, each in eight calls.](docs/assets/benchmark.svg)
+
+We verified every result against the same synthetic inbox. Token counts include requests and response text (`o200k_base`). The server still reads each chat separately.
+
+[**Full results**](benchmarks/README.md) · [Run it yourself](benchmarks/README.md#reproduce) · [Sample inbox](benchmarks/inbox.txt)
+
+<details>
+<summary>How field selection affects token usage</summary>
+
+The full `messages` response took 8,585 tokens, including senders, dates, and links. Asking for just `id` and `text` took 1,602. These are the first two steps of the batch.
+
+```json
+{
+  "steps": [
+    {
+      "id": "810000001",
+      "tool": "messages",
+      "args": {"chat": 810000001, "limit": 10},
+      "select": ["id", "text"]
+    },
+    {
+      "id": "810000002",
+      "tool": "messages",
+      "args": {"chat": 810000002, "limit": 10},
+      "select": ["id", "text"]
+    }
+  ]
+}
+```
+
+For a single message in one chat, chigwell used 66 tokens and tg-mcp used 114 with `batch`.
+
+</details>
+
 ## Try it
 
 ### Check a requirement before writing a migration
@@ -181,6 +191,28 @@ tg-mcp reads Telegram over MTProto and indexes messages locally in SQLite with F
 
 </details>
 
+## FAQ
+
+### What is tg-mcp?
+
+tg-mcp is an open-source, self-hosted Telegram MCP server for AI agents. It connects to your personal Telegram account over MTProto using Telethon, exposes read tools for chats, topics, media and a local SQLite FTS5 mirror, and keeps write actions off until you enable them.
+
+### Which MCP clients work with tg-mcp?
+
+Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and other MCP-compatible clients. The installer sets up 28 clients automatically through add-mcp and adds T3 Code directly, or prints JSON settings for manual setup. Use stdio for one client or [shared Streamable HTTP](docs/deployment.md#streamable-http) for several.
+
+### Can tg-mcp send or delete messages?
+
+Not by default. The `read-only` policy exposes only read tools. Drafts, sending, edits, reactions, chat management and webhooks require explicit opt-in through `TELEGRAM_EXPOSED_TOOLS`; `all` includes deletion. Set `TELEGRAM_ALLOWED_CHAT_IDS` to limit which chats and forum topics are visible.
+
+### Can tg-mcp read several Telegram accounts?
+
+Yes. Add accounts with `tg-mcp auth --account work` and query them by label, or use `account="all"` on supported tools. Messages are indexed locally in SQLite with FTS5 full-text search, 90-day default retention and a local transcript cache.
+
+### Is tg-mcp affiliated with Telegram?
+
+No. This project is independent and open source under the MIT license. It is not affiliated with Telegram or with other projects that use the name `tg-mcp`.
+
 ## Updates
 
 Check with `tg-mcp update` or `health(check_updates=true)`. [Back up your data](docs/updating.md#before-installing), then run `tg-mcp update --apply`.
@@ -240,4 +272,4 @@ uv run pytest
 
 </details>
 
-[Architecture](SPEC.md) · [CI](https://github.com/kxddry/tg-mcp/actions/workflows/ci.yml) · [Releases](https://github.com/kxddry/tg-mcp/releases) · [MIT license](LICENSE)
+[Architecture](SPEC.md) · [CI](https://github.com/kxddry/tg-mcp/actions/workflows/ci.yml) · [Releases](https://github.com/kxddry/tg-mcp/releases) · [LLM summary](llms.txt) · [MIT license](LICENSE)

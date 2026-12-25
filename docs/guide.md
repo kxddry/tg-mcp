@@ -1,4 +1,6 @@
-# Telegram tool guide
+# Telegram MCP tool guide
+
+tg-mcp is a self-hosted Telegram MCP server for AI agents. Use these tools to search and read chats and forum topics, inspect attachments and voice transcripts, query the local SQLite FTS5 mirror, and opt in to actions.
 
 [Install](../README.md#install) · [Live reads](#live-reads) · [Media](#inspect-media) · [Mirror queries](#mirror-and-batching) · [Actions](#optional-actions) · [Updates](updating.md)
 

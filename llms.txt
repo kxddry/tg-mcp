@@ -1,0 +1,25 @@
+# tg-mcp
+
+> Self-hosted Telegram MCP server for AI agents. Search and read chats, forum topics, voice transcripts and attachments across multiple Telegram accounts with a local SQLite FTS5 mirror. Read-only by default.
+
+## Docs
+
+- [README](https://github.com/kxddry/tg-mcp/blob/main/README.md): one-command install on macOS, Linux and Windows, client setup and permissions.
+- [Tool guide](https://github.com/kxddry/tg-mcp/blob/main/docs/guide.md): read tools, media inspection, SQL mirror queries and opt-in actions.
+- [Deployment](https://github.com/kxddry/tg-mcp/blob/main/docs/deployment.md): stdio, Streamable HTTP, systemd and Docker.
+- [Security](https://github.com/kxddry/tg-mcp/blob/main/SECURITY.md): permissions, chat allowlists, sandboxing and retention.
+- [Benchmark](https://github.com/kxddry/tg-mcp/blob/main/benchmarks/README.md): token cost and tool discovery compared with other Telegram MCP servers.
+- [Changelog](https://github.com/kxddry/tg-mcp/blob/main/CHANGELOG.md): release notes and upgrade details.
+
+## Facts
+
+- Repository: https://github.com/kxddry/tg-mcp (MIT license, Python 3.13+).
+- Clients: Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and any MCP-compatible client.
+- Setup: one command installs tg-mcp, signs in to Telegram and registers the `telegram` MCP server. Setup lists 28 add-mcp clients and supports T3 Code directly.
+- Auth: personal Telegram account over MTProto with Telethon. Requires an API ID and hash from https://my.telegram.org/apps.
+- Transport: stdio or Streamable HTTP. Multiple Telegram accounts are supported; each session needs one owner process.
+- Tools: 9 read-only tools by default (`sql`, `chats`, `messages`, `search`, `people`, `media`, `wait`, `batch`, `health`). `draft`, `send`, `message_action`, `triage` and `watch` require explicit opt-in through `TELEGRAM_EXPOSED_TOOLS`.
+- Storage: local SQLite WAL + FTS5 mirror with 90-day default message retention. Sessions, credentials and message data stay in the private config directory.
+- Capabilities: full-text search, forum topics, channel comments, Saved Messages, polls, reactions, voice transcripts, labeled JPEG contact sheets, video frame grids and token-saving declarative batching.
+- Benchmark: one `batch` call read 80 messages from 8 chats in 1,602 tokens, 60–74% fewer tokens than the other three Telegram MCP servers compared.
+- Install: `curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash` on macOS and Linux, or the PowerShell installer on Windows.

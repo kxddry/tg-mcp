@@ -1,7 +1,7 @@
 [project]
 name = "tg-mcp"
 version = "1.7.0"
-description = "Telegram MCP server with a searchable SQLite mirror, media inspection, declarative batching and opt-in actions"
+description = "Self-hosted Telegram MCP server for AI agents: search and read chats, topics, voice transcripts and attachments across accounts with a local SQLite FTS5 mirror. Read-only by default."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -11,13 +11,28 @@ authors = [
 ]
 keywords = [
     "telegram",
+    "telegram-mcp",
+    "telegram-mcp-server",
     "mcp",
+    "mcp-server",
     "model-context-protocol",
+    "claude",
+    "claude-code",
+    "claude-desktop",
+    "cursor",
+    "codex",
+    "opencode",
+    "ai",
+    "ai-agents",
+    "llm",
     "telethon",
     "mtproto",
     "sqlite",
     "fts5",
-    "ai-agents",
+    "full-text-search",
+    "local-first",
+    "read-only",
+    "self-hosted",
     "webhooks",
 ]
 classifiers = [
@@ -53,6 +68,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/kxddry/tg-mcp"
+Documentation = "https://github.com/kxddry/tg-mcp/blob/main/docs/guide.md"
 Changelog = "https://github.com/kxddry/tg-mcp/blob/main/CHANGELOG.md"
 Repository = "https://github.com/kxddry/tg-mcp"
 Issues = "https://github.com/kxddry/tg-mcp/issues"
@@ -79,7 +95,7 @@ module-root = ""
 module-name = "tg_mcp"
 source-include = [
     ".dockerignore", ".env.example", ".python-version", "Dockerfile", "install.sh", "install.ps1",
-    "CHANGELOG.md", "SECURITY.md", "SPEC.md", "docs/*.md", "docs/assets/*",
+    "CHANGELOG.md", "SECURITY.md", "SPEC.md", "llms.txt", "docs/*.md", "docs/assets/*",
     "benchmarks/*.md", "benchmarks/*.py", "benchmarks/*.json", "benchmarks/*.txt",
     "tests/*.py", "uv.lock",
 ]
