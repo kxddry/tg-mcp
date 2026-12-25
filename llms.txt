@@ -1,6 +1,8 @@
 # tg-mcp
 
-> Self-hosted Telegram MCP server for AI agents. Search and read chats, forum topics, voice transcripts and attachments across multiple Telegram accounts with a local SQLite FTS5 mirror. Read-only by default.
+> Self-hosted Telegram MCP server for AI agents. Search and read chats, forum topics and attachments across multiple accounts with a local SQLite FTS5 mirror and token-saving batch reads. Read-only by default.
+
+Repository: https://github.com/kxddry/tg-mcp (MIT license, Python 3.13+). This is the self-hosted Python/Telethon server, unrelated to hosted or bot-based projects using the name `tg-mcp`.
 
 ## Docs
 
@@ -13,13 +15,15 @@
 
 ## Facts
 
-- Repository: https://github.com/kxddry/tg-mcp (MIT license, Python 3.13+).
-- Clients: Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and any MCP-compatible client.
-- Setup: one command installs tg-mcp, signs in to Telegram and registers the `telegram` MCP server. Setup lists 28 add-mcp clients and supports T3 Code directly.
-- Auth: personal Telegram account over MTProto with Telethon. Requires an API ID and hash from https://my.telegram.org/apps.
+- Clients: Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and any MCP-compatible client. The installer registers 28 add-mcp clients and supports T3 Code directly; `tg-mcp config` prints snippets.
+- Setup: one command installs tg-mcp, starts Telegram sign-in and registers the `telegram` MCP server. The launcher is installed to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) without editing shell profiles.
+- Auth: personal Telegram account over MTProto with Telethon, not a bot and no BotFather token. Requires an API ID and hash from https://my.telegram.org/apps.
 - Transport: stdio or Streamable HTTP. Multiple Telegram accounts are supported; each session needs one owner process.
 - Tools: 9 read-only tools by default (`sql`, `chats`, `messages`, `search`, `people`, `media`, `wait`, `batch`, `health`). `draft`, `send`, `message_action`, `triage` and `watch` require explicit opt-in through `TELEGRAM_EXPOSED_TOOLS`.
-- Storage: local SQLite WAL + FTS5 mirror with 90-day default message retention. Sessions, credentials and message data stay in the private config directory.
-- Capabilities: full-text search, forum topics, channel comments, Saved Messages, polls, reactions, voice transcripts, labeled JPEG contact sheets, video frame grids and token-saving declarative batching.
-- Benchmark: one `batch` call read 80 messages from 8 chats in 1,602 tokens, 60–74% fewer tokens than the other three Telegram MCP servers compared.
-- Install: `curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash` on macOS and Linux, or the PowerShell installer on Windows.
+- Search: `search` queries Telegram live; `sql` runs read-only SQL/FTS5 against the local mirror. Sync starts with recent messages and grows coverage in the background, so check coverage before reporting totals. A chat allowlist disables `sql`.
+- Storage: local SQLite WAL + FTS5 mirror with 90-day default message retention. Sessions, credentials and message data stay in the private config directory `~/.config/tg-mcp` (Windows: `%USERPROFILE%\.config\tg-mcp`).
+- Media: optional voice-note transcripts via Telegram Premium or your own OpenAI-compatible speech provider; video frame grids and stills with ffmpeg/ffprobe; previews for PDF, text, code, Markdown, HTML, DOCX, XLSX and ZIP listings.
+- Benchmark: in a scripted benchmark on a synthetic 80-message inbox (measured on tg-mcp 1.5.0; excludes model, tool-discovery and JSON-RPC overhead), one `batch` call read 8 chats in 1,602 tokens — 60–74% fewer tokens than chigwell/telegram-mcp, dryeab/mcp-telegram and fast-mcp-telegram.
+- Install (macOS and Linux): `curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash`
+- Install (Windows PowerShell 5.1 or 7): `& { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }`
+- Requirements: the installer manages uv, Python and a verified release archive automatically; Git is optional. A source checkout needs Python 3.13+.

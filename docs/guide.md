@@ -1,6 +1,6 @@
 # Telegram MCP tool guide
 
-tg-mcp is a self-hosted Telegram MCP server for AI agents. Use these tools to search and read chats and forum topics, inspect attachments and voice transcripts, query the local SQLite FTS5 mirror, and opt in to actions.
+tg-mcp is a self-hosted Telegram MCP server for AI agents. Use these tools to search and read chats and forum topics, inspect attachments and voice transcripts, query the local SQLite FTS5 mirror, and opt in to actions. Settings live in `~/.config/tg-mcp/.env` (Windows: `%USERPROFILE%\.config\tg-mcp\.env`); see [the configuration template](../.env.example).
 
 [Install](../README.md#install) · [Live reads](#live-reads) · [Media](#inspect-media) · [Mirror queries](#mirror-and-batching) · [Actions](#optional-actions) · [Updates](updating.md)
 
@@ -97,6 +97,8 @@ Background speech recognition is off by default. `TG_MIRROR_AUTO_STT=personal:12
 ## Mirror and batching
 
 `telegram://health` returns diagnostics and cached update status. `telegram://changelog` contains the installed release notes. Both resources are available under any tool policy. When `sql` is enabled and no chat allowlist applies, `telegram://schema` describes the tables, FTS columns, membership and coverage. `telegram://inbox` lists up to 100 unread or manually marked non-archived dialogs. Query the mirror for cross-account questions and use live tools for current state.
+
+`search` queries Telegram live. Use `sql` for local FTS5 joins over the mirror: sync starts with recent messages and grows coverage in the background, so check coverage before reporting totals. A chat allowlist disables `sql`.
 
 Dialog membership and history coverage are independent. `chats.in_dialogs=1` selects actual dialogs, including archived ones. Look at `history_complete`, `synced_messages_count` and `oldest_synced_date_utc` before reporting totals. Retention defaults to 90 days. The syncer prioritizes Saved Messages, watched chats, pinned dialogs and all forums. It rotates message-pin scans and resumes older priority pages within the rate budget.
 

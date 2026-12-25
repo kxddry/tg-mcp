@@ -1,7 +1,7 @@
 [project]
 name = "tg-mcp"
 version = "1.7.0"
-description = "Self-hosted Telegram MCP server for AI agents: search and read chats, topics, voice transcripts and attachments across accounts with a local SQLite FTS5 mirror. Read-only by default."
+description = "Self-hosted Telegram MCP server for AI agents: search chats locally with SQLite FTS5, read voice transcripts, video frames and document previews across accounts. Read-only by default."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -95,7 +95,7 @@ module-root = ""
 module-name = "tg_mcp"
 source-include = [
     ".dockerignore", ".env.example", ".python-version", "Dockerfile", "install.sh", "install.ps1",
-    "CHANGELOG.md", "SECURITY.md", "SPEC.md", "llms.txt", "docs/*.md", "docs/assets/*",
+    "CHANGELOG.md", "SECURITY.md", "SPEC.md", "llms.txt", "server.json", "docs/*.md", "docs/assets/*",
     "benchmarks/*.md", "benchmarks/*.py", "benchmarks/*.json", "benchmarks/*.txt",
     "tests/*.py", "uv.lock",
 ]

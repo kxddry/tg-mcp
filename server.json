@@ -1,0 +1,13 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.kxddry/tg-mcp",
+  "title": "tg-mcp — Telegram MCP Server",
+  "description": "Self-hosted Telegram MCP server: local FTS5 search, transcripts, attachments, read-only by default.",
+  "version": "1.7.0",
+  "websiteUrl": "https://github.com/kxddry/tg-mcp",
+  "repository": {
+    "url": "https://github.com/kxddry/tg-mcp",
+    "source": "github",
+    "id": "1497011017"
+  }
+}

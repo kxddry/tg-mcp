@@ -10,7 +10,10 @@ cd tg-mcp
 uv sync --locked
 uv run tg-mcp init --account personal
 uv run tg-mcp doctor --offline
+uv run tg-mcp setup
 ```
+
+`setup` checks the installation, signs in if needed and registers a client. Skip client changes during `setup` if you only want a config snippet: `uv run tg-mcp config --mode stdio --client cursor --env-file ~/.config/tg-mcp/.env`.
 
 Prefix the following commands with `uv run` inside the checkout, or use `.venv/bin/tg-mcp` on POSIX and `.venv\Scripts\tg-mcp.exe` on Windows. Install `ffmpeg` and `ffprobe` on the host for video grids, single frames and speech extraction. Docker includes both. Use an FFmpeg build with the `scdet` and `metadata` filters. Voice note waveforms also use `fd:` input and `astats`. On small hosts, budget for one FFmpeg subprocess alongside the server. Check `health().data.process.rss_mb` for the server and your service manager for the full process group. The derived JPEG cache has an 8 MiB limit.
 
@@ -18,7 +21,7 @@ For manual setup, copy [the configuration template](../.env.example) to a privat
 
 ## Streamable HTTP
 
-During `init`, accept the option to generate a Bearer token. For an existing installation, set a private random `TELEGRAM_MCP_HTTP_TOKEN`. An empty token leaves the endpoint unauthenticated.
+During sign-in or `init`, answer **y** to `Share one HTTP server across several clients?` to generate a Bearer token. For an existing installation, set a private random `TELEGRAM_MCP_HTTP_TOKEN`. An empty token leaves the endpoint unauthenticated.
 
 ```bash
 tg-mcp config --mode http --client t3-code --env-file .env
