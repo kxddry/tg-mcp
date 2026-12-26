@@ -11,9 +11,9 @@ import httpx
 import pytest
 from mcp.server import CacheHint, MCPServer
 
-from tg_mcp.cli import apply_cli_overrides, build_parser, configure_logging
-from tg_mcp.config import HttpConfig, load_config
-from tg_mcp.transport import create_http_app
+from gramgrep.cli import apply_cli_overrides, build_parser, configure_logging
+from gramgrep.config import HttpConfig, load_config
+from gramgrep.transport import create_http_app
 
 
 def _make_minimal_mcp_server() -> MCPServer:
@@ -487,7 +487,7 @@ class TestCliHelpers:
     def test_cli_main_dispatches_http_and_stdio(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         import types
 
-        import tg_mcp.cli as cli_mod
+        import gramgrep.cli as cli_mod
 
         env_file = tmp_path / ".env"
         env_file.write_text(
@@ -503,11 +503,11 @@ class TestCliHelpers:
             async def run_stdio_async(self) -> None:
                 stdio_called.append(True)
 
-        fake_server_mod = types.ModuleType("tg_mcp.server")
+        fake_server_mod = types.ModuleType("gramgrep.server")
         fake_server_mod.build_server = lambda cfg: (_FakeServer(), object())  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "tg_mcp.server", fake_server_mod)
+        monkeypatch.setitem(sys.modules, "gramgrep.server", fake_server_mod)
         monkeypatch.setattr(
-            "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
+            "gramgrep.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(
             cli_mod,
@@ -546,7 +546,7 @@ class TestCliHelpers:
     ) -> None:
         import types
 
-        import tg_mcp.cli as cli_mod
+        import gramgrep.cli as cli_mod
 
         env_file = tmp_path / ".env"
         env_file.write_text(
@@ -558,18 +558,18 @@ class TestCliHelpers:
             async def run_stdio_async(self) -> None:
                 return None
 
-        fake_server_mod = types.ModuleType("tg_mcp.server")
+        fake_server_mod = types.ModuleType("gramgrep.server")
         fake_server_mod.build_server = lambda cfg: (_FakeServer(), object())  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "tg_mcp.server", fake_server_mod)
+        monkeypatch.setitem(sys.modules, "gramgrep.server", fake_server_mod)
         monkeypatch.setattr(
-            "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
+            "gramgrep.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(cli_mod, "configure_logging", lambda _: logging.INFO)
         monkeypatch.setattr(cli_mod, "_run_http", lambda app, **kwargs: None)
         monkeypatch.delenv("TELEGRAM_MCP_HTTP_TOKEN", raising=False)
 
         # Non-loopback without token -> logs WARNING
-        with caplog.at_level(logging.WARNING, logger="tg_mcp.cli"):
+        with caplog.at_level(logging.WARNING, logger="gramgrep.cli"):
             cli_mod.main(["--env-file", str(env_file), "--transport", "http", "--host", "0.0.0.0"])
         assert any(
             rec.levelno == logging.WARNING and "TELEGRAM_MCP_HTTP_TOKEN" in rec.message
@@ -578,13 +578,13 @@ class TestCliHelpers:
 
         # Loopback without token -> no warning
         caplog.clear()
-        with caplog.at_level(logging.WARNING, logger="tg_mcp.cli"):
+        with caplog.at_level(logging.WARNING, logger="gramgrep.cli"):
             cli_mod.main(["--env-file", str(env_file), "--transport", "http", "--host", "127.0.0.1"])
         assert not any("TELEGRAM_MCP_HTTP_TOKEN" in rec.message for rec in caplog.records)
 
         # Non-loopback WITH token -> no warning
         caplog.clear()
         monkeypatch.setenv("TELEGRAM_MCP_HTTP_TOKEN", "strong-secret")
-        with caplog.at_level(logging.WARNING, logger="tg_mcp.cli"):
+        with caplog.at_level(logging.WARNING, logger="gramgrep.cli"):
             cli_mod.main(["--env-file", str(env_file), "--transport", "http", "--host", "0.0.0.0"])
         assert not any("TELEGRAM_MCP_HTTP_TOKEN" in rec.message for rec in caplog.records)

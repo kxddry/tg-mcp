@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.speech import (
+from gramgrep.mirror import MirrorStore
+from gramgrep.speech import (
     MAX_RAW_SEGMENT_TEXT_CHARS,
     MAX_RAW_SEGMENTS,
     MAX_SEGMENT_TEXT_CHARS,

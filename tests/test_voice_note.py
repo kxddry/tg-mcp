@@ -11,8 +11,8 @@ import pytest
 from telethon import utils
 from telethon.tl import types as t
 
+from gramgrep import motion
 from tests.test_tools import call_json, make_env
-from tg_mcp import motion
 
 
 async def test_send_voice_note_passes_flag_and_rejects_invalid_combos(tmp_path):

@@ -34,32 +34,32 @@ def main():
         return
     with (home / "calls").open("a", encoding="utf-8") as log:
         print(name, *args, file=log)
-    if name == "uv" and args == ["tool", "uninstall", "--quiet", "--offline", "--no-config", "tg-mcp"]:
+    if name == "uv" and args == ["tool", "uninstall", "--quiet", "--offline", "--no-config", "gramgrep"]:
         if not os.environ.get("LEAVE_TOOL"):
-            (bin_dir / "tg-mcp.exe").unlink()
-            shutil.rmtree(tools / "tg-mcp")
+            (bin_dir / "gramgrep.exe").unlink()
+            shutil.rmtree(tools / "gramgrep")
         return
     if name == "uv":
         assert args[:2] == ["tool", "install"]
-        prefix = tools / "tg-mcp"
+        prefix = tools / "gramgrep"
         if prefix.exists():
             shutil.copy(home / "package/uv-receipt.toml", prefix)
         else:
             shutil.copytree(home / "package", prefix, symlinks=True)
         receipt = prefix / "uv-receipt.toml"
-        url = args[-1].removeprefix('tg-mcp @ ')
-        receipt.write_text(receipt.read_text(encoding="utf-8").replace('git = "https://github.com/kxddry/tg-mcp?rev=' + os.environ["SHA"], 'url = "' + url), encoding="utf-8")
-        shutil.copy(prefix / "Scripts/tg-mcp.exe", bin_dir)
+        url = args[-1].removeprefix('gramgrep @ ')
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace('git = "https://github.com/kxddry/gramgrep?rev=' + os.environ["SHA"], 'url = "' + url), encoding="utf-8")
+        shutil.copy(prefix / "Scripts/gramgrep.exe", bin_dir)
         (prefix / "version").write_text(os.environ["VERSION"])
-    elif name == "tg-mcp" and args == ["--version"]:
-        print("tg-mcp", (tools / "tg-mcp/version").read_text())
-    elif name == "tg-mcp" and args == ["--help"]:
+    elif name == "gramgrep" and args == ["--version"]:
+        print("gramgrep", (tools / "gramgrep/version").read_text())
+    elif name == "gramgrep" and args == ["--help"]:
         print(os.environ.get("HELP_TEXT", "legacy"))
-    elif name == "tg-mcp" and args == ["stop"]:
+    elif name == "gramgrep" and args == ["stop"]:
         return int(os.environ.get("STOP_EXIT", 0))
-    elif name == "tg-mcp" and args[0] == "doctor":
-        assert Path.cwd().samefile(home / ".config/tg-mcp")
-    elif name != "tg-mcp" or args[0] not in ("config", "doctor", "setup"):
+    elif name == "gramgrep" and args[0] == "doctor":
+        assert Path.cwd().samefile(home / ".config/gramgrep")
+    elif name != "gramgrep" or args[0] not in ("config", "doctor", "setup"):
         return 2
 """
 
@@ -74,7 +74,7 @@ def installer(tmp_path, request):
     commands.mkdir(parents=True)
     other = home / "Other tools"
     other.mkdir()
-    package = home / "tg_mcp"
+    package = home / "gramgrep"
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "cli.py").write_text(STUB)
@@ -85,18 +85,18 @@ def installer(tmp_path, request):
     else:
         scripts.mkdir(parents=True)
         (scripts / "python.exe").symlink_to(sys.executable)
-    launcher = Path(sys.executable).with_name("tg-mcp.exe" if os.name == "nt" else "tg-mcp")
-    for destination in (commands / "git.exe", commands / "uv.exe", scripts / "tg-mcp.exe"):
+    launcher = Path(sys.executable).with_name("gramgrep.exe" if os.name == "nt" else "gramgrep")
+    for destination in (commands / "git.exe", commands / "uv.exe", scripts / "gramgrep.exe"):
         shutil.copy(launcher, destination)
     # Windows commonly has more than one Git or uv executable on PATH.
     for binary in ("git.exe", "uv.exe"):
         (other / binary).write_bytes(b"Should not run")
         (other / binary).chmod(0o700)
-    executable = json.dumps(str(commands / "tg-mcp.exe"))
+    executable = json.dumps(str(commands / "gramgrep.exe"))
     (prefix / "uv-receipt.toml").write_text(
-        f'[tool]\nrequirements = [{{ name = "tg-mcp", git = "https://github.com/kxddry/tg-mcp?rev={SHA}" }}]\n'
+        f'[tool]\nrequirements = [{{ name = "gramgrep", git = "https://github.com/kxddry/gramgrep?rev={SHA}" }}]\n'
         'python = "3.13"\n'
-        f'entrypoints = [{{ name = "tg-mcp.exe", install-path = {executable}, from = "tg-mcp" }}]\n',
+        f'entrypoints = [{{ name = "gramgrep.exe", install-path = {executable}, from = "gramgrep" }}]\n',
         encoding="utf-8",
     )
 
@@ -145,21 +145,21 @@ def test_select_stable_windows_release_and_preserve_config(installer):
     ]
     result, calls = run(refs=refs, no_setup=True)
     assert result.returncode == 0, result.stderr
-    assert calls[0].endswith(f"tg-mcp @ https://github.com/kxddry/tg-mcp/archive/{SHA}.tar.gz")
-    assert calls[1:] == ["tg-mcp --version"]
-    config = home / ".config/tg-mcp/.env"
+    assert calls[0].endswith(f"gramgrep @ https://github.com/kxddry/gramgrep/archive/{SHA}.tar.gz")
+    assert calls[1:] == ["gramgrep --version"]
+    config = home / ".config/gramgrep/.env"
     assert not config.parent.exists()
     result, calls = run()
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp --version", "tg-mcp --help"]
+    assert calls == ["gramgrep --version", "gramgrep --help"]
     config.write_text("TELEGRAM_API_HASH=keep-me\n")
     result, calls = run()
     assert result.returncode == 0, result.stderr
     assert calls == [
-        "tg-mcp --version",
-        "tg-mcp --help",
-        f"tg-mcp doctor --offline --env-file {config}",
-        f"tg-mcp config --mode stdio --env-file {config}",
+        "gramgrep --version",
+        "gramgrep --help",
+        f"gramgrep doctor --offline --env-file {config}",
+        f"gramgrep config --mode stdio --env-file {config}",
     ]
     assert config.read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert "keep-me" not in result.stdout + result.stderr
@@ -171,7 +171,7 @@ def test_windows_installer_rejects_bad_release(installer):
     assert result.returncode and not calls
     result, calls = run(version="1.9.9")
     assert result.returncode
-    assert calls[-2:] == ["tg-mcp --version", "uv tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert calls[-2:] == ["gramgrep --version", "uv tool uninstall --quiet --offline --no-config gramgrep"]
     assert run(no_setup=True)[0].returncode == 0
 
 
@@ -183,9 +183,9 @@ def test_windows_installer_rejects_pre_windows_tags(installer):
 
 
 def install_preview(home, revision=PREVIEW, version="1.5.0"):
-    prefix = home / "tools/tg-mcp"
+    prefix = home / "tools/gramgrep"
     shutil.copytree(home / "package", prefix, symlinks=True)
-    shutil.copy(prefix / "Scripts/tg-mcp.exe", home / "bin")
+    shutil.copy(prefix / "Scripts/gramgrep.exe", home / "bin")
     (prefix / "version").write_text(version)
     receipt = prefix / "uv-receipt.toml"
     receipt.write_text(receipt.read_text(encoding="utf-8").replace(SHA, revision), encoding="utf-8")
@@ -196,7 +196,7 @@ def install_preview(home, revision=PREVIEW, version="1.5.0"):
 def test_windows_installer_migrates_preview_once(installer, no_setup):
     home, run = installer
     install_preview(home)
-    config = home / ".config/tg-mcp"
+    config = home / ".config/gramgrep"
     config.mkdir(parents=True)
     (config / ".env").write_text("TELEGRAM_API_HASH=keep-me\n")
     (config / "personal.session").write_bytes(b"keep-me")
@@ -204,27 +204,27 @@ def test_windows_installer_migrates_preview_once(installer, no_setup):
     result, calls = run(refs=refs, version="1.6.0", no_setup=no_setup)
     assert result.returncode == 0, result.stderr
     assert calls[:2] == [
-        "tg-mcp --version",
-        f"uv tool install --quiet --no-config --python 3.13 tg-mcp @ https://github.com/kxddry/tg-mcp/archive/{SHA}.tar.gz",
+        "gramgrep --version",
+        f"uv tool install --quiet --no-config --python 3.13 gramgrep @ https://github.com/kxddry/gramgrep/archive/{SHA}.tar.gz",
     ]
     env_file = config / ".env"
     setup = (
         []
         if no_setup
         else [
-            "tg-mcp --help",
-            f"tg-mcp doctor --offline --env-file {env_file}",
-            f"tg-mcp config --mode stdio --env-file {env_file}",
+            "gramgrep --help",
+            f"gramgrep doctor --offline --env-file {env_file}",
+            f"gramgrep config --mode stdio --env-file {env_file}",
         ]
     )
-    assert calls[2:] == ["tg-mcp --version", *setup]
+    assert calls[2:] == ["gramgrep --version", *setup]
     assert (config / ".env").read_text() == "TELEGRAM_API_HASH=keep-me\n"
     assert (config / "personal.session").read_bytes() == b"keep-me"
     assert "keep-me" not in result.stdout + result.stderr
     result, calls = run(no_setup=True)
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp --version"]
-    assert "Keeping tg-mcp 1.6.0" in result.stdout
+    assert calls == ["gramgrep --version"]
+    assert "Keeping gramgrep 1.6.0" in result.stdout
 
 
 @pytest.mark.parametrize(("revision", "version"), [(SHA, "1.5.0"), (PREVIEW, "1.6.0")])
@@ -233,7 +233,7 @@ def test_windows_installer_keeps_non_preview(installer, revision, version):
     install_preview(home, revision, version)
     result, calls = run(no_setup=True)
     assert result.returncode == 0, result.stderr
-    assert calls == ["tg-mcp --version"]
+    assert calls == ["gramgrep --version"]
 
 
 @pytest.mark.parametrize(
@@ -244,8 +244,8 @@ def test_windows_installer_keeps_non_preview(installer, revision, version):
         ('git = "', 'extras = ["custom"], git = "'),
         ('python = "3.13"', 'python = "3.14"'),
         ("[tool]", '[tool.options]\nresolution = "lowest"\n[tool]'),
-        ('tg-mcp.exe", from', 'another.exe", from'),
-        ('from = "tg-mcp"', 'from = "other"'),
+        ('gramgrep.exe", from', 'another.exe", from'),
+        ('from = "gramgrep"', 'from = "other"'),
     ],
 )
 def test_windows_installer_rejects_customized_preview(installer, before, after):
@@ -261,13 +261,13 @@ def test_windows_installer_avoids_dependency_overrides(installer, monkeypatch):
     install_preview(home)
     monkeypatch.setenv("UV_OVERRIDE", "custom.txt")
     result, calls = run()
-    assert result.returncode and calls == ["tg-mcp --version"]
+    assert result.returncode and calls == ["gramgrep --version"]
 
 
 def test_windows_installer_rejects_foreign_or_missing_launcher(installer):
     home, run = installer
     install_preview(home)
-    launcher = home / "bin/tg-mcp.exe"
+    launcher = home / "bin/gramgrep.exe"
     launcher.write_bytes(b"other")
     result, calls = run()
     assert result.returncode and not calls
@@ -292,7 +292,7 @@ def test_preview_and_client_selection(installer):
     assert not (home / "tools").exists()
     result, calls = run("-Client T3-Code", HELP_TEXT="  setup    Sign in")
     assert result.returncode == 0, result.stderr
-    assert calls[-1] == "tg-mcp setup --client t3-code"
+    assert calls[-1] == "gramgrep setup --client t3-code"
     result, calls = run("-Client codex -Uninstall")
     assert result.returncode and not calls
 
@@ -300,9 +300,9 @@ def test_preview_and_client_selection(installer):
 def test_uninstall_stops_only_on_apply_and_preserves_personal_data(installer):
     home, run = installer
     assert run(no_setup=True)[0].returncode == 0
-    prefix = home / "tools/tg-mcp"
-    (prefix / ".tg-mcp-runtime").mkdir()
-    config = home / ".config/tg-mcp"
+    prefix = home / "tools/gramgrep"
+    (prefix / ".gramgrep-runtime").mkdir()
+    config = home / ".config/gramgrep"
     config.mkdir(parents=True)
     (config / ".env").write_text("private-api-key")
     (config / "personal.session").write_bytes(b"session")
@@ -310,18 +310,18 @@ def test_uninstall_stops_only_on_apply_and_preserves_personal_data(installer):
     result, calls = run("-Uninstall -DryRun", refs="")
     assert result.returncode == 0 and not calls and "Would remove" in result.stdout
     result, calls = run("-Uninstall", refs="", STOP_EXIT="1")
-    assert result.returncode and calls == ["tg-mcp stop"] and prefix.exists()
+    assert result.returncode and calls == ["gramgrep stop"] and prefix.exists()
     result, calls = run("-Uninstall", refs="", LEAVE_TOOL="1")
     assert result.returncode and "Uninstalled" not in result.stdout and prefix.exists()
     result, calls = run("-Uninstall", refs="")
     assert result.returncode == 0, result.stderr
     assert calls == [
-        "tg-mcp stop",
-        "tg-mcp setup --disconnect all",
-        "uv tool uninstall --quiet --offline --no-config tg-mcp",
+        "gramgrep stop",
+        "gramgrep setup --disconnect all",
+        "uv tool uninstall --quiet --offline --no-config gramgrep",
     ]
     assert "Uninstalled" in result.stdout and "private-api-key" not in result.stdout
-    assert not prefix.exists() and not (home / "bin/tg-mcp.exe").exists()
+    assert not prefix.exists() and not (home / "bin/gramgrep.exe").exists()
     assert (config / ".env").read_text() == "private-api-key"
     assert (config / "personal.session").read_bytes() == b"session"
     result, calls = run("-Uninstall", refs="")
@@ -332,9 +332,9 @@ def test_uninstall_protects_the_preview_and_foreign_paths(installer):
     home, run = installer
     receipt = install_preview(home)
     original = receipt.read_text(encoding="utf-8")
-    receipt.write_text(original.replace("tg-mcp.exe", "other.exe"), encoding="utf-8")
+    receipt.write_text(original.replace("gramgrep.exe", "other.exe"), encoding="utf-8")
     result, calls = run("-Uninstall")
     assert result.returncode and not calls and receipt.is_file()
     receipt.write_text(original, encoding="utf-8")
     result, calls = run("-Uninstall", refs="")
-    assert result.returncode == 0 and calls == ["uv tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert result.returncode == 0 and calls == ["uv tool uninstall --quiet --offline --no-config gramgrep"]

@@ -1,4 +1,4 @@
-"""Async unit tests for tg_mcp.clients (ClientPool, resolve_peer, unwrap_telethon_error)."""
+"""Async unit tests for gramgrep.clients (ClientPool, resolve_peer, unwrap_telethon_error)."""
 
 from __future__ import annotations
 
@@ -19,13 +19,13 @@ from telethon.errors import (
     UsernameNotOccupiedError,
 )
 
-from tg_mcp.clients import (
+from gramgrep.clients import (
     ClientPool,
     _extract_notify_entry,
     default_client_factory,
     unwrap_telethon_error,
 )
-from tg_mcp.config import (
+from gramgrep.config import (
     AccountConfig,
     AppConfig,
     HttpConfig,
@@ -33,8 +33,8 @@ from tg_mcp.config import (
     SecurityConfig,
     TranscribeConfig,
 )
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.models import TgMcpError
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.models import GramgrepError
 
 
 class FakeClock:
@@ -113,7 +113,7 @@ def _make_config(
     default_account: str | None = None,
     connect_timeout_sec: float = 1.0,
     connection_check_interval_sec: float = 0.0,
-    tmp_path: Path = Path("/tmp/tg-mcp-test"),
+    tmp_path: Path = Path("/tmp/gramgrep-test"),
 ) -> AppConfig:
     return AppConfig(
         accounts=accounts,
@@ -145,7 +145,7 @@ def test_default_client_factory_string_and_session_path(tmp_path: Path) -> None:
         session_string="",  # empty -> fallback check below
         session_path=directory / "my_acc.session",
     )
-    with patch("tg_mcp.clients.TelegramClient") as mock_tc:
+    with patch("gramgrep.clients.TelegramClient") as mock_tc:
         default_client_factory(acc_str)
         args, kwargs = mock_tc.call_args
         assert args[0] == str(directory / "my_acc")
@@ -159,7 +159,7 @@ def test_default_client_factory_string_and_session_path(tmp_path: Path) -> None:
         api_hash="hash123",
         session_path=directory / "plain_acc",
     )
-    with patch("tg_mcp.clients.TelegramClient") as mock_tc:
+    with patch("gramgrep.clients.TelegramClient") as mock_tc:
         default_client_factory(acc_no_ext)
         args, _ = mock_tc.call_args
         assert args[0] == str(directory / "plain_acc")
@@ -171,8 +171,8 @@ def test_default_client_factory_string_and_session_path(tmp_path: Path) -> None:
         session_string="1BVtsOHw...",
     )
     with (
-        patch("tg_mcp.clients.StringSession", return_value="FAKE_STR_SESSION") as mock_ss,
-        patch("tg_mcp.clients.TelegramClient") as mock_tc,
+        patch("gramgrep.clients.StringSession", return_value="FAKE_STR_SESSION") as mock_ss,
+        patch("gramgrep.clients.TelegramClient") as mock_tc,
     ):
         default_client_factory(acc_session_str)
         mock_ss.assert_called_once_with("1BVtsOHw...")
@@ -271,14 +271,14 @@ async def test_pool_start_isolates_failures_and_enforces_expected_username() -> 
     assert statuses["unauth"]["error"] == "NOT_AUTHORIZED"
 
     # Refuses ensure_connected on mismatched and unauthorized accounts.
-    with pytest.raises(TgMcpError) as exc_mis:
+    with pytest.raises(GramgrepError) as exc_mis:
         await pool.ensure_connected("work")
     assert exc_mis.value.code == "ACCOUNT_UNAVAILABLE"
     assert exc_mis.value.detail["reason"] == "EXPECTED_USERNAME_MISMATCH"
     # Must NOT attempt to reconnect mismatched account!
     assert clients["work"].connect_calls == 1
 
-    with pytest.raises(TgMcpError) as exc_unauth:
+    with pytest.raises(GramgrepError) as exc_unauth:
         await pool.ensure_connected("unauth")
     assert exc_unauth.value.code == "ACCOUNT_UNAVAILABLE"
     assert exc_unauth.value.detail["reason"] == "NOT_AUTHORIZED"
@@ -298,7 +298,7 @@ async def test_resolve_account_label_and_ensure_connected_reconnects() -> None:
     assert pool.resolve_account_label("  ") == "primary"
     assert pool.resolve_account_label("PRIMARY") == "primary"
 
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         pool.resolve_account_label("ghost")
     assert exc_info.value.code == "UNKNOWN_ACCOUNT"
 
@@ -440,7 +440,7 @@ async def test_resolve_peer_numeric_alias_username_phone_and_cache() -> None:
     assert gate.snapshot("main", "resolve").remaining == 0
 
     # 6. Next uncached username fails fast due to FloodGate exhaustion!
-    with pytest.raises(TgMcpError) as exc_rl:
+    with pytest.raises(GramgrepError) as exc_rl:
         await pool.resolve_peer(client, "main", "@third_user")
     assert exc_rl.value.code == "RATE_LIMITED"
     assert exc_rl.value.detail == {"category": "resolve", "scope": "category"}
@@ -477,15 +477,15 @@ async def test_resolve_peer_converts_telethon_and_value_errors() -> None:
     pool = ClientPool(_make_config((acc,)), floodgate=gate, client_factory=lambda _: client)
     await pool.start()
 
-    with pytest.raises(TgMcpError) as exc_missing:
+    with pytest.raises(GramgrepError) as exc_missing:
         await pool.resolve_peer(client, "main", "@missing")
     assert exc_missing.value.code == "NOT_FOUND"
 
-    with pytest.raises(TgMcpError) as exc_val:
+    with pytest.raises(GramgrepError) as exc_val:
         await pool.resolve_peer(client, "main", "@valerr")
     assert exc_val.value.code == "NOT_FOUND"
 
-    with pytest.raises(TgMcpError) as exc_fw:
+    with pytest.raises(GramgrepError) as exc_fw:
         await pool.resolve_peer(client, "main", "@flooded")
     assert exc_fw.value.code == "FLOOD_WAIT"
     assert exc_fw.value.retry_after_sec == pytest.approx(33.0)
@@ -553,8 +553,8 @@ def test_unwrap_telethon_error_mappings() -> None:
     )
     assert to_err.code == "TIMEOUT"
 
-    # Existing TgMcpError passes through untouched.
-    orig = TgMcpError("RATE_LIMITED", "slow down", retry_after_sec=5.0)
+    # Existing GramgrepError passes through untouched.
+    orig = GramgrepError("RATE_LIMITED", "slow down", retry_after_sec=5.0)
     assert unwrap_telethon_error(orig, account="main", category="write") is orig
 
 
@@ -576,11 +576,11 @@ async def test_resolve_peer_alias_miss_falls_back_to_username_and_invalid_chat()
     assert res is target
     assert gate.snapshot("main", "resolve").remaining == 7
 
-    with pytest.raises(TgMcpError) as exc_empty:
+    with pytest.raises(GramgrepError) as exc_empty:
         await pool.resolve_peer(client, "main", "   ")
     assert exc_empty.value.code == "INVALID_CHAT"
 
-    with pytest.raises(TgMcpError) as exc_bool:
+    with pytest.raises(GramgrepError) as exc_bool:
         await pool.resolve_peer(client, "main", True)  # type: ignore[arg-type]
     assert exc_bool.value.code == "INVALID_CHAT"
 
@@ -588,7 +588,7 @@ async def test_resolve_peer_alias_miss_falls_back_to_username_and_invalid_chat()
     lbl, c = pool.get_client("main")
     assert lbl == "main" and c is client
     client._connected = False
-    with pytest.raises(TgMcpError) as exc_unavail:
+    with pytest.raises(GramgrepError) as exc_unavail:
         pool.get_client("main")
     assert exc_unavail.value.code == "ACCOUNT_UNAVAILABLE"
 
@@ -915,7 +915,7 @@ async def test_resolve_peer_tme_links_and_bare_title_rejection() -> None:
 
     # 2. Bare non-username chat titles (Russian, spaces, slash, too short) fail fast BEFORE FloodGate or get_entity
     for bad_title in ("Команда42", "Work Chat", "Team / Dev", "ab", "123abc", "@"):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await pool.resolve_peer(client, "main", bad_title)
         assert exc_info.value.code == "INVALID_CHAT"
         assert "chats or sql" in exc_info.value.message

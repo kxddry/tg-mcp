@@ -1,6 +1,6 @@
-# Telegram MCP tool guide
+# Gramgrep: Telegram MCP tool guide
 
-tg-mcp is a self-hosted Telegram MCP server for AI agents. Use these tools to search and read chats and forum topics, inspect attachments and voice transcripts, query the local SQLite FTS5 mirror, and opt in to actions. Settings live in `~/.config/tg-mcp/.env` (Windows: `%USERPROFILE%\.config\tg-mcp\.env`); see [the configuration template](../.env.example).
+Gramgrep is a self-hosted Telegram MCP server for AI agents. Use these tools to search and read chats and forum topics, inspect attachments and voice transcripts, query the local SQLite FTS5 mirror, and opt in to actions. Settings live in `~/.config/gramgrep/.env` (Windows: `%USERPROFILE%\.config\gramgrep\.env`); see [the configuration template](../.env.example).
 
 [Install](../README.md#install) · [Live reads](#live-reads) · [Media](#inspect-media) · [Mirror queries](#mirror-and-batching) · [Actions](#optional-actions) · [Updates](updating.md)
 
@@ -190,4 +190,4 @@ Enable `watch` and restrict `TG_WEBHOOK_ALLOWED_HOSTS`. The following `watch` ar
 }
 ```
 
-`watch(action="list",account="personal")` includes that account and matching wildcard rules. `test` and `delete` take `watch_id`. Test delivery uses a synthetic event. A one-shot watch disables after successful delivery. Verify the raw request body against `X-TG-MCP-Signature` and deduplicate by `replay_key`. The separate `watches.sqlite3` contains secrets. See [SECURITY.md](../SECURITY.md) for access policy, storage, transport and audit details.
+`watch(action="list",account="personal")` includes that account and matching wildcard rules. `test` and `delete` take `watch_id`. Test delivery uses a synthetic event. A one-shot watch disables after successful delivery. Verify the raw request body against `X-GRAMGREP-Signature` and deduplicate by `replay_key`. The separate `watches.sqlite3` contains secrets. See [SECURITY.md](../SECURITY.md) for access policy, storage, transport and audit details.

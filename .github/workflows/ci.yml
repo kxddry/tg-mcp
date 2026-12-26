@@ -42,18 +42,18 @@ jobs:
           uv build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $wheel = (Get-Item dist/*.whl).FullName
-          $notes = uv tool run --isolated --from $wheel tg-mcp update --changelog
+          $notes = uv tool run --isolated --from $wheel gramgrep update --changelog
           if ($LASTEXITCODE -or $notes[0] -ne '# Changelog') { throw 'Missing release notes' }
       - name: Install and verify the Windows release
         if: github.event_name == 'push' && !cancelled()
         shell: powershell
         env:
-          UV_TOOL_DIR: ${{ runner.temp }}\tg tools
-          UV_TOOL_BIN_DIR: ${{ runner.temp }}\tg bin
+          UV_TOOL_DIR: ${{ runner.temp }}\gramgrep tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}\gramgrep bin
         run: |
           & .\install.ps1 -NoSetup
           & .\install.ps1 -NoSetup
-          $exe = Join-Path $env:UV_TOOL_BIN_DIR 'tg-mcp.exe'
+          $exe = Join-Path $env:UV_TOOL_BIN_DIR 'gramgrep.exe'
           $snippet = & $exe config --client claude-desktop --mode stdio
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $config = $snippet | Select-Object -Skip 1 | Out-String | ConvertFrom-Json
@@ -63,22 +63,9 @@ jobs:
           if ($LASTEXITCODE -or !$stable) { throw 'Could not verify the installed version' }
           Write-Host $stable
           & .\install.ps1 -Uninstall -DryRun
-          if (!(Test-Path -LiteralPath $exe)) { throw 'Preview removed the launcher' }
+          if (!(Test-Path -LiteralPath $exe)) { throw 'Dry run removed the launcher' }
           & .\install.ps1 -Uninstall
           if (Test-Path -LiteralPath $exe) { throw 'Uninstall left the launcher behind' }
-
-          # An existing preview cannot update its own running exe. Exercise the
-          # one-time migration with a real uv receipt in a separate tool directory.
-          $env:UV_TOOL_DIR += ' preview'
-          $env:UV_TOOL_BIN_DIR += ' preview'
-          $preview = '30d5ed091cfa73a05832025de9cc1e866d5942f1'
-          uv tool install --quiet --no-config --python 3.13 "git+https://github.com/kxddry/tg-mcp@$preview"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $exe = Join-Path $env:UV_TOOL_BIN_DIR 'tg-mcp.exe'
-          if ((& $exe --version) -ne 'tg-mcp 1.5.0') { throw 'Expected the Windows preview' }
-          & .\install.ps1 -NoSetup
-          if ((& $exe --version) -ne $stable) { throw 'The preview did not upgrade to stable' }
-          & .\install.ps1 -Uninstall
 
   check:
     name: Lint, Typecheck & Test
@@ -99,13 +86,13 @@ jobs:
         run: uv sync --locked
 
       - name: Lint (ruff)
-        run: uv run ruff check tg_mcp tests
+        run: uv run ruff check gramgrep tests
 
       - name: Format check (ruff)
-        run: uv run ruff format --check tg_mcp tests
+        run: uv run ruff format --check gramgrep tests
 
       - name: Typecheck (ty)
-        run: uv run ty check tg_mcp
+        run: uv run ty check gramgrep
 
       - name: Check installer and video tools
         run: |
@@ -129,4 +116,4 @@ jobs:
         run: |
           set -euo pipefail
           uv build
-          uv tool run --isolated --from dist/*.whl tg-mcp update --changelog | cmp CHANGELOG.md -
+          uv tool run --isolated --from dist/*.whl gramgrep update --changelog | cmp CHANGELOG.md -

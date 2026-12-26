@@ -5,6 +5,13 @@ import pytest
 from telethon.tl import functions as fn
 from telethon.tl import types as t
 
+from gramgrep.config import AccountConfig
+from gramgrep.floodgate import FloodGate
+from gramgrep.mirror import MirrorStore
+from gramgrep.models import GramgrepError
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.syncer import MirrorSyncer
+from gramgrep.tools.serializers import entity_id
 from tests.test_mirror_metadata import rows
 from tests.test_syncer import (
     FakeBus,
@@ -15,13 +22,6 @@ from tests.test_syncer import (
     _make_config,
     _make_msg,
 )
-from tg_mcp.config import AccountConfig
-from tg_mcp.floodgate import FloodGate
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.syncer import MirrorSyncer
-from tg_mcp.tools.serializers import entity_id
 
 NOW = datetime.now(UTC)
 FORUM = -1000000000888
@@ -229,7 +229,7 @@ async def test_rpc_cooldowns_cross_local_budgets():
     assert gate.snapshot("a", "dialogs").remaining == gate.spec_for("dialogs").max_calls
     gate.record_flood_wait("a", "sync_dialogs", 15)
     for category in ("dialogs", "peer_dialogs", "sync_dialogs"):
-        with pytest.raises(TgMcpError, match="FloodWait"):
+        with pytest.raises(GramgrepError, match="FloodWait"):
             await gate.acquire("a", category)
     await gate.acquire("a", "media")
     await gate.acquire("b", "dialogs")

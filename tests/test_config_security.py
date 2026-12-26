@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from tg_mcp.audit import AuditLogger
-from tg_mcp.config import ALL_TOOLS, READ_TOOLS, load_config, parse_exposed_tools, parse_tool_prefix
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import (
+from gramgrep.audit import AuditLogger
+from gramgrep.config import ALL_TOOLS, READ_TOOLS, load_config, parse_exposed_tools, parse_tool_prefix
+from gramgrep.models import GramgrepError
+from gramgrep.security import (
     ChatAccessPolicy,
     PathSandbox,
     require_tool_enabled,
@@ -341,25 +341,25 @@ class TestChatAccessPolicy:
         policy.check_access(chat_id=-100222, topic_id=10)
         policy.check_access(chat_id=-100222, topic_id=20)
 
-        with pytest.raises(TgMcpError) as exc_missing:
+        with pytest.raises(GramgrepError) as exc_missing:
             policy.check_access(chat_id=-100222, topic_id=None)
         assert exc_missing.value.code == "TOPIC_ACCESS_DENIED"
         assert exc_missing.value.detail == {"allowed_topics": [10, 20]}
 
-        with pytest.raises(TgMcpError) as exc_wrong_topic:
+        with pytest.raises(GramgrepError) as exc_wrong_topic:
             policy.check_access(chat_id=-100222, topic_id=99)
         assert exc_wrong_topic.value.code == "TOPIC_ACCESS_DENIED"
 
         # Disallowed chat
         assert policy.is_chat_allowed(chat_id=-100999) is False
-        with pytest.raises(TgMcpError) as exc_denied:
+        with pytest.raises(GramgrepError) as exc_denied:
             policy.check_access(chat_id=-100999)
         assert exc_denied.value.code == "CHAT_ACCESS_DENIED"
 
         # Case-insensitive username & topic-scoped username
         policy.check_access(username="allowedgroup")
         policy.check_access(username="@FORUMGRP", topic_id=7)
-        with pytest.raises(TgMcpError) as exc_user_topic:
+        with pytest.raises(GramgrepError) as exc_user_topic:
             policy.check_access(username="forumgrp", topic_id=8)
         assert exc_user_topic.value.code == "TOPIC_ACCESS_DENIED"
 
@@ -375,11 +375,11 @@ class TestPathSandbox:
         f = tmp_path / "a.txt"
         f.write_text("hi", encoding="utf-8")
 
-        with pytest.raises(TgMcpError) as exc1:
+        with pytest.raises(GramgrepError) as exc1:
             sandbox.validate_read_path(f)
         assert exc1.value.code == "FILE_ROOTS_UNCONFIGURED"
 
-        with pytest.raises(TgMcpError) as exc2:
+        with pytest.raises(GramgrepError) as exc2:
             sandbox.resolve_download_dir()
         assert exc2.value.code == "FILE_ROOTS_UNCONFIGURED"
 
@@ -392,7 +392,7 @@ class TestPathSandbox:
         sandbox = PathSandbox([allowed])
         assert sandbox.validate_read_path(good_file) == good_file.resolve()
 
-        with pytest.raises(TgMcpError) as exc_dir:
+        with pytest.raises(GramgrepError) as exc_dir:
             sandbox.validate_read_path(allowed)
         assert exc_dir.value.code == "NOT_A_FILE"
 
@@ -405,7 +405,7 @@ class TestPathSandbox:
 
         sandbox = PathSandbox([allowed])
         traversal_path = nested / ".." / ".." / "secret.txt"
-        with pytest.raises(TgMcpError) as exc:
+        with pytest.raises(GramgrepError) as exc:
             sandbox.validate_read_path(traversal_path)
         assert exc.value.code == "PATH_OUTSIDE_ROOTS"
 
@@ -427,11 +427,11 @@ class TestPathSandbox:
 
         sandbox = PathSandbox([allowed])
 
-        with pytest.raises(TgMcpError) as exc_file:
+        with pytest.raises(GramgrepError) as exc_file:
             sandbox.validate_read_path(link_file)
         assert exc_file.value.code == "PATH_OUTSIDE_ROOTS"
 
-        with pytest.raises(TgMcpError) as exc_dir:
+        with pytest.raises(GramgrepError) as exc_dir:
             sandbox.resolve_download_dir(subdir="escape_dir")
         assert exc_dir.value.code == "PATH_OUTSIDE_ROOTS"
 
@@ -440,7 +440,7 @@ class TestPathSandbox:
         allowed.mkdir()
         sandbox = PathSandbox([allowed], download_subdir="tg_files")
 
-        with pytest.raises(TgMcpError) as exc:
+        with pytest.raises(GramgrepError) as exc:
             sandbox.resolve_download_dir(subdir="../escape")
         assert exc.value.code == "INVALID_SUBDIR"
 
@@ -459,30 +459,30 @@ class TestPathSandbox:
         sandbox = PathSandbox([allowed])
 
         # Existing AND non-existing outside paths must both fail with PATH_OUTSIDE_ROOTS (no oracle).
-        with pytest.raises(TgMcpError) as exc_exists:
+        with pytest.raises(GramgrepError) as exc_exists:
             sandbox.validate_read_path(existing_outside)
         assert exc_exists.value.code == "PATH_OUTSIDE_ROOTS"
 
-        with pytest.raises(TgMcpError) as exc_missing_outside:
+        with pytest.raises(GramgrepError) as exc_missing_outside:
             sandbox.validate_read_path(outside / "does_not_exist.txt")
         assert exc_missing_outside.value.code == "PATH_OUTSIDE_ROOTS"
 
         # Dangling symlink inside allowed pointing outside must also return PATH_OUTSIDE_ROOTS.
         dangling_escape = allowed / "dangling_out.txt"
         os.symlink(outside / "ghost.txt", dangling_escape)
-        with pytest.raises(TgMcpError) as exc_dangling_out:
+        with pytest.raises(GramgrepError) as exc_dangling_out:
             sandbox.validate_read_path(dangling_escape)
         assert exc_dangling_out.value.code == "PATH_OUTSIDE_ROOTS"
 
         # Missing file INSIDE allowed root returns FILE_NOT_FOUND.
-        with pytest.raises(TgMcpError) as exc_missing_inside:
+        with pytest.raises(GramgrepError) as exc_missing_inside:
             sandbox.validate_read_path(allowed / "missing.txt")
         assert exc_missing_inside.value.code == "FILE_NOT_FOUND"
 
         # Dangling symlink staying inside allowed root returns FILE_NOT_FOUND.
         dangling_inside = allowed / "dangling_in.txt"
         os.symlink(allowed / "nope.txt", dangling_inside)
-        with pytest.raises(TgMcpError) as exc_dangling_in:
+        with pytest.raises(GramgrepError) as exc_dangling_in:
             sandbox.validate_read_path(dangling_inside)
         assert exc_dangling_in.value.code == "FILE_NOT_FOUND"
 
@@ -500,18 +500,18 @@ class TestPathSandbox:
 
         sandbox = PathSandbox([root1, root2], download_subdir="downloads")
 
-        with pytest.raises(TgMcpError) as exc_sibling:
+        with pytest.raises(GramgrepError) as exc_sibling:
             sandbox.resolve_download_dir(subdir="to_root2")
         assert exc_sibling.value.code == "PATH_OUTSIDE_ROOTS"
 
-        with pytest.raises(TgMcpError) as exc_parent:
+        with pytest.raises(GramgrepError) as exc_parent:
             sandbox.resolve_download_dir(subdir="to_parent")
         assert exc_parent.value.code == "PATH_OUTSIDE_ROOTS"
 
         # download_subdir itself symlinking to sibling allowed root must also be blocked
         os.symlink(root2, root1 / "bad_dl_link")
         sandbox_bad_base = PathSandbox([root1, root2], download_subdir="bad_dl_link")
-        with pytest.raises(TgMcpError) as exc_bad_base:
+        with pytest.raises(GramgrepError) as exc_bad_base:
             sandbox_bad_base.resolve_download_dir()
         assert exc_bad_base.value.code == "PATH_OUTSIDE_ROOTS"
 
@@ -545,7 +545,7 @@ class TestSecurityHelpersAndAuditLogger:
             }
         )
         require_tool_enabled(cfg.security, "chats")
-        with pytest.raises(TgMcpError) as exc:
+        with pytest.raises(GramgrepError) as exc:
             require_tool_enabled(cfg.security, "send")
         assert exc.value.code == "TOOL_DISABLED"
 
@@ -623,14 +623,14 @@ async def test_attempt_audit_refuses_symlink_and_redacts_path(tmp_path):
     destination.write_text("unchanged")
     link = tmp_path / "audit"
     link.symlink_to(destination)
-    with pytest.raises(TgMcpError) as err:
+    with pytest.raises(GramgrepError) as err:
         await AuditLogger(link).record(tool="send", action="test", account="a", chat_id=1, ok=None)
     assert err.value.code == "AUDIT_UNAVAILABLE" and str(destination) not in str(err.value)
     assert destination.read_text() == "unchanged"
 
 
 def test_read_only_server_does_not_open_existing_watches(tmp_path):
-    from tg_mcp.server import build_server
+    from gramgrep.server import build_server
 
     cfg = load_config(
         environ={
@@ -667,7 +667,7 @@ def _storage_config(tmp_path, **extra):
     "filename", ["watches.sqlite3", "audit.jsonl", "main.session", "main.session-wal", "watches.sqlite3-shm"]
 )
 def test_storage_collisions_refused_before_any_file_is_created(tmp_path, filename):
-    from tg_mcp.server import build_server
+    from gramgrep.server import build_server
 
     config = _storage_config(tmp_path, TG_MIRROR_DB_PATH=str(tmp_path / filename))
     with pytest.raises(ValueError, match="distinct files"):
@@ -677,7 +677,7 @@ def test_storage_collisions_refused_before_any_file_is_created(tmp_path, filenam
 
 @pytest.mark.parametrize("hardlink", [True, False])
 def test_same_state_file_reached_via_another_name_is_still_refused(tmp_path, hardlink):
-    from tg_mcp.server import build_server
+    from gramgrep.server import build_server
 
     mirror = tmp_path / "mirror.sqlite3"
     other = tmp_path / "main.session"
@@ -692,8 +692,8 @@ def test_same_state_file_reached_via_another_name_is_still_refused(tmp_path, har
 
 
 def test_storage_not_transferable_inside_overbroad_root(tmp_path):
-    from tg_mcp.server import build_server
-    from tg_mcp.tools.media_tools import _commit_download_safely
+    from gramgrep.server import build_server
+    from gramgrep.tools.media_tools import _commit_download_safely
 
     env = tmp_path / "private.env"
     env.write_text("SECRET=secret")
@@ -715,7 +715,7 @@ def test_storage_not_transferable_inside_overbroad_root(tmp_path):
             tmp_path / "watches.sqlite3",
             tmp_path / "mirror.sqlite3-wal",
         ):
-            with pytest.raises(TgMcpError) as err:
+            with pytest.raises(GramgrepError) as err:
                 ctx.sandbox.open_upload(path)
             assert err.value.code == "PROTECTED_FILE"
         data = tmp_path / "normal.txt"
@@ -724,7 +724,7 @@ def test_storage_not_transferable_inside_overbroad_root(tmp_path):
         other.hardlink_to(data)
         with ctx.sandbox.open_upload(other) as f:
             assert f.read() == b"safe"
-        with pytest.raises(TgMcpError) as err:
+        with pytest.raises(GramgrepError) as err:
             _commit_download_safely(data, tmp_path, session.name, ctx.sandbox)
         assert err.value.code == "PROTECTED_FILE" and session.read_bytes() == b"private session"
     finally:
@@ -740,8 +740,8 @@ def test_wrong_private_database_is_never_migrated(tmp_path, store, table):
     import sqlite3
     from contextlib import closing
 
-    from tg_mcp.mirror import MirrorStore
-    from tg_mcp.webhooks import WatchStore
+    from gramgrep.mirror import MirrorStore
+    from gramgrep.webhooks import WatchStore
 
     path = tmp_path / "existing.sqlite3"
     with closing(sqlite3.connect(path)) as db:
@@ -755,7 +755,7 @@ def test_wrong_private_database_is_never_migrated(tmp_path, store, table):
 
 
 def test_audit_symlink_cannot_be_resolved_away_by_configuration(tmp_path):
-    from tg_mcp.server import build_server
+    from gramgrep.server import build_server
 
     private = tmp_path / "other"
     private.write_bytes(b"untouched")

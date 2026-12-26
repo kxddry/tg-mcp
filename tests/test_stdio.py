@@ -7,9 +7,9 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters, stdio_client
 
+from gramgrep.config import READ_TOOLS
+from gramgrep.server import build_server
 from tests.test_e2e_server import RealisticFakeTelegramClient, make_e2e_config
-from tg_mcp.config import READ_TOOLS
-from tg_mcp.server import build_server
 
 
 async def test_stdio_round_trip(tmp_path):

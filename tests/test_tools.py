@@ -19,8 +19,8 @@ from PIL import Image as PILImage
 from telethon import errors as tl_errors
 from telethon.tl import functions, types
 
-from tg_mcp.audit import AuditLogger
-from tg_mcp.config import (
+from gramgrep.audit import AuditLogger
+from gramgrep.config import (
     ALL_TOOLS,
     READ_TOOLS,
     AccountConfig,
@@ -31,13 +31,13 @@ from tg_mcp.config import (
     TranscribeConfig,
     parse_exposed_tools,
 )
-from tg_mcp.event_bus import EventBus
-from tg_mcp.floodgate import FloodGate
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.security import ChatAccessPolicy, PathSandbox
-from tg_mcp.server import TelegramServer
-from tg_mcp.tools.context import AppContext
-from tg_mcp.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions, register_tools
+from gramgrep.event_bus import EventBus
+from gramgrep.floodgate import FloodGate
+from gramgrep.mirror import MirrorStore
+from gramgrep.security import ChatAccessPolicy, PathSandbox
+from gramgrep.server import TelegramServer
+from gramgrep.tools.context import AppContext
+from gramgrep.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions, register_tools
 
 # ---------------------------------------------------------------------------
 # Helpers: synthetic images, PDFs, fake Telethon client & fake ClientPool
@@ -273,8 +273,8 @@ class FakeTelegramClient:
                     continue
             if filter is not None:
                 fcls = filter if isinstance(filter, type) else type(filter)
-                from tg_mcp.tools.serializers import extract_links as _el
-                from tg_mcp.tools.serializers import media_kind as _mk
+                from gramgrep.tools.serializers import extract_links as _el
+                from gramgrep.tools.serializers import media_kind as _mk
 
                 if fcls is types.InputMessagesFilterPhotos and _mk(getattr(m, "media", None)) != "photo":
                     continue
@@ -472,7 +472,7 @@ class FakeTelegramClient:
 
 
 def _fake_eid(obj: Any) -> int:
-    from tg_mcp.tools.serializers import entity_id
+    from gramgrep.tools.serializers import entity_id
 
     eid = entity_id(obj)
     assert eid is not None
@@ -689,13 +689,13 @@ async def test_tg_sql_reads_and_fts_and_allowlist_guard(tmp_path: Path) -> None:
     ctx.mirror.close()
 
     # Omitted from registration and refused directly when chat allowlist is active
-    from tg_mcp.models import CallTimer, TgMcpError
-    from tg_mcp.tools.read_tools import tg_sql_impl
+    from gramgrep.models import CallTimer, GramgrepError
+    from gramgrep.tools.read_tools import tg_sql_impl
 
     srv2, ctx2, _ = make_env(tmp_path / "restricted", allowed_chats=("100",))
     tools_restricted = {t.name for t in await srv2.list_tools()}
     assert "sql" not in tools_restricted
-    with pytest.raises(TgMcpError) as exc_sql:
+    with pytest.raises(GramgrepError) as exc_sql:
         await tg_sql_impl(ctx2, timer=CallTimer(15.0), sql="SELECT 1")
     assert exc_sql.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
     ctx2.mirror.close()
@@ -1265,7 +1265,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
     assert len(txt_out["data"]["text"].encode("utf-8")) <= 24 * 1024
 
     # 6) inspect video without ffmpeg -> thumbnail ImageContent + ffmpeg_available=False
-    monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: None)
+    monkeypatch.setattr("gramgrep.tools.media_tools.shutil.which", lambda name: None)
     vid_res = await srv.call_tool("media", {"chat": 101, "msg_id": 15, "action": "inspect"})
     assert len(vid_res.content) == 2 and isinstance(vid_res.content[1], ImageContent)
     vid_meta = json.loads(vid_res.content[0].text)
@@ -1290,7 +1290,7 @@ async def test_tg_media_view_sheet_stories_avatars_and_inspect(
             stt_calls += 1
             return httpx.Response(200, json={"text": "Deploy at five pm"})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", FakeAsyncClient)
 
     t1 = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert t1["ok"] is True
@@ -1895,14 +1895,14 @@ async def test_send_reactions_set_big_multi_custom_and_remove(tmp_path: Path) ->
 async def test_send_reactions_security_topic_allowlist_and_floodgate(tmp_path: Path) -> None:
     from telethon import utils as tl_utils
 
-    from tg_mcp.models import CallTimer, TgMcpError
-    from tg_mcp.tools.write_tools import tg_send_impl
+    from gramgrep.models import CallTimer, GramgrepError
+    from gramgrep.tools.write_tools import tg_send_impl
 
     # 1. Disabled when exposed_tools excludes send (read-only+draft)
     srv_ro, ctx_ro, _ = make_env(tmp_path / "ro", exposed_spec="read-only+draft")
     tools_ro = {t.name for t in await srv_ro.list_tools()}
     assert "send" not in tools_ro
-    with pytest.raises(TgMcpError) as exc_disabled:
+    with pytest.raises(GramgrepError) as exc_disabled:
         await tg_send_impl(ctx_ro, timer=CallTimer(None), chat=101, msg_id=10, reaction="👍")
     assert exc_disabled.value.code == "TOOL_DISABLED"
     ctx_ro.mirror.close()
@@ -2026,7 +2026,7 @@ async def test_send_reactions_argument_validation(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("spec,rules", [("read-only", ("10:7",)), ("chats", ()), ("health", ())])
 async def test_registered_tools_match_health_resources_and_instructions(tmp_path, spec, rules):
-    from tg_mcp.tools.registry import register_resources
+    from gramgrep.tools.registry import register_resources
 
     srv, ctx, c = make_env(tmp_path, exposed_spec=spec, allowed_chats=rules, tool_prefix="tg_")
     try:
@@ -2043,8 +2043,8 @@ async def test_registered_tools_match_health_resources_and_instructions(tmp_path
 
 
 async def test_maximum_prefix_stays_in_budget_and_actions_are_discoverable(tmp_path):
-    from tg_mcp.tools.message_actions import _FIELDS as actions
-    from tg_mcp.tools.triage import _FIELDS as triage
+    from gramgrep.tools.message_actions import _FIELDS as actions
+    from gramgrep.tools.triage import _FIELDS as triage
 
     prefix = "t" * 32
     srv, ctx, c = make_env(tmp_path, tool_prefix=prefix)

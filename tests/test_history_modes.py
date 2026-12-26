@@ -6,9 +6,9 @@ from telethon import errors, utils
 from telethon.tl import functions as fn
 from telethon.tl import types as t
 
+from gramgrep.security import ChatAccessPolicy
 from tests.test_audit_fixes_read import _install_hooked_client
 from tests.test_tools import call_json, make_env
-from tg_mcp.security import ChatAccessPolicy
 
 NOW = datetime.now(UTC)
 

@@ -21,6 +21,10 @@ from telethon import errors as tl_errors
 from telethon.client.downloads import DownloadMethods
 from telethon.tl import functions, types
 
+from gramgrep import motion
+from gramgrep.floodgate import FloodGate
+from gramgrep.models import GramgrepError
+from gramgrep.tools import media_tools
 from tests.test_tools import (
     FakeTelegramClient,
     _fake_eid,
@@ -29,10 +33,6 @@ from tests.test_tools import (
     make_png_bytes,
     make_simple_pdf_bytes,
 )
-from tg_mcp import motion
-from tg_mcp.floodgate import FloodGate
-from tg_mcp.models import TgMcpError
-from tg_mcp.tools import media_tools
 
 
 def _make_doc_msg(
@@ -211,7 +211,7 @@ async def test_inspect_oversized_video_skips_full_download_and_uses_thumbnail(
     )
     client.messages_by_chat[101] = [huge_video]
     client.thumb_bytes[77] = make_png_bytes(320, 180, (40, 80, 120))
-    monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("gramgrep.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
 
     res = await srv.call_tool("media", {"chat": 101, "msg_id": 77, "action": "inspect"})
     assert len(res.content) == 2 and isinstance(res.content[1], ImageContent)
@@ -275,7 +275,7 @@ async def test_download_to_temp_file_never_uses_file_eq_bytes_and_streams_stt(
             assert file_tuple[1].read() == b"OggS-audio-stream"
             return httpx.Response(200, json={"text": "Streamed OK"})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", StreamingCheckAsyncClient)
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", StreamingCheckAsyncClient)
 
     assert (await call_json(srv, "media", {"chat": 101, "msg_id": 10, "action": "inspect"}))["ok"] is True
     assert (await call_json(srv, "media", {"chat": 101, "msg_id": 11, "action": "inspect"}))["ok"] is True
@@ -653,7 +653,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
     assert dl_attempts == 1
     assert ctx.floodgate.snapshot("main", "media").flood_wait_until is not None
 
-    # 3) sheet(profile_photos) hits TgMcpError("RATE_LIMITED") -> propagated
+    # 3) sheet(profile_photos) hits GramgrepError("RATE_LIMITED") -> propagated
     ctx.floodgate = FloodGate()
     dl_attempts = 0
 
@@ -662,7 +662,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
     ) -> Any:
         nonlocal dl_attempts
         dl_attempts += 1
-        raise TgMcpError("RATE_LIMITED", "Rate limited", retry_after_sec=12.0)
+        raise GramgrepError("RATE_LIMITED", "Rate limited", retry_after_sec=12.0)
 
     client.download_media = rate_limited_download  # type: ignore[method-assign]
     r_av_sheet = await call_json(srv, "media", {"chat": 101, "profile_photo_index": 0, "action": "sheet"})
@@ -672,7 +672,7 @@ async def test_sheet_and_inspect_propagate_flood_wait_and_record_in_floodgate(
 
     # 4) inspect(video_note) fallback chains MUST NOT swallow FloodWaitError (STT / ffmpeg / thumbnail)!
     ctx.floodgate = FloodGate()
-    monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("gramgrep.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
     dl_attempts = 0
     client.download_media = flood_wait_download  # type: ignore[method-assign]
     r_insp = await call_json(srv, "media", {"chat": 101, "msg_id": 3, "action": "inspect"})
@@ -778,7 +778,7 @@ async def test_mirror_calls_offloaded_to_worker_thread_in_media_and_write_tools(
         async def post(self, url: str, **kwargs: Any) -> httpx.Response:
             return httpx.Response(200, json={"text": "Offloaded transcript"})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", FakeAsyncClient)
 
     observed: list[tuple[str, int]] = []
     for method_name in (
@@ -1396,7 +1396,7 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
     client_no_stt.thumb_bytes[21] = make_png_bytes(320, 320, (80, 40, 20))
     ctx_no_stt.mirror.save_transcript("main", 101, 20, "whisper-1", "Cached video transcript")
     ctx_no_stt.mirror.save_transcript("main", 101, 21, "whisper-1", "Cached round note")
-    monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: None)
+    monkeypatch.setattr("gramgrep.tools.media_tools.shutil.which", lambda name: None)
 
     r_vid = await srv_no_stt.call_tool("media", {"chat": 101, "msg_id": 20, "action": "inspect"})
     assert json.loads(r_vid.content[0].text)["data"]["transcript"] == "Cached video transcript"
@@ -1449,8 +1449,8 @@ async def test_media_inspect_video_cached_transcript_without_stt_and_single_down
         f2.write_bytes(make_png_bytes(200, 200, (30, 200, 10)))
         return motion.Samples([(0, f1), (7_625_000, f2)], "adaptive", 2, {})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTTClient)
+    monkeypatch.setattr("gramgrep.tools.media_tools.shutil.which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", FakeSTTClient)
     monkeypatch.setattr(motion, "extract_frames", fake_extract_frames)
 
     res = await srv.call_tool("media", {"chat": 101, "msg_id": 22, "action": "inspect"})
@@ -1556,7 +1556,7 @@ async def test_media_transcribe_checks_config_before_floodgate_and_enriches_data
         async def post(self, url: str, **kwargs: Any) -> httpx.Response:
             return httpx.Response(200, json={"text": "Transcribed text"})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTT)
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", FakeSTT)
 
     r_msg = await call_json(srv, "media", {"chat": 101, "msg_id": 14, "action": "transcribe"})
     assert r_msg["ok"] is True
@@ -1721,7 +1721,7 @@ class _MultiAccountPool:
                 return client.entities[norm]
             if chat.lstrip("-").isdigit() and int(chat) in client.entities:
                 return client.entities[int(chat)]
-        raise TgMcpError("NOT_FOUND", f"Peer {chat} not found on {account}")
+        raise GramgrepError("NOT_FOUND", f"Peer {chat} not found on {account}")
 
 
 async def test_tg_draft_list_peer_upsert_all_accounts_and_chat_filter(tmp_path: Path) -> None:

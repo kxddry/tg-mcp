@@ -6,10 +6,10 @@ from telethon import utils
 from telethon.tl import functions as fn
 from telethon.tl import types as t
 
+from gramgrep.cursors import Cursors
+from gramgrep.models import GramgrepError
 from tests.test_audit_fixes_read import _install_hooked_client
 from tests.test_tools import FakeTelegramClient, call_json, make_env
-from tg_mcp.cursors import Cursors
-from tg_mcp.models import TgMcpError
 
 NOW = datetime(2026, 1, 1, 18, tzinfo=UTC)
 
@@ -128,15 +128,15 @@ async def test_fanout_cursor_preserves_each_accounts_unreturned_hits(tmp_path):
 def test_bounded_cursors_expire(monkeypatch):
     state = Cursors()
     now = 0
-    monkeypatch.setattr("tg_mcp.cursors.time.monotonic", lambda: now)
+    monkeypatch.setattr("gramgrep.cursors.time.monotonic", lambda: now)
     first = state.save(("scope",), 0)
     for i in range(512):
         last = state.save(("scope",), i)
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         state.load(("scope",), first)
     assert state.load(("scope",), last) == 511
     now = 901
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         state.load(("scope",), last)
 
 
@@ -295,7 +295,7 @@ async def test_fanout_cursor_preserves_unavailable_account_position(tmp_path, fa
             if isinstance(req, fn.messages.SearchGlobalRequest) and problem and self.index == 0:
                 if failure == "timeout":
                     raise TimeoutError
-                raise TgMcpError("FLOOD_WAIT", "later", retry_after_sec=60)
+                raise GramgrepError("FLOOD_WAIT", "later", retry_after_sec=60)
             return await super().__call__(req)
 
     clients = [Client(), Client()]

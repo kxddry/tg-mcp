@@ -11,14 +11,14 @@ from PIL import Image
 from telethon import utils
 from telethon.tl import types as t
 
+from gramgrep import motion
+from gramgrep.motion_cache import Preview, VideoCache
+from gramgrep.motion_selection import Inspection
+from gramgrep.security import ChatAccessPolicy
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_motion import make_video
 from tests.test_tools import call_json, make_env
 from tests.test_video_sampling import video_tools
-from tg_mcp import motion
-from tg_mcp.motion_cache import Preview, VideoCache
-from tg_mcp.motion_selection import Inspection
-from tg_mcp.security import ChatAccessPolicy
 
 
 @pytest.fixture

@@ -12,11 +12,11 @@ from mcp.server import MCPServer
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from gramgrep.config import HttpConfig
+from gramgrep.registration import Client
+from gramgrep.registration_t3 import _authorize
+from gramgrep.transport import create_http_app
 from tests.test_transport import _make_minimal_mcp_server
-from tg_mcp.config import HttpConfig
-from tg_mcp.registration import Client
-from tg_mcp.registration_t3 import _authorize
-from tg_mcp.transport import create_http_app
 
 
 @asynccontextmanager
@@ -46,7 +46,7 @@ async def test_stdio_proxy_for_shared_http(tmp_path, unused_tcp_port):
         f"MCP_PORT={cfg.port}\nTELEGRAM_MCP_HTTP_TOKEN={cfg.http_token}\n"
     )
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "tg_mcp.cli", "proxy", "--env-file", str(env_file)]
+        command=sys.executable, args=["-m", "gramgrep.cli", "proxy", "--env-file", str(env_file)]
     )
     async with (
         running(create_http_app(_make_minimal_mcp_server(), cfg), cfg.port),
@@ -136,7 +136,7 @@ async def test_t3_approval_and_removal_without_saving_grant(unused_tcp_port, mon
         return result.is_success
 
     monkeypatch.setattr("webbrowser.open", approve)
-    entry = {"command": "/test/tg-mcp", "args": ["--transport", "stdio"]}
+    entry = {"command": "/test/gramgrep", "args": ["--transport", "stdio"]}
     client = Client("t3-code", "T3 Code", endpoint, ["telegram"], "mcp", entry, True)
     async with running(protected, unused_tcp_port):
         assert await _authorize(client, False) == "added"

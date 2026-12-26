@@ -7,12 +7,12 @@ from pathlib import Path
 from defusedxml.ElementTree import parse
 
 from benchmarks import local, worker
+from gramgrep.config import READ_TOOLS, load_config
+from gramgrep.server import build_server
+from gramgrep.webhooks import WatchStore, WebhookConfig, WebhookDispatcher, _matches_contains
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_batch_tools import _make_dialog, _make_msg, _make_user
 from tests.test_tools import call_json, make_env
-from tg_mcp.config import READ_TOOLS, load_config
-from tg_mcp.server import build_server
-from tg_mcp.webhooks import WatchStore, WebhookConfig, WebhookDispatcher, _matches_contains
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -22,11 +22,11 @@ README_EXAMPLES = [json.loads(body) for body in re.findall(r"```json\n(.*?)\n```
 
 
 def test_readme_uses_the_installer():
-    url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh"
+    url = "https://raw.githubusercontent.com/kxddry/gramgrep/main/install.sh"
     assert f"curl -fsSL {url} | bash\n" in README
     assert f"curl -fsSL {url} | bash -s -- --no-setup" in README
     assert f"curl -fsSL {url} | bash -s -- --uninstall" in README
-    windows_url = "https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1"
+    windows_url = "https://raw.githubusercontent.com/kxddry/gramgrep/main/install.ps1"
     assert f"irm {windows_url} | iex" in README
     for flag in ("-NoSetup", "-Uninstall"):
         assert f"& ([scriptblock]::Create((irm {windows_url}))) {flag}" in README
@@ -35,7 +35,7 @@ def test_readme_uses_the_installer():
             assert len(block.splitlines()) == 1
             assert "git clone" not in block and "cd " not in block
     assert "same [install command](#install)" in README
-    assert "tg-mcp setup" in README
+    assert "gramgrep setup" in README
 
 
 async def test_readme_folder_demo(tmp_path):

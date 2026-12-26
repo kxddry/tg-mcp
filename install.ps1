@@ -13,7 +13,7 @@ param(
     if ($Help) {
         Write-Host @'
 Run from any folder to install. Run the same command again to set up or uninstall.
-  & { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }
+  & { irm https://raw.githubusercontent.com/kxddry/gramgrep/main/install.ps1 | iex }
 
 Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
        .\install.ps1 -Uninstall [-DryRun]
@@ -35,8 +35,8 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
         }
         $Client = $Client.ToLowerInvariant()
     }
-    $repo = 'https://github.com/kxddry/tg-mcp'
-    $config = Join-Path $env:USERPROFILE '.config/tg-mcp'
+    $repo = 'https://github.com/kxddry/gramgrep'
+    $config = Join-Path $env:USERPROFILE '.config/gramgrep'
 
     $accent = $green = $bold = $reset = ''
     if (![Console]::IsOutputRedirected -and $Host.UI.SupportsVirtualTerminal -and
@@ -53,14 +53,14 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
             Write-Host @"
 
   ${accent}      _..-'/${reset}
-  ${accent}  _.-'  .'/    /// ${reset}${bold}tg-mcp${reset}
+  ${accent}  _.-'  .'/    /// ${reset}${bold}gramgrep${reset}
   ${accent}  '-. .' /${reset}     Telegram for agents.
   ${accent}    |'  /
       |/\_/       $action${reset}
 
 "@
         } else {
-            Write-Host "${accent}///${reset} ${bold}tg-mcp${reset}  /  $action"
+            Write-Host "${accent}///${reset} ${bold}gramgrep${reset}  /  $action"
             Write-Host
         }
     }
@@ -79,9 +79,9 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
         $bin = Join-Path $env:USERPROFILE '.local/bin'
         $file = Join-Path $bin 'uv.exe'
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-            if ($Uninstall) { throw 'Cannot locate uv. Use the same user and uv installation that installed tg-mcp.' }
+            if ($Uninstall) { throw 'Cannot locate uv. Use the same user and uv installation that installed gramgrep.' }
             if ($DryRun) {
-                Write-Note "Would install uv in $bin, then the latest stable tg-mcp with Python 3.13."
+                Write-Note "Would install uv in $bin, then the latest stable gramgrep with Python 3.13."
                 return
             }
             Write-Note "Installing uv in $bin (shell profiles stay unchanged)"
@@ -108,7 +108,7 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
         $number = '(?:0|[1-9][0-9]{0,8})'
         $pattern = "^v($number\.$number\.$number)$"
         $tags = @{}
-        $releases = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -Uri 'https://api.github.com/repos/kxddry/tg-mcp/tags?per_page=100'
+        $releases = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -Uri 'https://api.github.com/repos/kxddry/gramgrep/tags?per_page=100'
         foreach ($ref in $releases) {
             if ($ref.name -cmatch $pattern) {
                 $tags[[version]$Matches[1]] = $ref.commit.sha
@@ -116,7 +116,7 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
         }
         $latest = $tags.Keys | Sort-Object -Descending | Select-Object -First 1
         if (-not $latest -or $latest -lt [version]'1.6.0') {
-            throw "Windows requires a stable tg-mcp release at or above v1.6.0."
+            throw "Windows requires a stable gramgrep release at or above v1.6.0."
         }
         $commit = $tags[$latest]
         if ($commit -isnot [string] -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid commit for v$latest." }
@@ -126,13 +126,13 @@ Usage: .\install.ps1 [-DryRun] [-Client NAME | -NoSetup]
         } elseif ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $prefix)) {
             throw 'The installation changed during the release check. Run the installer again.'
         }
-        Write-Note "Installing tg-mcp v$latest ($($commit.Substring(0,12))) with Python 3.13"
-        Invoke-Checked $uv @('tool', 'install', '--quiet', '--no-config', '--python', '3.13', "tg-mcp @ $repo/archive/$commit.tar.gz")
+        Write-Note "Installing gramgrep v$latest ($($commit.Substring(0,12))) with Python 3.13"
+        Invoke-Checked $uv @('tool', 'install', '--quiet', '--no-config', '--python', '3.13', "gramgrep @ $repo/archive/$commit.tar.gz")
         $null = Test-Tool $commit
         try {
             $installed = Invoke-Checked $exe @('--version')
-            if ($installed -isnot [string] -or $installed -cne "tg-mcp $latest") {
-                throw "Expected tg-mcp $latest after installation."
+            if ($installed -isnot [string] -or $installed -cne "gramgrep $latest") {
+                throw "Expected gramgrep $latest after installation."
             }
         } catch {
             if (!$UpgradePreview) {
@@ -164,7 +164,7 @@ original = scripts / exe.name
 receipt = root / 'uv-receipt.toml'
 
 def refuse():
-    sys.exit('Cannot verify the standalone tg-mcp tool. Check uv tool list --show-paths.')
+    sys.exit('Cannot verify the standalone gramgrep tool. Check uv tool list --show-paths.')
 
 try:
     if any(p.is_symlink() or p.is_junction() for p in (root, scripts, original, receipt)):
@@ -183,8 +183,8 @@ try:
     requirement, = tool['requirements']
     entry, = tool['entrypoints']
     if (set(tool) - {'requirements', 'python', 'entrypoints'}
-            or requirement['name'] != 'tg-mcp'
-            or entry['name'] not in (exe.stem, exe.name) or entry.get('from', 'tg-mcp') != 'tg-mcp'
+            or requirement['name'] != 'gramgrep'
+            or entry['name'] not in (exe.stem, exe.name) or entry.get('from', 'gramgrep') != 'gramgrep'
             or pathlib.Path(entry['install-path']) != exe):
         refuse()
     if set(requirement) == {'name', 'url'}:
@@ -195,7 +195,7 @@ try:
     elif expected == 'existing' and set(requirement) == {'name', 'git'}:
         source, _, revision = requirement['git'].partition('?')
         if source.removesuffix('.git') != repo:
-            sys.exit('The existing tg-mcp tool is from a different source.')
+            sys.exit('The existing gramgrep tool is from a different source.')
         commit = revision.removeprefix('rev=')
     else:
         refuse()
@@ -213,7 +213,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
     }
 
     function Uninstall-UvTool {
-        Invoke-Checked $uv @('tool', 'uninstall', '--quiet', '--offline', '--no-config', 'tg-mcp')
+        Invoke-Checked $uv @('tool', 'uninstall', '--quiet', '--offline', '--no-config', 'gramgrep')
         if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $prefix)) {
             throw "Removal incomplete. Check 'uv tool list --show-paths'."
         }
@@ -223,7 +223,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
         Write-OK "Verified the uv installation"
         Write-Note "Keeping configuration, sessions and message history"
         Write-Host "      $config"
-        if (Test-Path -LiteralPath (Join-Path $prefix '.tg-mcp-runtime')) {
+        if (Test-Path -LiteralPath (Join-Path $prefix '.gramgrep-runtime')) {
             Write-Note 'Check for a running server and stop a standalone HTTP instance'
             if (!$DryRun) {
                 Invoke-Checked $exe @('stop')
@@ -246,7 +246,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
         }
         Write-Note "Removing the launcher and its uv environment"
         Uninstall-UvTool
-        Write-OK 'Uninstalled tg-mcp'
+        Write-OK 'Uninstalled gramgrep'
         Write-Host
         Write-Host '      Remove any manually added telegram entries from your clients.'
         Write-Host '      To revoke access, end this session in Telegram > Settings > Devices.'
@@ -255,7 +255,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
     function Show-ToolMenu {
         Write-Host
         Write-Host "  ${accent}1${reset}   Set up Telegram or show client settings"
-        Write-Host "  ${accent}2${reset}   Uninstall tg-mcp and keep personal data"
+        Write-Host "  ${accent}2${reset}   Uninstall gramgrep and keep personal data"
         Write-Host "  ${accent}3${reset}   Exit"
         Write-Host
         while ($true) {
@@ -267,7 +267,7 @@ except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     Write-Host
                     Write-Host "      Remove $exe and its uv environment."
                     Write-Host '      A standalone HTTP server will stop. Telegram files will stay.'
-                    if ((Read-Host '      Uninstall tg-mcp? [y/N]') -match '^(y|yes)$') {
+                    if ((Read-Host '      Uninstall gramgrep? [y/N]') -match '^(y|yes)$') {
                         $null = Test-Tool
                         Remove-Tool
                     } else { Write-Note 'Cancelled. No changes made.' }
@@ -323,12 +323,12 @@ config.mkdir(0o700, parents=True, exist_ok=True)
         $uv = Get-Uv
         if ($uv) {
             $bin = Invoke-Checked $uv @('tool', 'dir', '--bin')
-            $prefix = Join-Path (Invoke-Checked $uv @('tool', 'dir')) 'tg-mcp'
+            $prefix = Join-Path (Invoke-Checked $uv @('tool', 'dir')) 'gramgrep'
             if (![IO.Path]::IsPathRooted($bin) -or ![IO.Path]::IsPathRooted($prefix)) {
                 throw 'Expected absolute uv tool paths.'
             }
             $python = Join-Path $prefix 'Scripts/python.exe'
-            $exe = Join-Path $bin 'tg-mcp.exe'
+            $exe = Join-Path $bin 'gramgrep.exe'
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $prefix)) {
                 $preview = Test-Tool
                 if ($Uninstall) { Remove-Tool; return }
@@ -337,10 +337,10 @@ config.mkdir(0o700, parents=True, exist_ok=True)
                     else { Write-Note "Would keep $exe" }
                 } else {
                     $installed = Invoke-Checked $exe @('--version')
-                    if ($installed -isnot [string] -or $installed -cnotmatch '^tg-mcp [0-9]+\.[0-9]+\.[0-9]+$') {
-                        throw 'Unexpected tg-mcp version output.'
+                    if ($installed -isnot [string] -or $installed -cnotmatch '^gramgrep [0-9]+\.[0-9]+\.[0-9]+$') {
+                        throw 'Unexpected gramgrep version output.'
                     }
-                    if ($preview -and $installed -ceq 'tg-mcp 1.5.0') {
+                    if ($preview -and $installed -ceq 'gramgrep 1.5.0') {
                         Write-Note 'Upgrading the Windows preview.'
                         Install-Release -UpgradePreview
                     } else {
@@ -352,10 +352,10 @@ config.mkdir(0o700, parents=True, exist_ok=True)
                     }
                 }
             } elseif ($Uninstall) {
-                Write-OK "tg-mcp is already absent from $prefix. Your data is unchanged."
+                Write-OK "gramgrep is already absent from $prefix. Your data is unchanged."
                 return
             } elseif ($DryRun) {
-                Write-Note "Would install the latest stable tg-mcp with Python 3.13 at $exe"
+                Write-Note "Would install the latest stable gramgrep with Python 3.13 at $exe"
             } else {
                 Install-Release
             }

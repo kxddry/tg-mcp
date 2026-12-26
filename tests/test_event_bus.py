@@ -1,4 +1,4 @@
-"""Async unit tests for tg_mcp.event_bus."""
+"""Async unit tests for gramgrep.event_bus."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import asyncio
 
 import pytest
 
-from tg_mcp.event_bus import EventBus
-from tg_mcp.models import TgMcpError
+from gramgrep.event_bus import EventBus
+from gramgrep.models import GramgrepError
 
 
 async def _pub(
@@ -295,7 +295,7 @@ async def test_wait_kinds_filter_validation_and_settle_isolation() -> None:
 
     # Invalid/empty kinds fail fast with INVALID_ARGUMENT.
     for bad in ([], ["bogus"], "new", [123]):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await bus.wait(after_seq=0, kinds=bad, timeout_sec=0.1)  # type: ignore[arg-type]
         assert exc_info.value.code == "INVALID_ARGUMENT"
 

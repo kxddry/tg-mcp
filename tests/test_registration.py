@@ -9,9 +9,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from gramgrep import cli_setup, registration_t3
+from gramgrep import registration as reg
 from tests.test_cli_wizard import _setup_healthy_env
-from tg_mcp import cli_setup, registration_t3
-from tg_mcp import registration as reg
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def profile(tmp_path, monkeypatch):
             monkeypatch.delenv(name)
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         monkeypatch.setenv(name, str(home))
-    folder = home / ".config/tg-mcp"
+    folder = home / ".config/gramgrep"
     folder.mkdir(parents=True)
     env, *_ = _setup_healthy_env(folder)
     return env

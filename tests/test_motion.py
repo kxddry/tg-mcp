@@ -10,10 +10,10 @@ import pytest
 from PIL import Image, ImageChops
 from telethon.tl import types as t
 
+from gramgrep import motion
+from gramgrep.models import GramgrepError
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_tools import call_json, make_env
-from tg_mcp import motion
-from tg_mcp.models import TgMcpError
 
 pytestmark = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="requires ffmpeg and ffprobe"
@@ -145,5 +145,5 @@ async def test_probe_rejects_playlists_corrupt_data_and_embedded_urls(tmp_path):
         b"random",
     ):
         path.write_bytes(payload)
-        with pytest.raises(TgMcpError, match="corrupt"):
+        with pytest.raises(GramgrepError, match="corrupt"):
             await motion.probe(path)

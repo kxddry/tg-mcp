@@ -7,12 +7,12 @@ import httpx
 import pytest
 from telethon.tl import types as t
 
+from gramgrep.config import load_config
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.server import build_server
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_syncer import FakeRuntime
 from tests.test_tools import FakePool, FakeTelegramClient
-from tg_mcp.config import load_config
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.server import build_server
 
 ENV = {
     "TELEGRAM_API_ID": "1",

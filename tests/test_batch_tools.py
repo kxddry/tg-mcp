@@ -15,9 +15,8 @@ from mcp.types import TextContent
 from telethon import utils
 from telethon.tl import types
 
-from tests.test_tools import FakeSyncer, FakeTelegramClient, make_png_bytes
-from tg_mcp.audit import AuditLogger
-from tg_mcp.config import (
+from gramgrep.audit import AuditLogger
+from gramgrep.config import (
     AccountConfig,
     AppConfig,
     HttpConfig,
@@ -26,12 +25,12 @@ from tg_mcp.config import (
     TranscribeConfig,
     parse_exposed_tools,
 )
-from tg_mcp.event_bus import EventBus
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.models import CallTimer, TgMcpError
-from tg_mcp.security import ChatAccessPolicy, PathSandbox
-from tg_mcp.tools import (
+from gramgrep.event_bus import EventBus
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.mirror import MirrorStore
+from gramgrep.models import CallTimer, GramgrepError
+from gramgrep.security import ChatAccessPolicy, PathSandbox
+from gramgrep.tools import (
     chat_tools,
     message_tools,
     read_tools,
@@ -39,9 +38,10 @@ from tg_mcp.tools import (
     sql_tools,
     wait_tools,
 )
-from tg_mcp.tools.batch_tools import tg_batch_impl
-from tg_mcp.tools.context import AppContext
-from tg_mcp.tools.message_tools import tg_messages_impl
+from gramgrep.tools.batch_tools import tg_batch_impl
+from gramgrep.tools.context import AppContext
+from gramgrep.tools.message_tools import tg_messages_impl
+from tests.test_tools import FakeSyncer, FakeTelegramClient, make_png_bytes
 
 
 class MultiAccountFakePool:
@@ -56,7 +56,7 @@ class MultiAccountFakePool:
         if not account:
             return self.default_label
         if account not in self.clients:
-            raise TgMcpError("ACCOUNT_NOT_FOUND", f"Account '{account}' is not configured.")
+            raise GramgrepError("ACCOUNT_NOT_FOUND", f"Account '{account}' is not configured.")
         return account
 
     def iter_ready_runtimes(self) -> list[Any]:
@@ -106,7 +106,7 @@ class MultiAccountFakePool:
                 return client.entities[norm]
             if chat.lstrip("-").isdigit() and int(chat) in client.entities:
                 return client.entities[int(chat)]
-        raise TgMcpError("NOT_FOUND", f"Peer '{chat}' not found on account '{account}'.")
+        raise GramgrepError("NOT_FOUND", f"Peer '{chat}' not found on account '{account}'.")
 
     def account_statuses(self) -> list[dict[str, Any]]:
         return [
@@ -379,11 +379,11 @@ async def test_tg_messages_after_map_polling_and_validation(tmp_path: Path) -> N
     assert by_id == {101: [4, 5], 102: [13, 14]}
     assert resp["meta"]["returned"] == 4
 
-    with pytest.raises(TgMcpError) as exc_none:
+    with pytest.raises(GramgrepError) as exc_none:
         await tg_messages_impl(ctx, timer=CallTimer(20.0))
     assert exc_none.value.code == "INVALID_ARGUMENT"
 
-    with pytest.raises(TgMcpError) as exc_both:
+    with pytest.raises(GramgrepError) as exc_both:
         await tg_messages_impl(ctx, timer=CallTimer(20.0), chat=101, chats=[102])
     assert exc_both.value.code == "INVALID_ARGUMENT"
     ctx.mirror.close()
@@ -800,7 +800,7 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
         [{"id": "s1", "tool": "draft", "args": {"action": "clear", "chat": 101}}],
     ]
     for bad_steps in forbidden_cases:
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await tg_batch_impl(ctx, steps=bad_steps)
         assert exc_info.value.code == "BATCH_TOOL_FORBIDDEN"
 
@@ -808,7 +808,7 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     alice = _make_user(101, "Alice")
     clients["personal"].entities[101] = alice
     clients["personal"].messages_by_chat[101] = [_make_msg(1, 101, "download", sender=alice)]
-    with pytest.raises(TgMcpError) as exc_dyn:
+    with pytest.raises(GramgrepError) as exc_dyn:
         await tg_batch_impl(
             ctx,
             steps=[
@@ -825,17 +825,17 @@ async def test_tg_batch_forbids_write_download_recursion_sql_allowlist_and_caps(
     assert exc_dyn.value.code == "BATCH_TOOL_FORBIDDEN"
 
     # Step count limits: 0 and 9 must fail
-    with pytest.raises(TgMcpError) as exc_empty:
+    with pytest.raises(GramgrepError) as exc_empty:
         await tg_batch_impl(ctx, steps=[])
     assert exc_empty.value.code == "INVALID_ARGUMENT"
 
-    with pytest.raises(TgMcpError) as exc_too_many:
+    with pytest.raises(GramgrepError) as exc_too_many:
         await tg_batch_impl(ctx, steps=[{"id": f"s{i}", "tool": "health"} for i in range(9)])
     assert exc_too_many.value.code == "INVALID_ARGUMENT"
 
     # tg_sql automatically blocked when chat allowlist policy is enabled
     ctx_pol, _ = _make_multi_env(tmp_path / "pol", allowed_chats=("101",))
-    with pytest.raises(TgMcpError) as exc_sql:
+    with pytest.raises(GramgrepError) as exc_sql:
         await tg_batch_impl(
             ctx_pol,
             steps=[{"id": "q", "tool": "sql", "args": {"sql": "SELECT 1"}}],
@@ -973,7 +973,7 @@ async def test_batch_accepts_legacy_tg_prefix_and_custom_tool_prefix_aliases(tmp
 
     # Legacy prefixed forbidden tools remain forbidden.
     for forbidden in ("tg_send", "tg_watch", "tg_batch"):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await tg_batch_impl(ctx, steps=[{"id": "bad", "tool": forbidden}])
         assert exc_info.value.code == "BATCH_TOOL_FORBIDDEN"
 

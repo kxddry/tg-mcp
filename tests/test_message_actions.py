@@ -7,13 +7,13 @@ from telethon import errors
 from telethon.tl import functions as fn
 from telethon.tl import types as t
 
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.models import CallTimer, GramgrepError
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.tools.message_actions import tg_message_action_impl
 from tests.test_audit_fixes_read import _install_hooked_client
 from tests.test_mirror_metadata import rows
 from tests.test_tools import call_json, make_env
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.models import CallTimer, TgMcpError
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.tools.message_actions import tg_message_action_impl
 
 NOW = datetime.now(UTC)
 FORUM = -1000000000888
@@ -225,7 +225,7 @@ async def test_forward_flood_wait_stops_subsequent_writes(env):
 async def test_opt_in_and_batch_boundary(tmp_path):
     srv, ctx, _ = make_env(tmp_path, exposed_spec="read-only+send")
     assert "message_action" not in {t.name for t in await srv.list_tools()}
-    with pytest.raises(TgMcpError, match="disabled"):
+    with pytest.raises(GramgrepError, match="disabled"):
         await tg_message_action_impl(ctx, timer=CallTimer(None), action="pin", chat=10, msg_id=2)
     r = await call_json(
         srv,
@@ -262,7 +262,7 @@ async def test_confirmed_mutation_survives_local_projection_failure(env, monkeyp
     def fail_projection(*args, **kwargs):
         raise ValueError("private message text")
 
-    monkeypatch.setattr("tg_mcp.tools.message_actions.serialize_message", fail_projection)
+    monkeypatch.setattr("gramgrep.tools.message_actions.serialize_message", fail_projection)
     result = await call("edit", text="private message text")
     assert result["ok"] and len(requests) == 1
     assert "private message text" not in caplog.text

@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock
 import pytest
 from rich.console import Console
 
+from gramgrep import cli, cli_setup, cli_wizard
 from tests.test_cli_wizard import _FakeInitClient, _setup_healthy_env
-from tg_mcp import cli, cli_setup, cli_wizard
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def home(tmp_path, monkeypatch):
         if key.startswith(("TELEGRAM_", "TG_", "MCP_")):
             monkeypatch.delenv(key)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    return tmp_path / ".config/tg-mcp"
+    return tmp_path / ".config/gramgrep"
 
 
 def test_setup_resumes_without_a_tty(home, monkeypatch, capsys):
@@ -29,7 +29,7 @@ def test_setup_resumes_without_a_tty(home, monkeypatch, capsys):
     monkeypatch.setenv("FORCE_COLOR", "1")
     cli.main(["setup", "--client", "codex"])
     output = capsys.readouterr().out
-    assert "tg-mcp setup --client codex" in output and "\033" not in output
+    assert "gramgrep setup --client codex" in output and "\033" not in output
     assert not home.exists()
     login.assert_not_awaited()
 
@@ -54,10 +54,10 @@ def test_print_only_the_selected_client_on_rerun(home, monkeypatch, capsys, http
     server = snippet["mcpServers"]["telegram"]
     if http:
         assert server["type"] == "http" and "<YOUR_HTTP_TOKEN>" in server["headers"]["Authorization"]
-        assert "tg-mcp serve --transport http" in output
+        assert "gramgrep serve --transport http" in output
     else:
         assert server["type"] == "stdio" and server["args"][-1] == str(env.resolve())
-        assert "tg-mcp serve" not in output
+        assert "gramgrep serve" not in output
     assert (env.read_bytes(), session.read_bytes()) == snapshot
     login.assert_not_awaited()
 
@@ -74,12 +74,12 @@ def test_failed_checks_stop_before_client_setup(home, capsys, damage):
         cli.main(["setup"])
     output = capsys.readouterr().out
     assert exc.value.code == 1
-    assert "tg-mcp doctor --offline" in output and "Connect your client" not in output
+    assert "gramgrep doctor --offline" in output and "Connect your client" not in output
     assert "never_leak" not in output and "private_id" not in output
 
 
 def test_interactive_login_and_selection(home, monkeypatch):
-    from tg_mcp import registration_t3
+    from gramgrep import registration_t3
 
     answers = iter(["1234", "qr", "n", "invalid", "T3 Code", "n"])
     monkeypatch.setattr(
@@ -108,7 +108,7 @@ def test_setup_errors_are_safe_to_retry(home, capsys, monkeypatch, error, code):
     monkeypatch.setattr(cli_setup, "run_init", AsyncMock(side_effect=error))
     assert cli_setup.run_setup_cli([]) == code
     output = capsys.readouterr().out
-    assert "tg-mcp setup" in output and "secret_code_do_not_print" not in output
+    assert "gramgrep setup" in output and "secret_code_do_not_print" not in output
     assert not (home / ".env").exists()
 
 

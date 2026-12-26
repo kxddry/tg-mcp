@@ -1,4 +1,4 @@
-"""Unit tests for tg_mcp.syncer.MirrorSyncer."""
+"""Unit tests for gramgrep.syncer.MirrorSyncer."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ import pytest
 from telethon import events
 from telethon.tl import types
 
-from tg_mcp.config import AccountConfig, MirrorConfig
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.sql_guard import execute_readonly_sql
-from tg_mcp.syncer import MirrorSyncer
+from gramgrep.config import AccountConfig, MirrorConfig
+from gramgrep.mirror import MirrorStore
+from gramgrep.models import GramgrepError
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.sql_guard import execute_readonly_sql
+from gramgrep.syncer import MirrorSyncer
 
 
 class FakeFloodWaitError(Exception):
@@ -55,7 +55,7 @@ class FakeFloodGate:
     ) -> None:
         self.calls.append((account, category, peer_key))
         if self._fail_on_call is not None and len(self.calls) >= self._fail_on_call:
-            raise TgMcpError("RATE_LIMITED", "Budget exhausted", retry_after_sec=12.0)
+            raise GramgrepError("RATE_LIMITED", "Budget exhausted", retry_after_sec=12.0)
 
     def record_flood_wait(self, account: str, category: str, seconds: float) -> None:
         self.flood_waits.append((account, category, seconds))
@@ -99,7 +99,7 @@ class FakeClient:
         limit: int | None = None,
         reply_to: int | None = None,
     ):
-        from tg_mcp.tools.serializers import entity_id as _entity_id
+        from gramgrep.tools.serializers import entity_id as _entity_id
 
         cid = _entity_id(entity)
         if cid is None:
@@ -145,7 +145,7 @@ class FakePool:
         for rt in self._runtimes:
             if rt.config.label == account:
                 return rt.config.label, rt.client
-        raise TgMcpError("ACCOUNT_NOT_READY", f"Unknown account {account}")
+        raise GramgrepError("ACCOUNT_NOT_READY", f"Unknown account {account}")
 
     async def resolve_peer(self, client: Any, account: str, chat_id: int) -> int:
         del client
@@ -470,7 +470,7 @@ async def test_sync_chat_on_demand_policy_and_topics(tmp_path: Path) -> None:
         syncer = MirrorSyncer(pool, store, FakeBus(), FakeFloodGate(), policy, _make_config(db_path))
 
         # Disallowed chat raises CHAT_ACCESS_DENIED
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await syncer.sync_chat("main", 999999)
         assert exc_info.value.code == "CHAT_ACCESS_DENIED"
 
@@ -645,8 +645,8 @@ async def test_syncer_handles_three_tuple_ensure_connected_and_real_bus_and_floo
     tmp_path: Path,
 ) -> None:
     """Verify compatibility with ClientPool's 3-tuple ensure_connected, real EventBus, and real FloodGate."""
-    from tg_mcp.event_bus import EventBus
-    from tg_mcp.floodgate import FloodGate
+    from gramgrep.event_bus import EventBus
+    from gramgrep.floodgate import FloodGate
 
     db_path = tmp_path / "integ.sqlite3"
     now = datetime.now(UTC)
@@ -980,8 +980,8 @@ async def test_syncer_registers_with_pool_for_late_recovery_and_offloads_mirror_
 ) -> None:
     import threading
 
-    from tg_mcp.clients import ClientPool
-    from tg_mcp.config import AppConfig, HttpConfig, SecurityConfig, TranscribeConfig
+    from gramgrep.clients import ClientPool
+    from gramgrep.config import AppConfig, HttpConfig, SecurityConfig, TranscribeConfig
 
     db_path = tmp_path / "thread_pool.sqlite3"
     now = datetime.now(UTC)
@@ -1101,7 +1101,7 @@ async def test_syncer_registers_with_pool_for_late_recovery_and_offloads_mirror_
 
 
 def test_global_mute_tristate_and_3level_topic_chain() -> None:
-    from tg_mcp.tools.serializers import (
+    from gramgrep.tools.serializers import (
         is_dialog_muted,
         notify_category_for_chat_type,
         resolve_is_muted,
@@ -1240,7 +1240,7 @@ def test_global_mute_tristate_and_3level_topic_chain() -> None:
 
 
 def test_forum_topic_and_reply_extraction_and_rich_message_serialization() -> None:
-    from tg_mcp.tools.serializers import (
+    from gramgrep.tools.serializers import (
         extract_media_info,
         extract_reply_to,
         extract_topic_and_reply,
@@ -2149,7 +2149,7 @@ async def test_live_raw_updates_read_unread_mark_draft_and_notify(tmp_path: Path
 
 
 async def test_live_reaction_events_diff_direction_and_policy(tmp_path: Path) -> None:
-    from tg_mcp.tools.serializers import mark_channel_id
+    from gramgrep.tools.serializers import mark_channel_id
 
     db_path = tmp_path / "mirror.sqlite3"
     with MirrorStore(db_path) as store:

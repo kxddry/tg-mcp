@@ -14,9 +14,8 @@ from telethon import errors as tl_errors
 from telethon import utils as tl_utils
 from telethon.tl import functions, types
 
-from tests.test_tools import FakeTelegramClient, call_json, make_env
-from tg_mcp.clients import ClientPool
-from tg_mcp.config import (
+from gramgrep.clients import ClientPool
+from gramgrep.config import (
     AccountConfig,
     AppConfig,
     HttpConfig,
@@ -25,11 +24,11 @@ from tg_mcp.config import (
     TranscribeConfig,
     parse_exposed_tools,
 )
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.models import CallTimer, TgMcpError
-from tg_mcp.tools.read_tools import tg_chats_impl, tg_messages_impl, tg_sql_impl
-from tg_mcp.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions
-from tg_mcp.tools.serializers import (
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.models import CallTimer, GramgrepError
+from gramgrep.tools.read_tools import tg_chats_impl, tg_messages_impl, tg_sql_impl
+from gramgrep.tools.registry import SERVER_INSTRUCTIONS, build_server_instructions
+from gramgrep.tools.serializers import (
     chat_to_mirror_row,
     entity_id,
     extract_topic_id,
@@ -41,6 +40,7 @@ from tg_mcp.tools.serializers import (
     serialize_stats,
     serialize_user,
 )
+from tests.test_tools import FakeTelegramClient, call_json, make_env
 
 
 class _HookedClient(FakeTelegramClient):
@@ -1003,7 +1003,7 @@ async def test_registry_allowlist_hides_tg_sql_literal_enums_and_instructions(tm
     srv_allow, ctx_allow, _ = make_env(tmp_path / "allow", allowed_chats=("101",))
     allow_names = {t.name for t in await srv_allow.list_tools()}
     assert "sql" not in allow_names
-    with pytest.raises(TgMcpError) as exc:
+    with pytest.raises(GramgrepError) as exc:
         await tg_sql_impl(ctx_allow, timer=CallTimer(10.0), sql="SELECT 1")
     assert exc.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
     ctx_allow.mirror.close()
@@ -1304,13 +1304,13 @@ async def test_no_double_resolve_charge_username_lookup_and_warm_peer(tmp_path: 
 async def test_strict_include_validation_rejects_typos(tmp_path: Path) -> None:
     srv, ctx, _ = make_env(tmp_path)
 
-    with pytest.raises(TgMcpError) as exc_chats:
+    with pytest.raises(GramgrepError) as exc_chats:
         await tg_chats_impl(ctx, timer=CallTimer(10.0), include=["topic"])
     assert exc_chats.value.code == "INVALID_ARGUMENT"
     assert "topics" in exc_chats.value.message
     assert "folders" in exc_chats.value.message
 
-    with pytest.raises(TgMcpError) as exc_msgs:
+    with pytest.raises(GramgrepError) as exc_msgs:
         await tg_messages_impl(ctx, timer=CallTimer(10.0), chat=101, include=["reaction"])
     assert exc_msgs.value.code == "INVALID_ARGUMENT"
     assert "reactions" in exc_msgs.value.message
@@ -2141,7 +2141,7 @@ async def test_tg_messages_general_topic_around_id_after_id_from_user_mirror_tra
     assert chat_meta["synced_messages_count"] == 7
     assert chat_meta["oldest_synced_msg_id"] == 11
     # Verify scheduled message 999 was NOT written to mirror
-    from tg_mcp.sql_guard import execute_readonly_sql
+    from gramgrep.sql_guard import execute_readonly_sql
 
     sched_check = execute_readonly_sql(
         ctx.config.mirror.db_path, "SELECT msg_id FROM messages WHERE msg_id = 999"

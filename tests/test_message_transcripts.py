@@ -7,12 +7,12 @@ from telethon import errors, events
 from telethon.tl import functions
 from telethon.tl import types as t
 
+from gramgrep.config import load_config
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.tools import message_transcripts
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_auto_stt import ENV
 from tests.test_tools import FakeTelegramClient, call_json, make_env
-from tg_mcp.config import load_config
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.tools import message_transcripts
 
 
 def voice(mid, cid=101):

@@ -5,6 +5,9 @@ from dataclasses import replace
 import httpx
 from telethon.tl import functions
 
+from gramgrep.config import WebhookSettings
+from gramgrep.server import build_server
+from gramgrep.transport import create_http_app
 from tests.test_e2e_server import (
     BASE_URL,
     MCP_HEADERS,
@@ -14,9 +17,6 @@ from tests.test_e2e_server import (
     read_audit_lines,
     wait_for_boot_sync,
 )
-from tg_mcp.config import WebhookSettings
-from tg_mcp.server import build_server
-from tg_mcp.transport import create_http_app
 
 
 async def test_alias_pin_unread_and_watch_lifecycle(tmp_path):

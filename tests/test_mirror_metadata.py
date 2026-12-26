@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 from telethon.tl import types as t
 
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.tools.serializers import message_to_mirror_row, serialize_message
+from gramgrep.mirror import MirrorStore
+from gramgrep.tools.serializers import message_to_mirror_row, serialize_message
 
 NOW = datetime.now(UTC)
 

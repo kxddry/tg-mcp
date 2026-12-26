@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from telethon.tl import types as t
 
-from tg_mcp.tools.serializers import (
+from gramgrep.tools.serializers import (
     extract_links,
     extract_media_info,
     serialize_chat,

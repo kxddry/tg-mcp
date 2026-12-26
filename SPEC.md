@@ -1,4 +1,4 @@
-# tg-mcp architecture and contracts (1.5)
+# Gramgrep architecture and contracts (1.5)
 
 The server connects one MCP client environment to one or more Telegram user sessions. Live reads answer questions about current state. SQLite + FTS5 supports local joins and repeated searches. A small declarative batch language moves filtering and projection to the server. Python checks permissions at registration and again during execution.
 
@@ -19,7 +19,7 @@ The design draws on [Unhobbling agent harnesses](https://claude.dev/blog/unhobbl
 
 `TG_UPDATE_CHECK` accepts `manual` (default), `daily` and `off`. Daily mode starts one cancellable task for startup and 24-hour checks. `updates.py` chooses the highest stable `vMAJOR.MINOR.PATCH` among the first 100 repository tags. It validates the 40-character commit ID and constructs its own links. Concurrent requests share a one-hour success cache or a five-minute failure cache per process. Completed checks publish a health resource update. Failures report `unavailable` without invalidating the rest of health.
 
-`tg-mcp update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` verifies the commit for a newer stable tag, installs it with uv and checks the resulting version on Windows, macOS and Linux. For a single local HTTP instance it coordinates graceful shutdown and offers to relaunch the verified installation. `tg-mcp stop` requests the same shutdown. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
+`gramgrep update` checks from the CLI independently of server settings. `--changelog` works offline. `--apply` verifies the commit for a newer stable tag, installs it with uv and checks the resulting version on Windows, macOS and Linux. For a single local HTTP instance it coordinates graceful shutdown and offers to relaunch the verified installation. `gramgrep stop` requests the same shutdown. See the [operator guide](docs/updating.md) for the status values, supported installations, migration and rollback.
 
 ## Capabilities
 
@@ -145,4 +145,4 @@ One local media decode or document preview runs at a time per server context. A 
 
 ## Verification
 
-Run the checks in [Development](README.md#development). The source distribution includes tests, the environment template, specifications and the dependency lockfile. `tg-mcp doctor --offline` checks file separation and SQLite store identity without migrating either database. Tests use temporary SQLite files, Telethon constructors, injected clients and mock HTTP transports. Video tests use locally generated media when FFmpeg is installed. No session credentials or live Telegram writes are needed.
+Run the checks in [Development](README.md#development). The source distribution includes tests, the environment template, specifications and the dependency lockfile. `gramgrep doctor --offline` checks file separation and SQLite store identity without migrating either database. Tests use temporary SQLite files, Telethon constructors, injected clients and mock HTTP transports. Video tests use locally generated media when FFmpeg is installed. No session credentials or live Telegram writes are needed.

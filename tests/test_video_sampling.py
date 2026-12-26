@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from tg_mcp import motion
-from tg_mcp.models import TgMcpError
-from tg_mcp.motion_selection import Inspection, candidates, overview_size, uniform
+from gramgrep import motion
+from gramgrep.models import GramgrepError
+from gramgrep.motion_selection import Inspection, candidates, overview_size, uniform
 
 video_tools = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg and ffprobe"
@@ -163,6 +163,6 @@ async def test_high_resolution_still_does_not_add_a_footer(tmp_path, size, expec
     ],
 )
 def test_bad_intervals(fields):
-    with pytest.raises(TgMcpError) as err:
+    with pytest.raises(GramgrepError) as err:
         Inspection(**fields).bounds(10.0)
     assert err.value.code == "INVALID_ARGUMENT"

@@ -1,4 +1,4 @@
-"""Comprehensive tests for persistent webhook watches (tg_mcp.webhooks and tg_mcp.tools.watch_tools)."""
+"""Comprehensive tests for persistent webhook watches (gramgrep.webhooks and gramgrep.tools.watch_tools)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ import httpx
 import pytest
 from telethon.tl import types
 
-from tg_mcp.audit import AuditLogger
-from tg_mcp.config import (
+from gramgrep.audit import AuditLogger
+from gramgrep.config import (
     ALL_TOOLS,
     AccountConfig,
     AppConfig,
@@ -28,13 +28,13 @@ from tg_mcp.config import (
     SecurityConfig,
     TranscribeConfig,
 )
-from tg_mcp.event_bus import EventBus
-from tg_mcp.floodgate import FloodGate
-from tg_mcp.models import CallTimer, EventRecord, TgMcpError
-from tg_mcp.security import ChatAccessPolicy, PathSandbox
-from tg_mcp.tools.context import AppContext
-from tg_mcp.tools.watch_tools import tg_watch_impl
-from tg_mcp.webhooks import (
+from gramgrep.event_bus import EventBus
+from gramgrep.floodgate import FloodGate
+from gramgrep.models import CallTimer, EventRecord, GramgrepError
+from gramgrep.security import ChatAccessPolicy, PathSandbox
+from gramgrep.tools.context import AppContext
+from gramgrep.tools.watch_tools import tg_watch_impl
+from gramgrep.webhooks import (
     WatchStore,
     WebhookConfig,
     WebhookDispatcher,
@@ -105,7 +105,7 @@ class _FakePool:
             return "personal"
         label = account.strip().lower()
         if label not in {"personal", "agency"}:
-            raise TgMcpError("UNKNOWN_ACCOUNT", f"Unknown account '{account}'.")
+            raise GramgrepError("UNKNOWN_ACCOUNT", f"Unknown account '{account}'.")
         return label
 
     async def ensure_connected(self, account: str | None = None) -> tuple[str, Any, Any]:
@@ -123,7 +123,7 @@ class _FakePool:
             return self._peers[key]
         if chat in self._peers:
             return self._peers[chat]
-        raise TgMcpError("NOT_FOUND", f"Peer '{chat}' not found.")
+        raise GramgrepError("NOT_FOUND", f"Peer '{chat}' not found.")
 
 
 def _make_ctx(
@@ -257,13 +257,13 @@ def test_validate_webhook_url_ssrf_blocks(
 ) -> None:
     cfg = WebhookConfig(db_path=tmp_path / "watches.sqlite3", allowed_hosts=allowed_hosts)
     resolver = (lambda _h: resolver_ips) if resolver_ips is not None else None
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         validate_webhook_url(bad_url, cfg, resolver=resolver)
 
 
 def test_validate_webhook_url_disallows_http_loopback_when_disabled(tmp_path: Path) -> None:
     cfg = WebhookConfig(db_path=tmp_path / "watches.sqlite3", allow_http_loopback=False)
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         validate_webhook_url("http://127.0.0.1:8765/hook", cfg)
     assert validate_webhook_url("https://127.0.0.1:8765/hook", cfg) == "https://127.0.0.1:8765/hook"
 
@@ -338,14 +338,14 @@ def test_watch_store_persistence_and_redaction(tmp_path: Path) -> None:
     assert store2.stats()["active"] == 1
 
     # Enforce max_watches
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         store2.create_watch(webhook_url="http://127.0.0.1:3773/hook", max_watches=1)
     assert exc_info.value.code == "MAX_WATCHES_REACHED"
 
     # Reject overly long contains and catastrophic regex
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         store2.create_watch(webhook_url="http://127.0.0.1:3773/hook", contains="a" * 201)
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         store2.create_watch(webhook_url="http://127.0.0.1:3773/hook", contains="/(a+)+/")
 
     assert store2.delete_watch(created["id"]) is True
@@ -421,11 +421,11 @@ async def test_dispatcher_burst_coalescing_and_hmac_signature(tmp_path: Path) ->
 
     # Verify HMAC-SHA256 signature headers match exact transmitted bytes
     expected_sig = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    assert req.headers["X-TG-MCP-Signature"] == expected_sig
+    assert req.headers["X-GRAMGREP-Signature"] == expected_sig
     assert req.headers["X-Webhook-Signature"] == expected_sig
-    assert req.headers["X-TG-MCP-Event"] == "telegram.messages"
-    assert req.headers["X-TG-MCP-Watch-Id"] == watch["id"]
-    assert req.headers["X-TG-MCP-Replay-Key"] == payload["replay_key"]
+    assert req.headers["X-GRAMGREP-Event"] == "telegram.messages"
+    assert req.headers["X-GRAMGREP-Watch-Id"] == watch["id"]
+    assert req.headers["X-GRAMGREP-Replay-Key"] == payload["replay_key"]
 
     # one_shot=True auto-disabled after firing
     updated = store.get_watch(watch["id"])
@@ -775,7 +775,7 @@ async def test_dispatcher_stop_cancels_pending_debounce_timers(tmp_path: Path) -
 
 async def test_tg_watch_impl_disabled_raises(tmp_path: Path) -> None:
     ctx = _make_ctx(tmp_path, dispatcher=None)
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await tg_watch_impl(ctx, action="list")
     assert exc_info.value.code == "WEBHOOKS_DISABLED"
 
@@ -815,7 +815,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     raw_url = f"http://127.0.0.1:3773/webhooks/{raw_url_token}?api_key=leakme"
 
     # Policy denies disallowed chat on create
-    with pytest.raises(TgMcpError) as denied_exc:
+    with pytest.raises(GramgrepError) as denied_exc:
         await tg_watch_impl(
             ctx,
             action="create",
@@ -825,7 +825,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     assert denied_exc.value.code == "CHAT_ACCESS_DENIED"
 
     # SSRF URL rejected on create
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         await tg_watch_impl(
             ctx,
             action="create",
@@ -892,7 +892,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     expected_test_sig = (
         "sha256=" + hmac.new(raw_secret.encode("utf-8"), t_req.content, hashlib.sha256).hexdigest()
     )
-    assert t_req.headers["X-TG-MCP-Signature"] == expected_test_sig
+    assert t_req.headers["X-GRAMGREP-Signature"] == expected_test_sig
     assert t_req.headers["X-Webhook-Signature"] == expected_test_sig
 
     # Confirm one_shot watch is STILL enabled with fired_count == 0 after test
@@ -908,7 +908,7 @@ async def test_tg_watch_impl_full_lifecycle_and_no_secret_leaks(tmp_path: Path) 
     assert del_resp["data"] == {"deleted": True, "watch_id": watch_id}
 
     # Second delete raises WATCH_NOT_FOUND
-    with pytest.raises(TgMcpError) as not_found:
+    with pytest.raises(GramgrepError) as not_found:
         await tg_watch_impl(ctx, action="delete", watch_id=watch_id)
     assert not_found.value.code == "WATCH_NOT_FOUND"
 
@@ -1146,7 +1146,7 @@ async def test_watch_kinds_validation_migration_and_edit_delete_dispatch(tmp_pat
 
     # Validation & normalization
     for bad_kinds in ([], ["unknown"], "new", [123]):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             store.create_watch(
                 webhook_url="http://127.0.0.1:3773/bad",
                 kinds=bad_kinds,  # type: ignore[arg-type]
@@ -1240,7 +1240,7 @@ async def test_persisted_selector_is_rechecked_and_audit_required_before_post(tm
     assert [r["id"] for r in response["data"]["watches"]] == [active["id"]]
     assert "secret" not in response["data"]["watches"][0]["webhook_url_redacted"]
     for action in ("delete", "test"):
-        with pytest.raises(TgMcpError, match="restricted"):
+        with pytest.raises(GramgrepError, match="restricted"):
             await tg_watch_impl(ctx, action=action, watch_id=foreign["id"])
 
     def broken(**kwargs):
@@ -1248,7 +1248,7 @@ async def test_persisted_selector_is_rechecked_and_audit_required_before_post(tm
 
     monkeypatch.setattr(audit, "log", broken)
     for action in ("create", "test", "delete"):
-        with pytest.raises(TgMcpError) as err:
+        with pytest.raises(GramgrepError) as err:
             await tg_watch_impl(ctx, action=action, webhook_url=url, watch_id=active["id"])
         assert err.value.code == "AUDIT_UNAVAILABLE"
     await dispatcher._deliver_batch(active["id"], [_make_event(chat_id=1001, topic_id=7)])
@@ -1264,11 +1264,11 @@ async def test_watch_failed_mutations_have_redacted_audit_outcomes(tmp_path, mon
     dispatcher = WebhookDispatcher(store=store, config=cfg, policy=ChatAccessPolicy(()), audit=audit)
     ctx = _make_ctx(tmp_path, dispatcher=dispatcher)
     url = "http://127.0.0.1:4123/secret-path"
-    with pytest.raises(TgMcpError, match="ttl_sec"):
+    with pytest.raises(GramgrepError, match="ttl_sec"):
         await tg_watch_impl(ctx, action="create", webhook_url=url, ttl_sec=-1, secret="token-value")
     row = store.create_watch(webhook_url=url, hmac_secret="token-value")
     monkeypatch.setattr(store, "delete_watch", lambda _: False)
-    with pytest.raises(TgMcpError, match="does not exist"):
+    with pytest.raises(GramgrepError, match="does not exist"):
         await tg_watch_impl(ctx, action="delete", watch_id=row["id"])
     assert store.get_watch(row["id"])["enabled"]
     audit_text = audit.path.read_text()

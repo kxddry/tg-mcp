@@ -13,13 +13,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.subscriptions import ResourceUpdated
 from packaging.version import Version
 
+from gramgrep import __version__, updates
+from gramgrep.config import load_config
+from gramgrep.server import build_server
+from gramgrep.transport import create_http_app
+from gramgrep.updates import Release, UpdateChecker
 from tests.test_e2e_server import RealisticFakeTelegramClient, make_e2e_config
 from tests.test_tools import call_json, make_env
-from tg_mcp import __version__, updates
-from tg_mcp.config import load_config
-from tg_mcp.server import build_server
-from tg_mcp.transport import create_http_app
-from tg_mcp.updates import Release, UpdateChecker
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "6a" * 20
@@ -33,7 +33,7 @@ def test_packaged_notes_match_current_release():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert project["version"] == __version__
     notes = updates.changelog()
-    assert notes == (ROOT / "tg_mcp/CHANGELOG.md").read_text(encoding="utf-8")
+    assert notes == (ROOT / "gramgrep/CHANGELOG.md").read_text(encoding="utf-8")
     assert notes.split("\n## ", 1)[1].startswith(__version__ + " (")
 
 
@@ -125,12 +125,12 @@ async def test_manual_check_is_bounded_coalesced_and_does_not_send_credentials(t
             info = result["data"]["updates"]
             assert info["status"] == "available"
             assert info["latest"] == "77.0.0" and info["current"] == __version__
-            assert info["changelog_url"] == f"https://github.com/kxddry/tg-mcp/blob/{SHA}/CHANGELOG.md"
+            assert info["changelog_url"] == f"https://github.com/kxddry/gramgrep/blob/{SHA}/CHANGELOG.md"
             assert "untrusted" not in json.dumps(info) and "invalid.local" not in json.dumps(info)
         assert len(requests) == 1
         request = requests[0]
         assert request.method == "GET" and not request.content
-        assert str(request.url) == "https://api.github.com/repos/kxddry/tg-mcp/tags?per_page=100"
+        assert str(request.url) == "https://api.github.com/repos/kxddry/gramgrep/tags?per_page=100"
         assert "authorization" not in request.headers and "cookie" not in request.headers
         assert "test-token" not in str(request.headers) and "fake-session-string" not in str(request.headers)
         ctx.subscriptions.publish.assert_awaited_once_with(ResourceUpdated("telegram://health"))

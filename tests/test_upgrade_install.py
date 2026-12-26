@@ -15,16 +15,16 @@ from threading import Thread
 import httpx
 import pytest
 
-from tg_mcp.updates import REPOSITORY
+from gramgrep.updates import REPOSITORY
 
 PROJECT = """\
 [project]
-name = "tg-mcp"
+name = "gramgrep"
 version = "{version}"
 requires-python = ">=3.13"
 
 [project.scripts]
-tg-mcp = "tg_mcp.cli:main"
+gramgrep = "gramgrep.cli:main"
 
 [build-system]
 requires = ["uv_build"]
@@ -43,7 +43,7 @@ from pathlib import Path
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from tg_mcp import __version__
+from gramgrep import __version__
 
 def create_http_app(cfg, http):
     @asynccontextmanager
@@ -131,9 +131,9 @@ def test_upgrade_running_launcher(tmp_path, launcher, unused_tcp_port):
             )
         return result.stdout.decode("utf-8").strip()
 
-    package = source / "tg_mcp"
+    package = source / "gramgrep"
     shutil.copytree(
-        Path(__file__).parents[1] / "tg_mcp", package, ignore=shutil.ignore_patterns("__pycache__")
+        Path(__file__).parents[1] / "gramgrep", package, ignore=shutil.ignore_patterns("__pycache__")
     )
     if launcher in {"http", "uv-tool"}:
         (package / "server.py").write_text("def build_server(cfg): return cfg, None\n")
@@ -180,9 +180,9 @@ async def fetch_latest():
         run("git", "clone", "--no-tags", source.as_uri(), work)
         run("uv", "sync", "--locked", cwd=work)
         bin_dir = work / ".venv" / ("Scripts" if os.name == "nt" else "bin")
-    executable = bin_dir / ("tg-mcp.exe" if os.name == "nt" else "tg-mcp")
-    entry = tools / "tg-mcp/Scripts/tg-mcp.exe" if launcher == "private" else executable
-    assert run(entry, "--version", cwd=work) == "tg-mcp 1.0.0"
+    executable = bin_dir / ("gramgrep.exe" if os.name == "nt" else "gramgrep")
+    entry = tools / "gramgrep/Scripts/gramgrep.exe" if launcher == "private" else executable
+    assert run(entry, "--version", cwd=work) == "gramgrep 1.0.0"
     # Different lengths avoid timestamp-based .pyc reuse on a sub-second fast-forward.
     target = commit("20.0.0")
     run("git", "tag", "--no-sign", "v20.0.0")
@@ -194,12 +194,12 @@ async def fetch_latest():
         report = json.loads(run(entry, "update", "--apply", "--json", cwd=work))
     assert report["status"] == "updated" and report["installation"] == kind
     assert report["commit"] == target and report["current"] == "20.0.0"
-    assert run(executable, "--version", cwd=work) == "tg-mcp 20.0.0"
+    assert run(executable, "--version", cwd=work) == "gramgrep 20.0.0"
     assert (work / ".env").read_text() == "private"
     if kind == "git":
         assert run("git", "rev-parse", "HEAD", cwd=work) == target
     else:
-        receipt = tomllib.loads((tools / "tg-mcp/uv-receipt.toml").read_text(encoding="utf-8"))
+        receipt = tomllib.loads((tools / "gramgrep/uv-receipt.toml").read_text(encoding="utf-8"))
         assert receipt["tool"]["requirements"][0]["git"].endswith(f"?rev={target}")
         if launcher == "uv-tool":
             _installer_round_trip(source, work, env, run, executable, unused_tcp_port)
@@ -219,7 +219,7 @@ def _installer_round_trip(source, home, env, run, executable, port):
     env.update(HOME=str(home), USERPROFILE=str(home), UV_PYTHON_INSTALL_DIR=python_dir)
     binaries = Path(sys.base_prefix) if windows else Path(sys.base_prefix) / "bin"
     env["PATH"] = os.pathsep.join((str(binaries), env["PATH"]))
-    config = home / ".config/tg-mcp"
+    config = home / ".config/gramgrep"
     config.mkdir(parents=True)
     (config / ".env").write_text(
         "TELEGRAM_API_ID=1\nTELEGRAM_API_HASH=test\nTELEGRAM_SESSION_NAME=personal\n"
@@ -259,7 +259,7 @@ def _installer_round_trip(source, home, env, run, executable, port):
     public = home / "public"
     (public / "archive").mkdir(parents=True)
     archive = public / "archive" / f"{commit}.tar.gz"
-    run("git", "archive", "--prefix=tg-mcp/", "-o", archive, commit)
+    run("git", "archive", "--prefix=gramgrep/", "-o", archive, commit)
     tags = [{"name": "v20.0.0", "commit": {"sha": commit}}]
     (public / "tags.json").write_text(json.dumps(tags))
     handler = partial(SimpleHTTPRequestHandler, directory=public)
@@ -268,7 +268,7 @@ def _installer_round_trip(source, home, env, run, executable, port):
         local.write_text(
             script.read_text(encoding="utf-8")
             .replace(REPOSITORY, origin)
-            .replace("https://api.github.com/repos/kxddry/tg-mcp/tags", origin + "/tags.json")
+            .replace("https://api.github.com/repos/kxddry/gramgrep/tags", origin + "/tags.json")
             .replace("--proto '=https'", "--proto '=http'"),
             encoding="utf-8",
         )
@@ -281,6 +281,6 @@ def _installer_round_trip(source, home, env, run, executable, port):
         finally:
             httpd.shutdown()
             thread.join()
-    assert "Verified tg-mcp 20.0.0" in output and "## T3 Code" in output
+    assert "Verified gramgrep 20.0.0" in output and "## T3 Code" in output
     assert "## Cursor" not in output and session.read_bytes() == b"keep"
-    assert "Keeping tg-mcp 20.0.0" in installer("-NoSetup" if windows else "--no-setup")
+    assert "Keeping gramgrep 20.0.0" in installer("-NoSetup" if windows else "--no-setup")

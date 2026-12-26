@@ -4,10 +4,10 @@ import zipfile
 import pytest
 from telethon.tl import types as t
 
+from gramgrep.documents import TEXT_LIMIT, inspect_archive
+from gramgrep.models import GramgrepError
 from tests.test_audit_fixes_media_write import _make_doc_msg
 from tests.test_tools import call_json, make_env
-from tg_mcp.documents import TEXT_LIMIT, inspect_archive
-from tg_mcp.models import TgMcpError
 
 
 def archive(parts):
@@ -120,7 +120,7 @@ async def test_zip_lists_only_and_enforces_member_output_cap(inspect_file, tmp_p
 def test_reject_expansion_and_bound_decoded_text(tmp_path):
     path = tmp_path / "sample.docx"
     path.write_bytes(archive({"word/document.xml": "<t>" + "0" * 250000 + "</t>"}))
-    with pytest.raises(TgMcpError) as e:
+    with pytest.raises(GramgrepError) as e:
         inspect_archive(path, "docx")
     assert e.value.code == "ARCHIVE_LIMIT"
     path.write_bytes(
@@ -129,6 +129,6 @@ def test_reject_expansion_and_bound_decoded_text(tmp_path):
     result, truncated = inspect_archive(path, "docx")
     assert truncated and len(result["text"].encode()) <= TEXT_LIMIT
     path.write_bytes(archive({str(i): "" for i in range(4097)}))
-    with pytest.raises(TgMcpError) as e:
+    with pytest.raises(GramgrepError) as e:
         inspect_archive(path, "zip")
     assert e.value.code == "ARCHIVE_LIMIT"

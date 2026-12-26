@@ -1,29 +1,31 @@
-# tg-mcp
+# Gramgrep
 
-> Self-hosted Telegram MCP server for AI agents. Search and read chats, forum topics and attachments across multiple accounts with a local SQLite FTS5 mirror and token-saving batch reads. Read-only by default.
+> grep your Telegram. Gramgrep is a self-hosted Telegram MCP server for AI agents: search chats, forum topics, voice-note transcripts, video frames and documents across accounts with a local SQLite FTS5 mirror and token-saving batch reads. Read-only by default.
 
-Repository: https://github.com/kxddry/tg-mcp (MIT license, Python 3.13+). This is the self-hosted Python/Telethon server, unrelated to hosted or bot-based projects using the name `tg-mcp`.
+- Website: https://ivakudry.me/gramgrep
+- Source: https://github.com/kxddry/gramgrep (MIT license, Python 3.13+)
+- Formerly published as `tg-mcp` (v1.x). Gramgrep 2.0 is the renamed project.
 
 ## Docs
 
-- [README](https://github.com/kxddry/tg-mcp/blob/main/README.md): one-command install on macOS, Linux and Windows, client setup and permissions.
-- [Tool guide](https://github.com/kxddry/tg-mcp/blob/main/docs/guide.md): read tools, media inspection, SQL mirror queries and opt-in actions.
-- [Deployment](https://github.com/kxddry/tg-mcp/blob/main/docs/deployment.md): stdio, Streamable HTTP, systemd and Docker.
-- [Security](https://github.com/kxddry/tg-mcp/blob/main/SECURITY.md): permissions, chat allowlists, sandboxing and retention.
-- [Benchmark](https://github.com/kxddry/tg-mcp/blob/main/benchmarks/README.md): token cost and tool discovery compared with other Telegram MCP servers.
-- [Changelog](https://github.com/kxddry/tg-mcp/blob/main/CHANGELOG.md): release notes and upgrade details.
+- [README](https://github.com/kxddry/gramgrep/blob/main/README.md): one-command install on macOS, Linux and Windows, client setup and permissions.
+- [Tool guide](https://github.com/kxddry/gramgrep/blob/main/docs/guide.md): read tools, media inspection, SQL mirror queries and opt-in actions.
+- [Deployment](https://github.com/kxddry/gramgrep/blob/main/docs/deployment.md): stdio, Streamable HTTP, systemd and Docker.
+- [Security](https://github.com/kxddry/gramgrep/blob/main/SECURITY.md): permissions, chat allowlists, sandboxing and retention.
+- [Benchmark](https://github.com/kxddry/gramgrep/blob/main/benchmarks/README.md): token cost and tool discovery compared with other Telegram MCP servers.
+- [Changelog](https://github.com/kxddry/gramgrep/blob/main/CHANGELOG.md): release notes and upgrade details.
 
 ## Facts
 
-- Clients: Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and any MCP-compatible client. The installer registers 28 add-mcp clients and supports T3 Code directly; `tg-mcp config` prints snippets.
-- Setup: one command installs tg-mcp, starts Telegram sign-in and registers the `telegram` MCP server. The launcher is installed to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) without editing shell profiles.
+- Clients: Claude Code, Claude Desktop, Cursor, Codex, OpenCode, T3 Code, VS Code and any MCP-compatible client. The installer registers 28 add-mcp clients and supports T3 Code directly; `gramgrep config` prints snippets.
+- Setup: one command installs Gramgrep, starts Telegram sign-in and registers the `telegram` MCP server. The launcher is installed to `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) without editing shell profiles.
 - Auth: personal Telegram account over MTProto with Telethon, not a bot and no BotFather token. Requires an API ID and hash from https://my.telegram.org/apps.
 - Transport: stdio or Streamable HTTP. Multiple Telegram accounts are supported; each session needs one owner process.
 - Tools: 9 read-only tools by default (`sql`, `chats`, `messages`, `search`, `people`, `media`, `wait`, `batch`, `health`). `draft`, `send`, `message_action`, `triage` and `watch` require explicit opt-in through `TELEGRAM_EXPOSED_TOOLS`.
 - Search: `search` queries Telegram live; `sql` runs read-only SQL/FTS5 against the local mirror. Sync starts with recent messages and grows coverage in the background, so check coverage before reporting totals. A chat allowlist disables `sql`.
-- Storage: local SQLite WAL + FTS5 mirror with 90-day default message retention. Sessions, credentials and message data stay in the private config directory `~/.config/tg-mcp` (Windows: `%USERPROFILE%\.config\tg-mcp`).
+- Storage: local SQLite WAL + FTS5 mirror with 90-day default message retention. Sessions, credentials and message data stay in the private config directory `~/.config/gramgrep` (Windows: `%USERPROFILE%\.config\gramgrep`).
 - Media: optional voice-note transcripts via Telegram Premium or your own OpenAI-compatible speech provider; video frame grids and stills with ffmpeg/ffprobe; previews for PDF, text, code, Markdown, HTML, DOCX, XLSX and ZIP listings.
-- Benchmark: in a scripted benchmark on a synthetic 80-message inbox (measured on tg-mcp 1.5.0; excludes model, tool-discovery and JSON-RPC overhead), one `batch` call read 8 chats in 1,602 tokens — 60–74% fewer tokens than chigwell/telegram-mcp, dryeab/mcp-telegram and fast-mcp-telegram.
-- Install (macOS and Linux): `curl -fsSL https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.sh | bash`
-- Install (Windows PowerShell 5.1 or 7): `& { irm https://raw.githubusercontent.com/kxddry/tg-mcp/main/install.ps1 | iex }`
-- Requirements: the installer manages uv, Python and a verified release archive automatically; Git is optional. A source checkout needs Python 3.13+.
+- Benchmark: in a scripted benchmark on a synthetic 80-message inbox (measured on release 1.5.0, then named tg-mcp; excludes model, tool-discovery and JSON-RPC overhead), one `batch` call read 8 chats in 1,602 tokens — 60–74% fewer tokens than chigwell/telegram-mcp, dryeab/mcp-telegram and fast-mcp-telegram.
+- Install (macOS and Linux): `curl -fsSL https://raw.githubusercontent.com/kxddry/gramgrep/main/install.sh | bash`
+- Install (Windows PowerShell 5.1 or 7): `& { irm https://raw.githubusercontent.com/kxddry/gramgrep/main/install.ps1 | iex }`
+- Requirements: the installer manages uv, Python and a verified release archive automatically; Git is optional. A source checkout needs Python 3.13+. Use a personal Telegram account, not a bot, and have your 2FA cloud password ready if set.

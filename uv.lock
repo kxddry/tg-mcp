@@ -233,6 +233,73 @@ wheels = [
 ]
 
 [[package]]
+name = "gramgrep"
+version = "2.0.0"
+source = { editable = "." }
+dependencies = [
+    { name = "anyio" },
+    { name = "cachetools" },
+    { name = "defusedxml" },
+    { name = "filelock" },
+    { name = "httpx" },
+    { name = "httpx2" },
+    { name = "mcp" },
+    { name = "packaging" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pypdf" },
+    { name = "python-dotenv" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "rich" },
+    { name = "segno" },
+    { name = "starlette" },
+    { name = "telethon" },
+    { name = "tomlkit" },
+    { name = "uvicorn" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pexpect", marker = "sys_platform != 'win32'" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", specifier = ">=4.8,<5" },
+    { name = "cachetools", specifier = ">=6.2,<8" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
+    { name = "filelock", specifier = ">=4.7,<5" },
+    { name = "httpx", specifier = ">=0.29.0" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
+    { name = "mcp", specifier = ">=2.3.0" },
+    { name = "packaging", specifier = ">=25.0" },
+    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pydantic", specifier = ">=2.14.0" },
+    { name = "pypdf", specifier = ">=7.0.0" },
+    { name = "python-dotenv", specifier = ">=1.2.0" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=310" },
+    { name = "rich", specifier = ">=14,<16" },
+    { name = "segno", specifier = ">=1.6,<2" },
+    { name = "starlette", specifier = ">=1.10.0" },
+    { name = "telethon", specifier = ">=1.46.0" },
+    { name = "tomlkit", specifier = ">=0.13,<1" },
+    { name = "uvicorn", specifier = ">=0.57.0" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pexpect", marker = "sys_platform != 'win32'", specifier = ">=4.9,<5" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-asyncio", specifier = ">=1.5.0" },
+    { name = "ruff", specifier = ">=0.17.0" },
+    { name = "ty", specifier = ">=1.4.0" },
+]
+
+[[package]]
 name = "h11"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -936,73 +1003,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e4/e9/b0a7b4af3ad1302845cce64e62cfd9040d6ae2d8b49c391a51dddc347eea/telethon-1.46.0.tar.gz", hash = "sha256:8357f5719376a9c1ddf0999136a44594a5b21b453647f1e146c169483b6a67df", size = 766624, upload-time = "2026-11-17T19:46:48.924Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/82/33/30d84b58c52231ae6b3e6b918cee4a8a040338eef814e4e57217e849f18a/telethon-1.46.0-py3-none-any.whl", hash = "sha256:c56e55e4a1f95fde556fe13459a542fc758e8ba501c0bf76f2fc5d8409fa81cb", size = 836173, upload-time = "2026-11-17T19:46:46.848Z" },
-]
-
-[[package]]
-name = "tg-mcp"
-version = "1.7.0"
-source = { editable = "." }
-dependencies = [
-    { name = "anyio" },
-    { name = "cachetools" },
-    { name = "defusedxml" },
-    { name = "filelock" },
-    { name = "httpx" },
-    { name = "httpx2" },
-    { name = "mcp" },
-    { name = "packaging" },
-    { name = "pillow" },
-    { name = "pydantic" },
-    { name = "pypdf" },
-    { name = "python-dotenv" },
-    { name = "pywin32", marker = "sys_platform == 'win32'" },
-    { name = "rich" },
-    { name = "segno" },
-    { name = "starlette" },
-    { name = "telethon" },
-    { name = "tomlkit" },
-    { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pexpect", marker = "sys_platform != 'win32'" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anyio", specifier = ">=4.8,<5" },
-    { name = "cachetools", specifier = ">=6.2,<8" },
-    { name = "defusedxml", specifier = ">=0.7.1" },
-    { name = "filelock", specifier = ">=4.7,<5" },
-    { name = "httpx", specifier = ">=0.29.0" },
-    { name = "httpx2", specifier = ">=2.18,<3" },
-    { name = "mcp", specifier = ">=2.3.0" },
-    { name = "packaging", specifier = ">=25.0" },
-    { name = "pillow", specifier = ">=13.0.0" },
-    { name = "pydantic", specifier = ">=2.14.0" },
-    { name = "pypdf", specifier = ">=7.0.0" },
-    { name = "python-dotenv", specifier = ">=1.2.0" },
-    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=310" },
-    { name = "rich", specifier = ">=14,<16" },
-    { name = "segno", specifier = ">=1.6,<2" },
-    { name = "starlette", specifier = ">=1.10.0" },
-    { name = "telethon", specifier = ">=1.46.0" },
-    { name = "tomlkit", specifier = ">=0.13,<1" },
-    { name = "uvicorn", specifier = ">=0.57.0" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pexpect", marker = "sys_platform != 'win32'", specifier = ">=4.9,<5" },
-    { name = "pytest", specifier = ">=9.2.0" },
-    { name = "pytest-asyncio", specifier = ">=1.5.0" },
-    { name = "ruff", specifier = ">=0.17.0" },
-    { name = "ty", specifier = ">=1.4.0" },
 ]
 
 [[package]]

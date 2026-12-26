@@ -1,11 +1,11 @@
-"""Deterministic unit tests for tg_mcp.floodgate."""
+"""Deterministic unit tests for gramgrep.floodgate."""
 
 from __future__ import annotations
 
 import pytest
 
-from tg_mcp.floodgate import DEFAULT_LIMITS, FloodGate, RateLimitSpec
-from tg_mcp.models import TgMcpError
+from gramgrep.floodgate import DEFAULT_LIMITS, FloodGate, RateLimitSpec
+from gramgrep.models import GramgrepError
 
 
 class FakeClock:
@@ -55,7 +55,7 @@ async def test_category_sliding_window_and_fail_fast() -> None:
     assert s3.retry_after_sec == pytest.approx(45.0)
 
     # 4th call at t=115 fails fast; oldest call was at t=100 so retry_after is 45s.
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await gate.acquire("main", "resolve")
 
     err = exc_info.value
@@ -80,7 +80,7 @@ async def test_per_peer_window_isolation() -> None:
 
     # 6th write to chat_a trips per-peer limit, NOT category limit.
     clock.advance(2.0)
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await gate.acquire("main", "write", peer_key="chat_a")
 
     err = exc_info.value
@@ -108,7 +108,7 @@ async def test_account_isolation() -> None:
     )
 
     await gate.acquire("acc1", "dialogs")
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await gate.acquire("acc1", "dialogs")
     assert exc_info.value.code == "RATE_LIMITED"
 
@@ -128,7 +128,7 @@ async def test_category_flood_wait_circuit_breaker() -> None:
     assert snap.retry_after_sec == pytest.approx(25.0)
     assert snap.flood_wait_until == pytest.approx(1_700_000_025.0)
 
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await gate.acquire("main", "resolve")
     assert exc_info.value.code == "RATE_LIMITED"
     assert exc_info.value.detail == {"category": "resolve", "scope": "flood_wait"}
@@ -170,7 +170,7 @@ async def test_global_account_flood_wait_breaker() -> None:
     gate.record_flood_wait("main", "resolve", 120.0)
 
     for cat in ("resolve", "history", "dialogs", "write"):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             await gate.acquire("main", cat)
         assert exc_info.value.code == "RATE_LIMITED"
         assert exc_info.value.detail == {"category": cat, "scope": "flood_wait"}
@@ -182,7 +182,7 @@ async def test_global_account_flood_wait_breaker() -> None:
 
     # Explicit wildcard category also triggers global account breaker regardless of duration.
     gate.record_flood_wait("backup", "*", 15.0)
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         await gate.acquire("backup", "dialogs")
     assert exc_info.value.detail == {"category": "dialogs", "scope": "flood_wait"}
     assert exc_info.value.retry_after_sec == pytest.approx(15.0)

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="368" viewBox="0 0 1040 368" role="img" aria-labelledby="title description">
   <title id="title">Agent benchmark · 8 chats, 10 messages each</title>
-  <desc id="description">Request and response tokens, lower is better. tg-mcp batch: 1,602 tokens in one MCP call. chigwell/telegram-mcp: 4,006 in eight. dryeab/mcp-telegram: 5,585 in eight. fast-mcp-telegram: 6,179 in eight.</desc>
+  <desc id="description">Request and response tokens, lower is better. Gramgrep batch: 1,602 tokens in one MCP call. chigwell/telegram-mcp: 4,006 in eight. dryeab/mcp-telegram: 5,585 in eight. fast-mcp-telegram: 6,179 in eight.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; font-size: 30px; letter-spacing: -.8px; fill: #f9f8f6 }
     .number text, .label { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; text-anchor: end }
@@ -25,7 +25,7 @@
   <text class="label" x="988" y="49">CALLS</text>
   <path d="M48 72H992M48 144H992M48 212H992M48 280H992" stroke="#31302f"/>
   <g>
-    <text class="accent" x="48" y="119">tg-mcp · batch</text>
+    <text class="accent" x="48" y="119">Gramgrep · batch</text>
     <text x="48" y="188">chigwell/telegram-mcp</text>
     <text x="48" y="256">dryeab/mcp-telegram</text>
     <text x="48" y="324">fast-mcp-telegram</text>

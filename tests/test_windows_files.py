@@ -6,11 +6,11 @@ from pathlib import PureWindowsPath
 
 import pytest
 
-from tg_mcp.audit import AuditLogger
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import PathSandbox
-from tg_mcp.tools.media_tools import _commit_download_safely
-from tg_mcp.windows_files import valid_path
+from gramgrep.audit import AuditLogger
+from gramgrep.models import GramgrepError
+from gramgrep.security import PathSandbox
+from gramgrep.tools.media_tools import _commit_download_safely
+from gramgrep.windows_files import valid_path
 
 
 @pytest.mark.parametrize(
@@ -55,17 +55,17 @@ def test_windows_rejects_streams_and_protected_hardlinks(tmp_path):
     alias = tmp_path / "upload.txt"
     alias.hardlink_to(log)
     sandbox = PathSandbox([tmp_path], protected=[log])
-    with pytest.raises(TgMcpError, match="Server state"):
+    with pytest.raises(GramgrepError, match="Server state"):
         sandbox.open_upload(alias)
     with pytest.raises(OSError):
         AuditLogger(log).log(tool="send", account="personal", action="test")
     assert log.read_bytes() == b"private"
 
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         sandbox.open_upload(str(log) + ":stream")
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         sandbox.resolve_download_dir("NUL")
-    with pytest.raises(TgMcpError):
+    with pytest.raises(GramgrepError):
         _commit_download_safely(log, tmp_path, "upload.txt:stream", sandbox)
 
 
@@ -85,5 +85,5 @@ def test_windows_refuses_directory_junction_after_validation(tmp_path, monkeypat
     outside.mkdir()
     (outside / source.name).write_bytes(b"private")
     _winapi.CreateJunction(str(outside), str(root))
-    with pytest.raises(TgMcpError, match="safely open"):
+    with pytest.raises(GramgrepError, match="safely open"):
         sandbox.open_upload(source)

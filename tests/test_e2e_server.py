@@ -1,4 +1,4 @@
-"""End-to-end integration tests wiring the full tg-mcp HTTP server stack.
+"""End-to-end integration tests wiring the full gramgrep HTTP server stack.
 
 Wires together the REAL:
 - build_server(config, client_factory=...)
@@ -32,8 +32,8 @@ from telethon import events, utils
 from telethon.helpers import TotalList
 from telethon.tl import functions, types
 
-from tg_mcp import __version__
-from tg_mcp.config import (
+from gramgrep import __version__
+from gramgrep.config import (
     ALL_TOOLS,
     READ_TOOLS,
     AccountConfig,
@@ -44,8 +44,8 @@ from tg_mcp.config import (
     TranscribeConfig,
     parse_exposed_tools,
 )
-from tg_mcp.server import build_server
-from tg_mcp.transport import create_http_app
+from gramgrep.server import build_server
+from gramgrep.transport import create_http_app
 
 # ---------------------------------------------------------------------------
 # Helpers: synthetic images & realistic Telethon wrappers
@@ -334,7 +334,7 @@ class RealisticFakeTelegramClient:
             expire_date=now + timedelta(hours=22),
             media=types.MessageMediaPhoto(photo=self.msg_photo_tl),
             pinned=True,
-            caption="Релиз tg-mcp v1 в продакшн",
+            caption="Релиз gramgrep v1 в продакшн",
             views=types.StoryViews(views_count=42, forwards_count=3),
         )
 
@@ -782,7 +782,7 @@ class RealisticFakeTelegramClient:
             ch_obj = self.entities_by_id.get(int(cid), self.work_group)
             full_chat = types.ChannelFull(
                 id=ch_obj.id,
-                about="Рабочий чат команды tg-mcp",
+                about="Рабочий чат команды gramgrep",
                 read_inbox_max_id=0,
                 read_outbox_max_id=0,
                 unread_count=0,
@@ -1448,7 +1448,7 @@ class TestFullTenToolWorkflowOverHttp:
                 assert cdata["id"] == fake_client.work_group_id
                 assert cdata["type"] == "supergroup"
                 assert cdata["title"] == "Команда Продукта"
-                assert cdata["about"] == "Рабочий чат команды tg-mcp"
+                assert cdata["about"] == "Рабочий чат команды gramgrep"
                 assert cdata["participants_count"] == 25
                 assert cdata["online_count"] == 7
 
@@ -1735,7 +1735,7 @@ class TestFullTenToolWorkflowOverHttp:
                 assert len(p_stories["data"]["stories"]) == 1
                 st = p_stories["data"]["stories"][0]
                 assert st["story_id"] == 77
-                assert st["caption"] == "Релиз tg-mcp v1 в продакшн"
+                assert st["caption"] == "Релиз gramgrep v1 в продакшн"
                 assert st["media_type"] == "photo"
                 assert st["views"] == 42
                 assert st["forwards"] == 3
@@ -2283,8 +2283,8 @@ class TestCleanLifespanShutdown:
 
                 # Confirm background tasks are actually running while lifespan is open
                 active_names = {t.get_name() for t in asyncio.all_tasks() if not t.done()}
-                assert "tg-mcp-connection-monitor" in active_names
-                assert "tg-mcp-mirror-sync" in active_names
+                assert "gramgrep-connection-monitor" in active_names
+                assert "gramgrep-mirror-sync" in active_names
 
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app),

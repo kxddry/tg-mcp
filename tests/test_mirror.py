@@ -1,4 +1,4 @@
-"""Unit tests for tg_mcp.mirror.MirrorStore."""
+"""Unit tests for gramgrep.mirror.MirrorStore."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tg_mcp.mirror import MirrorStore
+from gramgrep.mirror import MirrorStore
 
 
 def _iso_days_ago(days: int) -> str:

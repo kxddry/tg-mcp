@@ -7,11 +7,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from tg_mcp import lifecycle
-from tg_mcp.config import load_config
-from tg_mcp.lifecycle import LifecycleError, maintenance, register, stop_server
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import PathSandbox
+from gramgrep import lifecycle
+from gramgrep.config import load_config
+from gramgrep.lifecycle import LifecycleError, maintenance, register, stop_server
+from gramgrep.models import GramgrepError
+from gramgrep.security import PathSandbox
 
 
 @pytest.fixture
@@ -69,9 +69,9 @@ def test_control_files_stay_private_and_changed_overrides_abort(config, tmp_path
         state.with_suffix(".ready").touch()
         assert "private-override" not in state.read_text()
         sandbox = PathSandbox([tmp_path])
-        with pytest.raises(TgMcpError, match="Server state"):
+        with pytest.raises(GramgrepError, match="Server state"):
             sandbox.open_upload(state)
-        with pytest.raises(TgMcpError, match="Server state"):
+        with pytest.raises(GramgrepError, match="Server state"):
             sandbox.check_transfer(state.with_suffix(".stop"))
         monkeypatch.delenv("TELEGRAM_MCP_HTTP_TOKEN")
         with pytest.raises(LifecycleError, match="same Telegram"):
@@ -111,4 +111,4 @@ def test_unconfirmed_launch_is_not_success(config, tmp_path, monkeypatch, exited
     monkeypatch.setattr(lifecycle.subprocess, "Popen", Mock(return_value=child))
     monkeypatch.setattr(lifecycle, "_START_TIMEOUT", 0)
     with pytest.raises(LifecycleError, match="HTTP startup"):
-        launch.start(tmp_path / "tg-mcp", tmp_path)
+        launch.start(tmp_path / "gramgrep", tmp_path)

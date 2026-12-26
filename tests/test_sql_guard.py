@@ -1,4 +1,4 @@
-"""Unit tests for tg_mcp.sql_guard.execute_readonly_sql."""
+"""Unit tests for gramgrep.sql_guard.execute_readonly_sql."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from tg_mcp.mirror import MirrorStore
-from tg_mcp.models import TgMcpError
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.sql_guard import execute_readonly_sql
+from gramgrep.mirror import MirrorStore
+from gramgrep.models import GramgrepError
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.sql_guard import execute_readonly_sql
 
 
 @pytest.fixture()
@@ -136,12 +136,12 @@ def test_fts5_cyrillic_and_english_search_under_authorizer(seeded_db: Path) -> N
 
 def test_allowlist_policy_refuses_sql(seeded_db: Path) -> None:
     active_policy = ChatAccessPolicy(["100"])
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, "SELECT 1", policy=active_policy)
     assert exc_info.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
 
     # Also support SPEC.md keyword name allowed_chat_policy
-    with pytest.raises(TgMcpError) as exc_info2:
+    with pytest.raises(GramgrepError) as exc_info2:
         execute_readonly_sql(seeded_db, "SELECT 1", allowed_chat_policy=active_policy)
     assert exc_info2.value.code == "SQL_DISABLED_WITH_CHAT_ALLOWLIST"
 
@@ -179,7 +179,7 @@ def test_allowlist_policy_refuses_sql(seeded_db: Path) -> None:
     ],
 )
 def test_authorizer_blocks_mutations_and_pragmas(seeded_db: Path, attack_sql: str) -> None:
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, attack_sql)
     assert exc_info.value.code == "SQL_FORBIDDEN"
 
@@ -198,14 +198,14 @@ def test_authorizer_blocks_mutations_and_pragmas(seeded_db: Path, attack_sql: st
     ],
 )
 def test_rejects_multi_statement_sql(seeded_db: Path, multi_sql: str) -> None:
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, multi_sql)
     assert exc_info.value.code == "SQL_MULTI_STATEMENT"
 
 
 @pytest.mark.parametrize("empty_sql", ["", "   \n\t ", "-- only a comment", "/* only block */", ";"])
 def test_rejects_empty_sql(seeded_db: Path, empty_sql: str) -> None:
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, empty_sql)
     assert exc_info.value.code == "SQL_INVALID"
 
@@ -219,7 +219,7 @@ def test_recursive_cte_dos_hits_step_limit(seeded_db: Path) -> None:
     )
     SELECT SUM(x) FROM cnt
     """
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, dos_sql, step_limit=5_000)
     assert exc_info.value.code == "SQL_STEP_LIMIT"
 
@@ -266,7 +266,7 @@ def test_row_and_byte_truncation(tmp_path: Path) -> None:
 
 def test_blob_values_and_missing_db(tmp_path: Path) -> None:
     missing = tmp_path / "nonexistent.sqlite3"
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(missing, "SELECT 1")
     assert exc_info.value.code == "MIRROR_UNAVAILABLE"
 
@@ -289,7 +289,7 @@ def test_blob_values_and_missing_db(tmp_path: Path) -> None:
     ],
 )
 def test_authorizer_blocks_zeroblob_and_randomblob(seeded_db: Path, dos_sql: str) -> None:
-    with pytest.raises(TgMcpError) as exc_info:
+    with pytest.raises(GramgrepError) as exc_info:
         execute_readonly_sql(seeded_db, dos_sql)
     assert exc_info.value.code == "SQL_FORBIDDEN"
 
@@ -299,7 +299,7 @@ def test_sqlite_memory_dos_printf_string_doubling_and_like_limits(seeded_db: Pat
     # Measure inside SQLite so the response size cap cannot hide an oversized allocation.
     try:
         result = execute_readonly_sql(seeded_db, "SELECT length(printf('%5000000c', 'a'))")
-    except TgMcpError as exc:
+    except GramgrepError as exc:
         assert exc.code == "SQL_ERROR"
     else:
         assert result["rows"] == [[None]]
@@ -313,11 +313,11 @@ def test_sqlite_memory_dos_printf_string_doubling_and_like_limits(seeded_db: Pat
     )
     SELECT MAX(length(x)) FROM s
     """
-    with pytest.raises(TgMcpError) as exc_double_agg:
+    with pytest.raises(GramgrepError) as exc_double_agg:
         execute_readonly_sql(seeded_db, doubling_agg)
     assert exc_double_agg.value.code == "SQL_ERROR"
 
-    # Recursive string doubling (fetchone-time streaming) also fails cleanly with TgMcpError
+    # Recursive string doubling (fetchone-time streaming) also fails cleanly with GramgrepError
     doubling_stream = """
     WITH RECURSIVE s(x) AS (
         SELECT 'aaaaaaaa'
@@ -326,13 +326,13 @@ def test_sqlite_memory_dos_printf_string_doubling_and_like_limits(seeded_db: Pat
     )
     SELECT length(x) FROM s
     """
-    with pytest.raises(TgMcpError) as exc_double_stream:
+    with pytest.raises(GramgrepError) as exc_double_stream:
         execute_readonly_sql(seeded_db, doubling_stream)
     assert exc_double_stream.value.code == "SQL_ERROR"
 
     # LIKE pattern exceeding SQLITE_LIMIT_LIKE_PATTERN_LENGTH (512) fails cleanly
     huge_pattern = "a" * 600
-    with pytest.raises(TgMcpError) as exc_like:
+    with pytest.raises(GramgrepError) as exc_like:
         execute_readonly_sql(seeded_db, "SELECT 'abc' LIKE ?", [huge_pattern])
     assert exc_like.value.code == "SQL_ERROR"
 
@@ -370,27 +370,27 @@ def test_pragma_table_info_and_xinfo_allowed_while_sensitive_pragmas_blocked(
         "PRAGMA table_info(messages)",
         "PRAGMA table_xinfo(messages)",
     ):
-        with pytest.raises(TgMcpError) as exc_info:
+        with pytest.raises(GramgrepError) as exc_info:
             execute_readonly_sql(seeded_db, forbidden)
         assert exc_info.value.code == "SQL_FORBIDDEN"
 
 
 def test_fts5_syntax_error_includes_quoting_hint(seeded_db: Path) -> None:
     expected_hint = (
-        "Hint: wrap FTS5 terms containing -, @, :, / or + in double quotes (e.g. MATCH '\"tg-mcp\"')."
+        "Hint: wrap FTS5 terms containing -, @, :, / or + in double quotes (e.g. MATCH '\"gramgrep\"')."
     )
 
     # Unquoted hyphen triggers "no such column: mcp" on an FTS query -> includes hint
-    with pytest.raises(TgMcpError) as exc_hyphen:
+    with pytest.raises(GramgrepError) as exc_hyphen:
         execute_readonly_sql(
             seeded_db,
-            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'tg-mcp'",
+            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'gramgrep-mcp'",
         )
     assert exc_hyphen.value.code == "SQL_ERROR"
     assert expected_hint in exc_hyphen.value.message
 
     # Unquoted @ triggers "fts5: syntax error" -> includes hint
-    with pytest.raises(TgMcpError) as exc_at:
+    with pytest.raises(GramgrepError) as exc_at:
         execute_readonly_sql(
             seeded_db,
             "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?",
@@ -400,7 +400,7 @@ def test_fts5_syntax_error_includes_quoting_hint(seeded_db: Path) -> None:
     assert expected_hint in exc_at.value.message
 
     # transcripts_fts query with slash -> includes hint
-    with pytest.raises(TgMcpError) as exc_tr:
+    with pytest.raises(GramgrepError) as exc_tr:
         execute_readonly_sql(
             seeded_db,
             "SELECT rowid FROM transcripts_fts WHERE transcripts_fts MATCH 'a/b'",
@@ -409,7 +409,7 @@ def test_fts5_syntax_error_includes_quoting_hint(seeded_db: Path) -> None:
     assert expected_hint in exc_tr.value.message
 
     # Non-FTS query with "no such column" must NOT add the FTS5 hint
-    with pytest.raises(TgMcpError) as exc_plain:
+    with pytest.raises(GramgrepError) as exc_plain:
         execute_readonly_sql(seeded_db, "SELECT nonexistent_column FROM messages")
     assert exc_plain.value.code == "SQL_ERROR"
     assert expected_hint not in exc_plain.value.message

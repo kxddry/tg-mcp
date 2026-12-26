@@ -1,8 +1,8 @@
 """Use the project's read-only MCP server with its test Telegram client."""
 
 from tests.test_tools import FakePool, FakeTelegramClient
-from tg_mcp.config import load_config
-from tg_mcp.server import build_server
+from gramgrep.config import load_config
+from gramgrep.server import build_server
 
 
 async def measure(chats, limit, *, project=True):

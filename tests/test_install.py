@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tg_mcp.updates import REPOSITORY
+from gramgrep.updates import REPOSITORY
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="Bash installer for macOS and Linux")
 
@@ -41,22 +41,22 @@ case "$*" in
     "tool dir --bin") echo "$HOME/tool bin" ;;
     "tool install "*)
         echo "$*" >> "$HOME/calls"
-        mkdir -p "$HOME/tools/tg-mcp/bin"
-        ln -s "$PYTHON_EXE" "$HOME/tools/tg-mcp/bin/python"
-        cat > "$HOME/tools/tg-mcp/uv-receipt.toml" <<RECEIPT
+        mkdir -p "$HOME/tools/gramgrep/bin"
+        ln -s "$PYTHON_EXE" "$HOME/tools/gramgrep/bin/python"
+        cat > "$HOME/tools/gramgrep/uv-receipt.toml" <<RECEIPT
 [tool]
-requirements = [{name="tg-mcp", url="https://github.com/kxddry/tg-mcp/archive/$REVISION.tar.gz"}]
+requirements = [{name="gramgrep", url="https://github.com/kxddry/gramgrep/archive/$REVISION.tar.gz"}]
 python = "3.13"
-entrypoints = [{name="tg-mcp", install-path="$HOME/tool bin/tg-mcp", from="tg-mcp"}]
+entrypoints = [{name="gramgrep", install-path="$HOME/tool bin/gramgrep", from="gramgrep"}]
 RECEIPT
-        cp "$HOME/bin/cli" "$HOME/tools/tg-mcp/bin/tg-mcp"
-        ln -s "$HOME/tools/tg-mcp/bin/tg-mcp" "$HOME/tool bin/tg-mcp"
+        cp "$HOME/bin/cli" "$HOME/tools/gramgrep/bin/gramgrep"
+        ln -s "$HOME/tools/gramgrep/bin/gramgrep" "$HOME/tool bin/gramgrep"
         ;;
-    "tool uninstall --quiet --offline --no-config tg-mcp")
+    "tool uninstall --quiet --offline --no-config gramgrep")
         echo "$*" >> "$HOME/calls"
         if [[ -z "${LEAVE_TOOL:-}" ]]; then
-            unlink "$HOME/tool bin/tg-mcp"
-            mv "$HOME/tools/tg-mcp" "$HOME/uninstalled"
+            unlink "$HOME/tool bin/gramgrep"
+            mv "$HOME/tools/gramgrep" "$HOME/uninstalled"
         fi
         ;;
     *) exit 1 ;;
@@ -83,9 +83,9 @@ exit "${DOWNLOAD_EXIT:-0}"
         """
 echo "$*" >> "$HOME/calls"
 case "$1" in
-    --version) echo "tg-mcp $VERSION" ;;
+    --version) echo "gramgrep $VERSION" ;;
     --help) echo "${HELP_TEXT:-legacy}" ;;
-    doctor) [[ "$PWD" == "$HOME/.config/tg-mcp" ]] ;;
+    doctor) [[ "$PWD" == "$HOME/.config/gramgrep" ]] ;;
     config|setup) exit 0 ;;
     stop) exit "${STOP_EXIT:-0}" ;;
     *) exit 1 ;;
@@ -120,7 +120,7 @@ def test_install_pins_latest_stable_commit_without_a_terminal(tmp_path):
     ]
     result, calls = install(tmp_path, refs=refs)
     assert result.returncode == 0, result.stderr
-    assert calls[0].endswith(f"tg-mcp @ {REPOSITORY}/archive/{COMMIT}.tar.gz")
+    assert calls[0].endswith(f"gramgrep @ {REPOSITORY}/archive/{COMMIT}.tar.gz")
     assert calls[1:] == ["--version", "--help"]
     assert "same command" in result.stdout and "cd " not in result.stdout
 
@@ -137,14 +137,14 @@ def test_install_rejects_missing_or_invalid_stable_ref(tmp_path, refs):
 def test_install_checks_version_even_without_setup(tmp_path):
     result, calls = install(tmp_path, "--no-setup", version="1.9.9")
     assert result.returncode != 0
-    assert calls[-2:] == ["--version", "tool uninstall --quiet --offline --no-config tg-mcp"]
-    assert not (tmp_path / "tools/tg-mcp").exists()
+    assert calls[-2:] == ["--version", "tool uninstall --quiet --offline --no-config gramgrep"]
+    assert not (tmp_path / "tools/gramgrep").exists()
     assert not (tmp_path / ".config").exists()
     assert install(tmp_path, "--no-setup")[0].returncode == 0
 
 
 def test_install_refuses_unrelated_executable(tmp_path):
-    executable = tmp_path / "tool bin/tg-mcp"
+    executable = tmp_path / "tool bin/gramgrep"
     executable.parent.mkdir()
     executable.write_text('#!/bin/bash\nset -euo pipefail\necho ran >> "$HOME/calls"\n')
     executable.chmod(0o700)
@@ -157,7 +157,7 @@ def test_install_refuses_unrelated_executable(tmp_path):
 def test_install_skips_another_uv_package_with_the_same_name(tmp_path):
     result, _ = install(tmp_path, "--no-setup")
     assert result.returncode == 0, result.stderr
-    receipt = tmp_path / "tools/tg-mcp/uv-receipt.toml"
+    receipt = tmp_path / "tools/gramgrep/uv-receipt.toml"
     receipt.write_text(receipt.read_text().replace("kxddry", "other"))
     result, calls = install(tmp_path)
     assert result.returncode != 0
@@ -165,7 +165,7 @@ def test_install_skips_another_uv_package_with_the_same_name(tmp_path):
 
 
 def test_install_preserves_existing_config_and_skips_login(tmp_path):
-    config = tmp_path / ".config/tg-mcp/.env"
+    config = tmp_path / ".config/gramgrep/.env"
     config.parent.mkdir(parents=True)
     config.write_text("TELEGRAM_API_HASH=keep-me\n")
     session = config.with_name("personal.session")
@@ -214,9 +214,9 @@ def test_invalid_options_leave_installation_alone(tmp_path, args):
 
 def test_uninstall_preserves_accounts_and_database(tmp_path):
     assert install(tmp_path, "--no-setup")[0].returncode == 0
-    prefix = tmp_path / "tools/tg-mcp"
-    (prefix / ".tg-mcp-runtime").mkdir()
-    data = tmp_path / ".config/tg-mcp"
+    prefix = tmp_path / "tools/gramgrep"
+    (prefix / ".gramgrep-runtime").mkdir()
+    data = tmp_path / ".config/gramgrep"
     for name in (
         ".env",
         "personal.session",
@@ -237,9 +237,13 @@ def test_uninstall_preserves_accounts_and_database(tmp_path):
     assert prefix.exists()
     result, calls = install(tmp_path, "--uninstall", refs="")
     assert result.returncode == 0, result.stderr
-    assert calls == ["stop", "setup --disconnect all", "tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert calls == [
+        "stop",
+        "setup --disconnect all",
+        "tool uninstall --quiet --offline --no-config gramgrep",
+    ]
     assert "Uninstalled" in result.stdout and "keep-me" not in result.stdout
-    assert not prefix.exists() and not (tmp_path / "tool bin/tg-mcp").is_symlink()
+    assert not prefix.exists() and not (tmp_path / "tool bin/gramgrep").is_symlink()
     assert [p.read_bytes() for p in data.rglob("*") if p.is_file()] == [b"keep-me"] * 6
     result, calls = install(tmp_path, "--uninstall")
     assert result.returncode == 0 and not calls
@@ -248,8 +252,8 @@ def test_uninstall_preserves_accounts_and_database(tmp_path):
 @pytest.mark.parametrize("damage", ["fork", "entry", "extra", "missing", "link", "malformed"])
 def test_uninstall_and_reinstall_refuse_damaged_tool(tmp_path, damage):
     assert install(tmp_path, "--no-setup")[0].returncode == 0
-    prefix = tmp_path / "tools/tg-mcp"
-    entry = tmp_path / "tool bin/tg-mcp"
+    prefix = tmp_path / "tools/gramgrep"
+    entry = tmp_path / "tool bin/gramgrep"
     receipt = prefix / "uv-receipt.toml"
     if damage == "fork":
         receipt.write_text(receipt.read_text().replace("kxddry", "other"))
@@ -282,7 +286,7 @@ def test_false_success_and_wrong_commit_are_rejected(tmp_path):
 def test_dependency_overrides_and_unsafe_config(tmp_path):
     result, calls = install(tmp_path, UV_CONSTRAINT="untrusted")
     assert result.returncode and not calls
-    config = tmp_path / ".config/tg-mcp"
+    config = tmp_path / ".config/gramgrep"
     config.mkdir(parents=True)
     (config / ".env").symlink_to(tmp_path / "other")
     result, calls = install(tmp_path)
@@ -291,13 +295,13 @@ def test_dependency_overrides_and_unsafe_config(tmp_path):
 
 
 def test_client_selection_for_both_generations(tmp_path):
-    (tmp_path / ".config/tg-mcp").mkdir(parents=True)
-    (tmp_path / ".config/tg-mcp/.env").touch()
+    (tmp_path / ".config/gramgrep").mkdir(parents=True)
+    (tmp_path / ".config/gramgrep/.env").touch()
     legacy = "  init     Interactive Telegram login wizard and .env setup\n  auth     Alias for init"
     result, calls = install(tmp_path, "--client", "t3-code", HELP_TEXT=legacy)
     assert (
         result.returncode == 0
-        and calls[-1] == f"config --mode stdio --client t3-code --env-file {tmp_path}/.config/tg-mcp/.env"
+        and calls[-1] == f"config --mode stdio --client t3-code --env-file {tmp_path}/.config/gramgrep/.env"
     )
     result, calls = install(tmp_path, "--client", "codex", HELP_TEXT="  setup    Sign in")
     assert result.returncode == 0 and calls == ["--version", "--help", "setup --client codex"]
@@ -314,7 +318,7 @@ def test_missing_uv_never_bootstraps_on_preview_or_uninstall(tmp_path):
     result, calls = install(tmp_path, "--no-setup", bootstrap=True)
     assert result.returncode == 0 and calls[0] == "download" and uv.exists()
     result, calls = install(tmp_path, "--uninstall", bootstrap=True, refs="")
-    assert result.returncode == 0 and calls == ["tool uninstall --quiet --offline --no-config tg-mcp"]
+    assert result.returncode == 0 and calls == ["tool uninstall --quiet --offline --no-config gramgrep"]
     assert uv.exists() and not (tmp_path / ".config").exists()
 
 
@@ -332,7 +336,7 @@ def _terminal_flow(tmp_path):
     other = tmp_path / "unrelated project"
     other.mkdir()
     (other / ".env").write_text("leave this alone")
-    config = tmp_path / ".config/tg-mcp"
+    config = tmp_path / ".config/gramgrep"
     config.mkdir(parents=True)
     (config / ".env").write_text("session settings")
 
@@ -348,12 +352,12 @@ def _terminal_flow(tmp_path):
             child.expect_exact("Choose [1]")
             child.sendline(action)
             if confirmation is not None:
-                child.expect_exact("Uninstall tg-mcp? [y/N]")
+                child.expect_exact("Uninstall gramgrep? [y/N]")
                 child.sendline(confirmation)
             child.expect(pexpect.EOF)
         assert child.exitstatus == 0
 
-    exe = tmp_path / "tool bin/tg-mcp"
+    exe = tmp_path / "tool bin/gramgrep"
     rerun("")
     assert f"doctor --offline --env-file {config}/.env" in (tmp_path / "calls").read_text()
     rerun("2", "")

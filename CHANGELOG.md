@@ -1,1 +1,1 @@
-tg_mcp/CHANGELOG.md
+gramgrep/CHANGELOG.md

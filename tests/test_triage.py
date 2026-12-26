@@ -8,14 +8,14 @@ from telethon import errors
 from telethon.tl import functions as fn
 from telethon.tl import types as t
 
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.models import CallTimer, GramgrepError
+from gramgrep.security import ChatAccessPolicy
+from gramgrep.tools.triage import tg_triage_impl
 from tests.test_audit_fixes_read import _install_hooked_client
 from tests.test_message_actions import FORUM, forum_msg
 from tests.test_mirror_metadata import rows
 from tests.test_tools import call_json, make_env
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.models import CallTimer, TgMcpError
-from tg_mcp.security import ChatAccessPolicy
-from tg_mcp.tools.triage import tg_triage_impl
 
 NOW = datetime.now(UTC)
 
@@ -292,7 +292,7 @@ async def test_alias_unicode_collision_resolution_and_write_gate(env):
 
 async def test_triage_requires_explicit_capability_even_for_local_aliases(tmp_path):
     srv, ctx, _ = make_env(tmp_path, exposed_spec="read-only")
-    with pytest.raises(TgMcpError) as err:
+    with pytest.raises(GramgrepError) as err:
         await tg_triage_impl(ctx, timer=CallTimer(1), action="set_alias", chat=10, alias="test")
     assert err.value.code == "TOOL_DISABLED"
     for action, target in (
@@ -302,7 +302,7 @@ async def test_triage_requires_explicit_capability_even_for_local_aliases(tmp_pa
         ("block", 10),
         ("unblock", 10),
     ):
-        with pytest.raises(TgMcpError) as err_action:
+        with pytest.raises(GramgrepError) as err_action:
             await tg_triage_impl(ctx, timer=CallTimer(1), action=action, chat=target)
         assert err_action.value.code == "TOOL_DISABLED"
     ctx.mirror.close()
@@ -444,7 +444,7 @@ async def test_leave_enforces_allowlist_rate_limit_audit_and_preserves_mirror_on
     ctx.floodgate = FloodGate()
 
     async def broken_audit(*args, **kwargs):
-        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+        raise GramgrepError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
 
     ctx.audit.record = broken_audit
     audit_err = await call("leave", chan_id)
@@ -728,7 +728,7 @@ async def test_join_enforces_allowlist_rate_limit_audit_and_preserves_mirror_on_
     ctx.floodgate = FloodGate()
 
     async def broken_audit(*args, **kwargs):
-        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+        raise GramgrepError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
 
     ctx.audit.record = broken_audit
     assert (await call("join", chan_id))["error"]["code"] == "AUDIT_UNAVAILABLE"
@@ -838,7 +838,7 @@ async def test_block_and_unblock_enforce_allowlist_rate_limit_and_audit(env):
     ctx.floodgate = FloodGate()
 
     async def broken_audit(*args, **kwargs):
-        raise TgMcpError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
+        raise GramgrepError("AUDIT_UNAVAILABLE", "Audit log cannot be written.")
 
     ctx.audit.record = broken_audit
     for action in ("block", "unblock"):

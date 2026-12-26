@@ -1,4 +1,4 @@
-"""Comprehensive tests for tg-mcp zero-friction CLI subcommands (init/auth, doctor, config, serve)."""
+"""Comprehensive tests for gramgrep zero-friction CLI subcommands (init/auth, doctor, config, serve)."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ import pytest
 from dotenv import dotenv_values
 from telethon.errors import SessionPasswordNeededError
 
-import tg_mcp.cli as cli_mod
-import tg_mcp.cli_wizard as wizard_mod
-from tg_mcp.cli_wizard import (
+import gramgrep.cli as cli_mod
+import gramgrep.cli_wizard as wizard_mod
+from gramgrep.cli_wizard import (
     SUPPORTED_CLIENTS,
     TOKEN_PLACEHOLDER,
     render_client_config,
@@ -30,7 +30,7 @@ from tg_mcp.cli_wizard import (
     run_init_cli,
     sanitize_account_label,
 )
-from tg_mcp.config import AccountConfig, load_config
+from gramgrep.config import AccountConfig, load_config
 
 
 class _FakeUser:
@@ -81,7 +81,7 @@ class _FakeQRLogin:
 
 
 class _FakeInitClient:
-    """Telethon-compatible fake client for testing `tg-mcp init` / `auth`."""
+    """Telethon-compatible fake client for testing `gramgrep init` / `auth`."""
 
     def __init__(
         self,
@@ -189,7 +189,7 @@ def _create_valid_sqlite_db(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 1. `tg-mcp init` / `tg-mcp auth`
+# 1. `gramgrep init` / `gramgrep auth`
 # ---------------------------------------------------------------------------
 
 
@@ -265,8 +265,8 @@ class TestInitWizard:
         # Token must NOT be echoed to stdout; guidance & next steps MUST be shown
         out_text = "\n".join(printed)
         assert "https://my.telegram.org/apps" in out_text
-        assert "tg-mcp doctor" in out_text
-        assert "tg-mcp config" in out_text
+        assert "gramgrep doctor" in out_text
+        assert "gramgrep config" in out_text
         assert token not in out_text
 
         # Generated .env loads cleanly with load_config
@@ -518,7 +518,7 @@ class TestInitWizard:
 
 
 # ---------------------------------------------------------------------------
-# 2. `tg-mcp doctor`
+# 2. `gramgrep doctor`
 # ---------------------------------------------------------------------------
 
 
@@ -879,8 +879,8 @@ class TestDoctor:
     async def test_doctor_live_http_against_real_asgi_transport(self, tmp_path: Path) -> None:
         from mcp.server import MCPServer
 
-        from tg_mcp.config import HttpConfig
-        from tg_mcp.transport import create_http_app
+        from gramgrep.config import HttpConfig
+        from gramgrep.transport import create_http_app
 
         env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
 
@@ -931,8 +931,8 @@ class TestDoctor:
     async def test_doctor_live_http_honors_tg_tool_prefix(self, tmp_path: Path) -> None:
         from mcp.server import MCPServer
 
-        from tg_mcp.config import HttpConfig
-        from tg_mcp.transport import create_http_app
+        from gramgrep.config import HttpConfig
+        from gramgrep.transport import create_http_app
 
         env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
         server = MCPServer(name="telegram-doctor-prefix-test", version="1.2.0")
@@ -1080,7 +1080,7 @@ class TestDoctor:
 
 
 # ---------------------------------------------------------------------------
-# 3. `tg-mcp config`
+# 3. `gramgrep config`
 # ---------------------------------------------------------------------------
 
 
@@ -1126,7 +1126,7 @@ class TestConfigGenerator:
                 assert str(env_path.resolve()) in out
             assert "--transport" in out
             assert "stdio" in out
-            assert "tg-mcp" in out and "uvx" not in out and "git+https" not in out
+            assert "gramgrep" in out and "uvx" not in out and "git+https" not in out
 
         if client in {"claude-desktop", "cursor", "t3-code"}:
             parsed = _extract_json_block(out)
@@ -1144,7 +1144,7 @@ class TestConfigGenerator:
         monkeypatch.setattr(wizard_mod, "_WINDOWS", True)
         scripts = tmp_path / "Scripts"
         scripts.mkdir()
-        launcher = scripts / "tg-mcp.exe"
+        launcher = scripts / "gramgrep.exe"
         launcher.touch()
         monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
         env = tmp_path / "Иван O’Connor's $work 🚀" / ".env"
@@ -1196,7 +1196,7 @@ class TestConfigGenerator:
 
 
 # ---------------------------------------------------------------------------
-# 4. `tg-mcp serve` & bare-flag CLI dispatch compatibility
+# 4. `gramgrep serve` & bare-flag CLI dispatch compatibility
 # ---------------------------------------------------------------------------
 
 
@@ -1219,11 +1219,11 @@ class TestCliDispatchCompatibility:
             async def run_stdio_async(self) -> None:
                 stdio_calls.append(True)
 
-        fake_server_mod = types.ModuleType("tg_mcp.server")
+        fake_server_mod = types.ModuleType("gramgrep.server")
         fake_server_mod.build_server = lambda cfg: (_FakeServer(), object())  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "tg_mcp.server", fake_server_mod)
+        monkeypatch.setitem(sys.modules, "gramgrep.server", fake_server_mod)
         monkeypatch.setattr(
-            "tg_mcp.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
+            "gramgrep.transport.create_http_app", lambda srv, http_cfg: ("fake_app", srv, http_cfg)
         )
         monkeypatch.setattr(
             cli_mod,
@@ -1272,30 +1272,30 @@ class TestCliDispatchCompatibility:
     ) -> None:
         env_path, _, _, _ = _setup_healthy_env(tmp_path, permissive=False)
 
-        # `tg-mcp config`
+        # `gramgrep config`
         cli_mod.main(["config", "--client", "cursor", "--mode", "http", "--env-file", str(env_path)])
         out = capsys.readouterr().out
         assert "Cursor" in out
         assert "secret_http_token_never_leak" not in out
 
-        # `tg-mcp doctor --offline --json` (passes -> no SystemExit)
+        # `gramgrep doctor --offline --json` (passes -> no SystemExit)
         cli_mod.main(["doctor", "--offline", "--json", "--env-file", str(env_path)])
         doc_data = json.loads(capsys.readouterr().out)
         assert doc_data["ok"] is True
 
-        # `tg-mcp doctor` failing on missing explicit .env -> exits with 1
+        # `gramgrep doctor` failing on missing explicit .env -> exits with 1
         with pytest.raises(SystemExit) as exc_info:
             cli_mod.main(["doctor", "--offline", "--env-file", str(tmp_path / "does-not-exist.env")])
         assert exc_info.value.code == 1
         capsys.readouterr()
 
-        # `tg-mcp auth` alias routes to run_init_cli with prog="tg-mcp auth"
+        # `gramgrep auth` alias routes to run_init_cli with prog="gramgrep auth"
         auth_calls: list[tuple[list[str], str]] = []
 
-        def _fake_init_cli(argv: list[str], *, prog: str = "tg-mcp init") -> int:
+        def _fake_init_cli(argv: list[str], *, prog: str = "gramgrep init") -> int:
             auth_calls.append((list(argv), prog))
             return 0
 
         monkeypatch.setattr(wizard_mod, "run_init_cli", _fake_init_cli)
         cli_mod.main(["auth", "--account", "work", "--method", "qr"])
-        assert auth_calls == [(["--account", "work", "--method", "qr"], "tg-mcp auth")]
+        assert auth_calls == [(["--account", "work", "--method", "qr"], "gramgrep auth")]

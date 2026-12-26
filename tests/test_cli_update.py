@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from packaging.version import Version
 
-from tg_mcp import __version__, cli, cli_update, updates
-from tg_mcp.cli_update import UpdateError, apply_release
-from tg_mcp.updates import Release
+from gramgrep import __version__, cli, cli_update, updates
+from gramgrep.cli_update import UpdateError, apply_release
+from gramgrep.updates import Release
 
 NEXT = Release(Version("77.0.0"), "a3" * 20)
 
@@ -134,13 +134,13 @@ def checkout(tmp_path, monkeypatch):
     git(remote, "config", "commit.gpgsign", "false")
     git(remote, "config", "tag.gpgsign", "false")
     (remote / ".gitignore").write_text(".env\n.venv/\n")
-    (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="1.0.0"\n')
+    (remote / "pyproject.toml").write_text('[project]\nname="gramgrep"\nversion="1.0.0"\n')
     git(remote, "add", ".")
     git(remote, "commit", "-m", "baseline")
     git(tmp_path, "clone", "--no-tags", str(remote), str(local))
     (local / ".venv").mkdir()
     (local / ".env").write_text("private")
-    (remote / "pyproject.toml").write_text('[project]\nname="tg-mcp"\nversion="77.0.0"\n')
+    (remote / "pyproject.toml").write_text('[project]\nname="gramgrep"\nversion="77.0.0"\n')
     git(remote, "commit", "-am", "release")
     git(remote, "tag", "-a", NEXT.tag, "-m", NEXT.tag)
     release = Release(NEXT.version, git(remote, "rev-parse", "HEAD"))
@@ -154,7 +154,7 @@ def checkout(tmp_path, monkeypatch):
         if args[0] == "git":
             return run(cwd, *args, **kwargs)
         calls.append(args)
-        return "tg-mcp 77.0.0"
+        return "gramgrep 77.0.0"
 
     monkeypatch.setattr(cli_update, "_run", intercept)
     return local, release, calls
@@ -169,14 +169,14 @@ def test_checkout_fetches_annotated_tag_and_syncs_lock(checkout, monkeypatch):
     assert calls == [
         ("uv", "--version"),
         ("uv", "sync", "--locked", "--inexact"),
-        (str(local / ".venv/bin/tg-mcp"), "--version"),
+        (str(local / ".venv/bin/gramgrep"), "--version"),
     ]
 
 
 def test_windows_checkout_syncs_after_verified_merge(checkout, monkeypatch):
     monkeypatch.setattr(cli_update, "_WINDOWS", True)
     local, release, calls = checkout
-    executable = local / ".venv/Scripts/tg-mcp.exe"
+    executable = local / ".venv/Scripts/gramgrep.exe"
     executable.parent.mkdir(parents=True)
     executable.write_bytes(b"launcher")
     apply_release(release)
@@ -192,7 +192,7 @@ def test_windows_checkout_syncs_after_verified_merge(checkout, monkeypatch):
 @pytest.mark.parametrize("replacement", [None, b"launcher", b"new launcher"])
 def test_windows_launcher_replacement(tmp_path, monkeypatch, replacement):
     monkeypatch.setattr(cli_update, "_WINDOWS", True)
-    exe = tmp_path / "tg-mcp.exe"
+    exe = tmp_path / "gramgrep.exe"
     exe.write_bytes(b"launcher")
     if replacement is None:
         with pytest.raises(UpdateError, match="failed"), cli_update._release_launcher(exe):
@@ -248,7 +248,7 @@ def test_checkout_refuses_unsafe_upgrade(checkout, case):
     elif case == "untracked":
         (local / "note").write_text("local")
     elif case == "remote":
-        git(local, "remote", "set-url", "origin", "https://github.com.invalid/kxddry/tg-mcp")
+        git(local, "remote", "set-url", "origin", "https://github.com.invalid/kxddry/gramgrep")
     elif case == "moved":
         release = NEXT
     elif case == "diverged":
@@ -285,17 +285,17 @@ def test_checkout_refuses_unsafe_upgrade(checkout, case):
 def test_detect_only_the_active_installation(tmp_path, monkeypatch):
     virtualenv = tmp_path / ".venv"
     virtualenv.mkdir()
-    monkeypatch.setattr(cli_update, "__file__", str(tmp_path / "tg_mcp/cli_update.py"))
+    monkeypatch.setattr(cli_update, "__file__", str(tmp_path / "gramgrep/cli_update.py"))
     monkeypatch.setattr(sys, "prefix", str(virtualenv))
     assert cli_update._installation() == ("manual", virtualenv)
     (tmp_path / ".git").mkdir()
     assert cli_update._installation() == ("git", tmp_path)
-    root = tmp_path / "tools/tg-mcp"
+    root = tmp_path / "tools/gramgrep"
     root.mkdir(parents=True)
     (root / "uv-receipt.toml").write_text("[tool]")
     monkeypatch.setattr(sys, "prefix", str(root))
     assert cli_update._installation() == ("manual", root)
-    monkeypatch.setattr(cli_update, "__file__", str(root / "lib/site-packages/tg_mcp/cli_update.py"))
+    monkeypatch.setattr(cli_update, "__file__", str(root / "lib/site-packages/gramgrep/cli_update.py"))
     assert cli_update._installation() == ("uv-tool", root)
 
 
@@ -316,8 +316,8 @@ def test_detect_only_the_active_installation(tmp_path, monkeypatch):
 )
 def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monkeypatch, case, windows):
     monkeypatch.setattr(cli_update, "_WINDOWS", windows)
-    prefix = tmp_path / "tools/tg-mcp"
-    binary = prefix / ("Scripts/tg-mcp.exe" if windows else "bin/tg-mcp")
+    prefix = tmp_path / "tools/gramgrep"
+    binary = prefix / ("Scripts/gramgrep.exe" if windows else "bin/gramgrep")
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"launcher")
     (tmp_path / "bin").mkdir()
@@ -333,7 +333,7 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
         repository = updates.REPOSITORY + ("-fork" if case == "foreign_archive" else "")
         target = "main" if case == "branch_archive" else "0" * 40
         source = f'url="{repository}/archive/{target}.tar.gz"'
-    (prefix / "uv-receipt.toml").write_text(f'[tool]\nrequirements=[{{ name="tg-mcp", {source} }}{extra}]')
+    (prefix / "uv-receipt.toml").write_text(f'[tool]\nrequirements=[{{ name="gramgrep", {source} }}{extra}]')
     monkeypatch.setattr(cli_update, "_installation", lambda: ("uv-tool", prefix))
     commands = []
 
@@ -348,7 +348,7 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
             commit = "1" * 40 if case == "unverified" else NEXT.commit
             return f"{'a' * 40}\t{ref}\n{commit}\t{ref}^{{}}"
         if args[0] == str(executable):
-            return "tg-mcp 1.2.0" if case == "stale" else f"tg-mcp {NEXT.version}"
+            return "gramgrep 1.2.0" if case == "stale" else f"gramgrep {NEXT.version}"
         return ""
 
     monkeypatch.setattr(cli_update, "_run", run)
@@ -361,7 +361,7 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
     if case == "archive":
         assert not any(command[0] == "git" for command in commands)
         assert len(installs) == 1
-        assert installs[0][-1] == f"tg-mcp @ {updates.REPOSITORY}/archive/{NEXT.commit}.tar.gz"
+        assert installs[0][-1] == f"gramgrep @ {updates.REPOSITORY}/archive/{NEXT.commit}.tar.gz"
     elif case in {"ok", "stale"}:
         (command,) = installs
         assert command[-1] == f"git+{updates.REPOSITORY}@{NEXT.commit}"
@@ -385,7 +385,7 @@ def test_uv_requires_the_owning_tool_and_pins_the_verified_commit(tmp_path, monk
 def test_launch_question_after_verified_upgrade(monkeypatch, capsys, tmp_path, options, reply, restarted):
     monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=NEXT))
     launch = Mock()
-    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "tg-mcp", tmp_path))
+    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "gramgrep", tmp_path))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     prompt = Mock(return_value=reply)
@@ -405,7 +405,7 @@ def test_install_and_restart_failures_are_distinct(monkeypatch, capsys, tmp_path
     monkeypatch.setattr(updates, "fetch_latest", AsyncMock(return_value=NEXT))
     launch = Mock()
     launch.start.side_effect = OSError("private")
-    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "tg-mcp", tmp_path))
+    monkeypatch.setattr(cli_update, "apply_release", lambda _: (launch, tmp_path / "gramgrep", tmp_path))
     with pytest.raises(SystemExit) as exc:
         cli.main(["update", "--apply", "--json"])
     report = json.loads(capsys.readouterr().out)

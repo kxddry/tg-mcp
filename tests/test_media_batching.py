@@ -1,4 +1,4 @@
-"""Tests for native multi-peer & stories feed batching in tg_mcp.tools.media_tools."""
+"""Tests for native multi-peer & stories feed batching in gramgrep.tools.media_tools."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from telethon import errors as tl_errors
 from telethon.client.downloads import DownloadMethods
 from telethon.tl import functions, types
 
+from gramgrep.floodgate import FloodGate, RateLimitSpec
+from gramgrep.models import GramgrepError
+from gramgrep.tools import media_tools
+from gramgrep.tools.media_tools import tg_media_impl
 from tests.test_audit_fixes_media_write import _fake_track, _make_doc_msg, _MultiAccountPool
 from tests.test_tools import FakeTelegramClient, _fake_eid, make_env, make_png_bytes
-from tg_mcp.floodgate import FloodGate, RateLimitSpec
-from tg_mcp.models import TgMcpError
-from tg_mcp.tools import media_tools
-from tg_mcp.tools.media_tools import tg_media_impl
 
 
 def _decode_b64_cursor(cursor: str) -> dict[str, Any]:
@@ -352,11 +352,11 @@ async def test_stories_feed_pagination_cursor_all_accounts_and_policy_filter(tmp
     assert dl_count_after == dl_count_before
 
     # Invalid action and invalid cursor fail fast
-    with pytest.raises(TgMcpError) as exc_act:
+    with pytest.raises(GramgrepError) as exc_act:
         await tg_media_impl(ctx, chat="feed", action="view")
     assert exc_act.value.code == "INVALID_ARGUMENT"
 
-    with pytest.raises(TgMcpError) as exc_cur:
+    with pytest.raises(GramgrepError) as exc_cur:
         await tg_media_impl(ctx, chat="feed", action="info", cursor="not-valid-b64!!!")
     assert exc_cur.value.code == "INVALID_CURSOR"
     ctx.mirror.close()
@@ -506,20 +506,20 @@ async def test_chat_photos_by_date_sheet_pagination_and_general_topic_1(tmp_path
 
     # Disallowed topic_id=20 fails policy check BEFORE consuming a FloodGate slot
     snap_before = ctx.floodgate.snapshot("main", "media").remaining
-    with pytest.raises(TgMcpError) as exc_denied:
+    with pytest.raises(GramgrepError) as exc_denied:
         await tg_media_impl(ctx, chat=cid, action="sheet", from_date="2026-12-05", topic_id=20)
     assert exc_denied.value.code == "TOPIC_ACCESS_DENIED"
     assert ctx.floodgate.snapshot("main", "media").remaining == snap_before
 
     # Guardrail preserved: action="sheet" without target/date/feed still raises INVALID_ARGUMENT
-    with pytest.raises(TgMcpError) as exc_guard:
+    with pytest.raises(GramgrepError) as exc_guard:
         await tg_media_impl(ctx, chat=cid, action="sheet")
     assert exc_guard.value.code == "INVALID_ARGUMENT"
     assert "msg_ids" in exc_guard.value.message
     assert ctx.floodgate.snapshot("main", "media").remaining == snap_before
 
     # Invalid date fails fast before FloodGate
-    with pytest.raises(TgMcpError) as exc_date:
+    with pytest.raises(GramgrepError) as exc_date:
         await tg_media_impl(ctx, chat=cid, action="sheet", from_date="not-a-date", topic_id=1)
     assert exc_date.value.code == "INVALID_DATE"
     assert ctx.floodgate.snapshot("main", "media").remaining == snap_before
@@ -628,7 +628,7 @@ async def test_targets_sheet_multi_peer_stories_avatars_policy_and_flood_wait(tm
         return str(p)
 
     cli_p.download_media = flood_on_second  # type: ignore[method-assign]
-    with pytest.raises(TgMcpError) as exc_fw:
+    with pytest.raises(GramgrepError) as exc_fw:
         await tg_media_impl(
             ctx,
             action="sheet",
@@ -735,7 +735,7 @@ async def test_targets_transcribe_cache_hit_and_floodgate_partial_stop(
             assert hasattr(file_handle, "read") and not isinstance(file_handle, (bytes, bytearray))
             return httpx.Response(200, json={"text": f"Live transcript #{stt_calls}"})
 
-    monkeypatch.setattr("tg_mcp.tools.media_tools.httpx.AsyncClient", FakeSTT)
+    monkeypatch.setattr("gramgrep.tools.media_tools.httpx.AsyncClient", FakeSTT)
 
     raw = await tg_media_impl(
         ctx,
@@ -886,7 +886,7 @@ async def test_targets_info_batch_multi_peer_cap_policy_and_floodgate(tmp_path: 
 
     # FloodWait on "media" blocks info batch cleanly
     ctx.floodgate.record_flood_wait("main", "media", 60.0)
-    with pytest.raises(TgMcpError) as exc_rl:
+    with pytest.raises(GramgrepError) as exc_rl:
         await tg_media_impl(ctx, action="info", targets=[{"chat": 1000, "msg_id": 1}])
     assert exc_rl.value.code == "RATE_LIMITED"
     ctx.mirror.close()
@@ -905,7 +905,7 @@ async def test_targets_info_batch_multi_peer_cap_policy_and_floodgate(tmp_path: 
     ctx_pol.mirror.save_transcript("main", 999, 1, "whisper-1", "Secret transcript")
 
     for act in ("info", "sheet", "transcribe"):
-        with pytest.raises(TgMcpError) as exc_pol:
+        with pytest.raises(GramgrepError) as exc_pol:
             await tg_media_impl(
                 ctx_pol,
                 action=act,
@@ -1054,7 +1054,7 @@ async def test_targets_topic_allowlist_enforced_across_sheet_info_and_cached_tra
     ctx.mirror.save_transcript("main", cid, 2, "whisper-1", "Secret topic 20 transcript")
 
     for act in ("info", "sheet", "transcribe"):
-        with pytest.raises(TgMcpError) as exc_topic:
+        with pytest.raises(GramgrepError) as exc_topic:
             await tg_media_impl(
                 ctx,
                 action=act,
