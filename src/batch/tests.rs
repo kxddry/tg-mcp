@@ -1,6 +1,8 @@
 use super::*;
 use proptest::prelude::*;
 
+mod output;
+
 #[test]
 fn references() {
     let mut v = json!(["$2.a[-1]", "{$item.id}/${index}", "$100", "$2.missing"]);
@@ -188,6 +190,9 @@ async fn preflight_checks_every_step_before_dispatch() -> Result<()> {
         json!({"id":"a","tool":"people","where":{"f":{"exists":"false"}}}),
         json!({"id":"a","tool":"people","select":[" "]}),
         json!({"id":"a","tool":"people","for_each":"prefix {$first}"}),
+        json!({"id":"a","tool":"people","for_each":"$first.rows","dedup":true}),
+        json!({"id":"a","tool":"messages","args":{"chat":101,"around_id":1},"dedup":true}),
+        json!({"id":"a","tool":"messages","for_each":"$first.rows","args":{"chat":101},"dedup":true}),
         json!({"id":"a","tool":"people","extra":true}),
     ] {
         assert_failure(&app, json!([first, last]), "INVALID_ARGUMENT").await;

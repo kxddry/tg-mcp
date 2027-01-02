@@ -176,11 +176,11 @@ impl Recording {
     ) -> Result<Option<Value>> {
         ensure!(app.enabled("media"), "TOOL_DISABLED: media");
         ensure!(self.source != 0, "INVALID_MEDIA: missing document identity");
-        if args.force == Some(true) {
+        let focused = args.focused();
+        if args.force == Some(true) || (focused && args.include_segments == Some(false)) {
             return Ok(None);
         }
-        let focused = args.focused();
-        let timed = focused || args.timestamps.unwrap_or_default();
+        let timed = focused || args.timed();
         let Some(mut data) = self.for_read(app, account, timed)? else {
             return Ok(None);
         };
@@ -191,7 +191,7 @@ impl Recording {
             preview["segments"] = data["segments"].take();
             return Ok(Some(preview));
         }
-        Ok(Some(media_fields(data, true, timed)))
+        Ok(Some(media_fields(data, true, args)))
     }
     fn save_auto(self, app: &App, label: &str, data: &Value, incoming: bool) -> Result<()> {
         app.config.require(self.chat, self.topic)?;
@@ -228,14 +228,27 @@ fn prefer(app: &App) -> bool {
     app.config.get("TELEGRAM_TRANSCRIBE_PRIORITY") == Some("telegram")
 }
 
-fn media_fields(mut data: Value, cached: bool, timed: bool) -> Value {
+fn media_fields(mut data: Value, cached: bool, args: &Media) -> Value {
     let model = data
         .get("model")
         .filter(|v| !v.is_null())
         .unwrap_or(&data["origin"]);
     let mut out = json!({"cached": cached, "model": model});
-    out["transcript"] = data["text"].take();
-    if timed {
+    if args.segments_only == Some(true) {
+        // Providers can return partial timings, and the segment list has its own
+        // storage limit. Only claim coverage when it reproduces the saved text.
+        let text = data["text"].as_str().unwrap_or_default();
+        let words = data["segments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["text"].as_str())
+            .flat_map(str::split_whitespace);
+        out["segments_complete"] = json!(!text.is_empty() && words.eq(text.split_whitespace()));
+    } else {
+        out["transcript"] = data["text"].take();
+    }
+    if args.timed() {
         out["segments"] = data["segments"].take();
     }
     out
@@ -295,7 +308,7 @@ pub(crate) async fn transcribe(
     if !force && app.config.speech_provider() == "external" {
         external::check_retry(app, &account.label, r)?;
     }
-    let timed = args.timestamps.unwrap_or_default();
+    let timed = args.timed();
     let mode = external::Mode::Explicit {
         timed,
         force,
@@ -309,7 +322,7 @@ pub(crate) async fn transcribe(
     };
     app.mirror
         .save_recording(&account.label, r.chat, r.id, r.source, observed, &data)?;
-    Ok(media_fields(data, false, timed))
+    Ok(media_fields(data, false, args))
 }
 
 const READ_REQUESTS: usize = 5;
@@ -391,6 +404,20 @@ fn suggest(app: &App, account: &Account, row: &mut Value, r: Recording) {
     if provider == "off" {
         row["transcript_skipped"] = json!("unconfigured");
         return;
+    }
+    if provider == "external" {
+        match external::retry_remaining(app, &account.label, r) {
+            Ok(0) => (),
+            Ok(seconds) => {
+                row["transcript_skipped"] = json!("retry_later");
+                row["retry_in_sec"] = json!(seconds);
+                return;
+            }
+            Err(_) => {
+                row["transcript_error"] = json!("TRANSCRIPT_CACHE_FAILED");
+                return;
+            }
+        }
     }
     let mut args =
         json!({"action":"transcribe","account":account.label,"chat":r.chat,"msg_id":r.id});
@@ -486,8 +513,8 @@ pub(crate) async fn enrich(app: &App, account: &Account, row: &mut Value, args: 
                 .ok()
                 .flatten()
             else {
-                suggest(app, account, row, r);
                 row["transcript_skipped"] = json!("limit");
+                suggest(app, account, row, r);
                 return;
             };
             match timeout(left, recognize_on_read(app, account, r, sync)).await {
@@ -502,10 +529,10 @@ pub(crate) async fn enrich(app: &App, account: &Account, row: &mut Value, args: 
                     return;
                 }
                 Err(_) => {
+                    row["transcript_skipped"] = json!("timeout");
                     if current().is_ok() {
                         suggest(app, account, row, r);
                     }
-                    row["transcript_skipped"] = json!("timeout");
                     return;
                 }
             }

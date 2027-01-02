@@ -136,6 +136,8 @@ impl<'a> Query<'a> {
             Self::Messages(a) => Request::Messages(Messages {
                 account,
                 cursor: None,
+                // The merged continuation describes the read, not its presentation.
+                skip_transcripts: label != "all" && a.skip_transcripts,
                 // Even if unread state has no read marker, fetch the same end
                 // of every account's history before applying the merged limit.
                 reverse: if a.unread_only == Some(true) {

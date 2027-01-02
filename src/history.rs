@@ -600,7 +600,8 @@ impl<'a> Reader<'a> {
                 .mirror
                 .upsert_snapshot(&self.account.label, &rows, self.started)?;
         }
-        let transcripts = !matches!(self.mode, Mode::Scheduled | Mode::Calls)
+        let transcripts = !self.args.skip_transcripts
+            && !matches!(self.mode, Mode::Scheduled | Mode::Calls)
             && self.app.config.flag("TELEGRAM_INCLUDE_TRANSCRIPTS", true);
         if !deferred {
             for row in &mut rows {
@@ -649,7 +650,7 @@ pub(crate) async fn finish_merged(
     }
     // The speech budget belongs to the whole call. Spend it in output order.
     for row in rows {
-        if !row["media"].is_null() {
+        if !args.skip_transcripts && !row["media"].is_null() {
             let account = row["account"]
                 .as_str()
                 .and_then(|label| sources.get(label))
@@ -721,5 +722,24 @@ async fn single(
     } else {
         reader.history(window).await?
     };
+    if args.save_position {
+        // Use the effective per-topic bound, including offsets resolved from
+        // aliases. An empty poll must not forget an existing subscription.
+        let next = rows
+            .iter()
+            .map(|m| m.id)
+            .max()
+            .or_else(|| reader.meta["next_after_id"].as_i64().map(|n| n as i32))
+            .or(window.after)
+            .or_else(|| (!reader.truncated).then_some(0));
+        if let Some(after) = next {
+            let mut mark =
+                json!({"account":account.label,"chat":reader.data["chat_id"],"after_id":after});
+            if let Some(topic) = window.topic {
+                mark["topic_id"] = json!(topic);
+            }
+            reader.meta["checkpoint"] = mark;
+        }
+    }
     reader.finish(rows).await
 }

@@ -107,7 +107,7 @@ fn matches(row: &Value, fields: &Filter) -> bool {
         })
     })
 }
-pub(super) fn primary(v: &Value) -> Option<&'static str> {
+pub(crate) fn primary(v: &Value) -> Option<&'static str> {
     [
         "messages",
         "chats",
@@ -131,7 +131,7 @@ pub(super) fn primary(v: &Value) -> Option<&'static str> {
     .into_iter()
     .find(|k| v[*k].is_array())
 }
-fn project(row: &mut Value, fields: &[&str]) -> Result<()> {
+pub(crate) fn project(row: &mut Value, fields: &[&str]) -> Result<()> {
     // Keep top-level selections (including entire SQL results) in place.
     // Flatten dotted paths before discarding their parent objects.
     let mut nested = Map::new();
@@ -147,9 +147,46 @@ fn project(row: &mut Value, fields: &[&str]) -> Result<()> {
         .as_object_mut()
         .context("INVALID_ARGUMENT: select requires object fields")?;
     object.retain(|key, value| {
-        fields.contains(&key.as_str()) || (key == "errors" && nonempty(value))
+        fields.contains(&key.as_str())
+            || (key == "errors" && nonempty(value))
+            || (key == "reply_to_peer_id" && fields.contains(&"reply_to"))
     });
     object.extend(nested);
+    Ok(())
+}
+
+// A multi-chat page is a list of independent histories. Keep their boundaries
+// even if a projection only asks for fields inside each message.
+fn project_chat(chat: &mut Value, fields: &[&str]) -> Result<()> {
+    const BOUNDS: &[&str] = &[
+        "index",
+        "account",
+        "chat_id",
+        "topic_id",
+        "count",
+        "next_after_id",
+        "next_before_id",
+        "truncated",
+        "unread_state_unavailable",
+        "unread_mark_fallback",
+    ];
+    let nested = fields.iter().any(|key| {
+        !BOUNDS.contains(key)
+            && !matches!(
+                *key,
+                "messages" | "chat_title" | "read_inbox_max_id" | "unread_mark"
+            )
+    });
+    if nested {
+        for row in chat["messages"].as_array_mut().unwrap() {
+            project(row, fields)?;
+        }
+    }
+    chat.as_object_mut().unwrap().retain(|key, _| {
+        fields.contains(&key.as_str())
+            || (nested && key == "messages")
+            || BOUNDS.contains(&key.as_str())
+    });
     Ok(())
 }
 pub(super) fn nonempty(v: &Value) -> bool {
@@ -162,6 +199,10 @@ pub(super) fn nonempty(v: &Value) -> bool {
     }
 }
 impl Projection<'_> {
+    pub(super) fn keeps(&self, row: &Value) -> bool {
+        self.filter.is_none_or(|fields| matches(row, fields))
+    }
+
     pub(super) fn apply(&self, out: &mut Output, each: bool) -> Result<()> {
         let Output { data, meta, images } = out;
         let fields = &self.fields;
@@ -181,13 +222,13 @@ impl Projection<'_> {
             data.as_array_mut()
         };
         if let Some(rows) = list {
-            if let Some(filter) = self.filter {
+            if self.filter.is_some() {
                 ensure!(
                     rows.iter().all(Value::is_object),
                     "INVALID_ARGUMENT: where requires object rows"
                 );
                 let original = rows.len();
-                rows.retain(|r| matches(r, filter));
+                rows.retain(|r| self.keeps(r));
                 // A sheet still contains every tile even when its manifest is filtered.
                 ensure!(
                     images.is_empty() || rows.len() == original,
@@ -196,7 +237,11 @@ impl Projection<'_> {
             }
             if !wrapper && !fields.is_empty() {
                 for row in rows {
-                    project(row, fields)?
+                    if key == Some("chats") && row["messages"].is_array() {
+                        project_chat(row, fields)?;
+                    } else {
+                        project(row, fields)?;
+                    }
                 }
             }
         } else {

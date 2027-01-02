@@ -8,10 +8,11 @@ use std::{collections::HashSet, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 mod budget;
-mod projection;
+pub(crate) mod projection;
 mod refs;
 #[cfg(test)]
 mod tests;
+mod windows;
 
 use budget::{Budget, trim};
 use projection::{Projection, nonempty};
@@ -25,6 +26,7 @@ const MIN_BYTES: u32 = 4096;
 const DEFAULT_BYTES: u32 = 96_000;
 const MAX_BYTES: u32 = 200_000;
 const RETURN_MARGIN: Duration = Duration::from_millis(250);
+const NEXT: [&str; 3] = ["next_cursor", "next_before_id", "next_after_id"];
 
 // Count completed targets independently of the rows they returned. In
 // particular, an empty chat succeeds, while a skipped chat is still unknown.
@@ -153,6 +155,21 @@ fn preflight<'a>(app: &App, batch: &'a Batch) -> Result<Vec<Prepared<'a>>> {
                 .is_none_or(|s| refs::EXACT.is_match(s)),
             "INVALID_ARGUMENT: invalid for_each"
         );
+        if step.dedup == Some(true) {
+            ensure!(
+                tool == "messages"
+                    && step.for_each.is_some()
+                    && step
+                        .args
+                        .as_ref()
+                        .is_some_and(|args| !args["chat"].is_null()
+                            && !args["around_id"].is_null()
+                            && args["account"] != "all"
+                            && args["chats"].is_null()
+                            && args["after_map"].is_null()),
+                windows::INVALID
+            );
+        }
         let projection = Projection::new(&step.filter, step.select.as_deref())?;
         prepared.push(Prepared {
             step,
@@ -185,7 +202,9 @@ fn collect(mut out: Output, meta: &mut Value, images: &mut Vec<Vec<u8>>) -> Valu
     }
     // History records skipped targets in metadata. Media returns the last
     // failed target together with the items that preceded the rate limit.
-    let limit = if nonempty(&out.meta["skipped_rate_limited"]) {
+    let limit = if nonempty(&out.meta["skipped_rate_limited"])
+        || out.meta["stopped_reason"] == "rate_limited"
+    {
         Some(&out.meta)
     } else {
         out.data["errors"]
@@ -196,9 +215,103 @@ fn collect(mut out: Output, meta: &mut Value, images: &mut Vec<Vec<u8>>) -> Valu
     };
     if let Some(detail) = limit {
         meta["stopped_reason"] = json!("rate_limited");
-        meta["retry_after_sec"] = detail["retry_after_sec"].clone();
+        if detail["retry_after_sec"].is_number() {
+            meta["retry_after_sec"] = detail["retry_after_sec"].clone();
+        }
     }
     out.data
+}
+
+// Keep pagination outside the projected data used by $step references.
+// Hidden steps still report gaps and target failures without echoing args.
+fn progress(out: &Output, step: &Step, i: usize) -> Option<Value> {
+    let mut page = json!({});
+    for key in NEXT.into_iter().chain([
+        "next_index",
+        "retry_page",
+        "stopped_reason",
+        "retry_after_sec",
+    ]) {
+        if !out.meta[key].is_null() {
+            page[key] = out.meta[key].clone();
+        }
+    }
+    if let Some(from) = out.meta["resume"]["from_index"].as_u64() {
+        page["resume"] = json!({"from_index":from});
+    }
+    if out.meta["truncated"] == true && !nonempty(&page) {
+        page["truncated"] = json!(true);
+    }
+    if step.emit == Some(false) {
+        for key in [
+            "summary",
+            "account_errors",
+            "account_retry_after_sec",
+            "skipped_accounts",
+            "partial",
+        ] {
+            if nonempty(&out.meta[key]) {
+                page[key] = out.meta[key].clone();
+            }
+        }
+        if nonempty(&out.data["errors"]) {
+            page["errors"] = out.data["errors"].clone();
+        }
+        if let Some(chats) = out.data["chats"].as_array() {
+            let bounds: Vec<_> = chats
+                .iter()
+                .filter(|chat| chat["truncated"] == true)
+                .map(|chat| {
+                    let mut bound = json!({});
+                    for key in [
+                        "index",
+                        "account",
+                        "chat_id",
+                        "topic_id",
+                        "next_after_id",
+                        "next_before_id",
+                    ] {
+                        if let Some(v) = chat.get(key) {
+                            bound[key] = v.clone();
+                        }
+                    }
+                    bound
+                })
+                .collect();
+            if !bounds.is_empty() {
+                page["chats"] = Value::Array(bounds);
+            }
+        }
+    }
+    if !nonempty(&page) {
+        return None;
+    }
+    page["step_id"] = json!(step.id);
+    if step.for_each.is_some() {
+        page["index"] = json!(i);
+    }
+    Some(page)
+}
+
+// A visible single call already has an unambiguous step key. Put its
+// continuation alongside the list, as for individual chats in a multi-read.
+fn attach_pages(env: &mut Value, pages: &mut Vec<Value>) {
+    pages.retain_mut(|page| {
+        let Some(result) = page["step_id"]
+            .as_str()
+            .and_then(|id| env.get_mut(id))
+            .filter(|result| result.is_object() && page.get("index").is_none())
+        else {
+            return true;
+        };
+        let fields = page.as_object_mut().unwrap();
+        for key in NEXT {
+            if let Some(v) = fields.remove(key) {
+                result[key] = v;
+            }
+        }
+        fields.len() > 1
+    });
 }
 
 pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
@@ -214,6 +327,9 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
     let mut errors = vec![];
     let mut images = vec![];
     let mut order = vec![];
+    let mut windows = vec![];
+    let mut pages = vec![];
+    let mut image_steps = vec![];
     for Prepared {
         step,
         tool,
@@ -221,6 +337,8 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
     } in steps
     {
         let each = step.for_each.is_some();
+        let hidden = step.emit == Some(false);
+        let mut hits = vec![];
         let base = Scope {
             results: &env,
             item: None,
@@ -264,9 +382,23 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
             }
             let call = async {
                 let request = Request::parse(tool, input)?;
+                let target = (step.dedup == Some(true))
+                    .then(|| windows::Target::resolve(&request, i))
+                    .transpose()?;
                 let mut out = app.execute(request).await?;
+                let window = target
+                    .filter(|_| !hidden)
+                    .map(|target| target.capture(&out, &projection))
+                    .transpose()?;
                 projection.apply(&mut out, each)?;
-                Ok(out)
+                if let Some(window) = window {
+                    ensure!(
+                        out.data["messages"].is_array(),
+                        "INVALID_ARGUMENT: dedup selection must retain messages"
+                    );
+                    hits.push(window);
+                }
+                Ok::<_, anyhow::Error>(out)
             };
             let Ok(result) = timeout_at(deadline, call).await else {
                 ensure!(
@@ -282,14 +414,20 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
                     let detail = &failure["error"];
                     let code = detail["code"].as_str().unwrap_or("SUBTOOL_ERROR");
                     let message = detail["message"].as_str().unwrap_or("Subtool failed");
+                    let mut err = json!({"step_id":step.id,"code":code,"message":message.trim()});
+                    if each {
+                        err["index"] = json!(i)
+                    }
                     if rate_limited(detail) {
                         if !each && order.is_empty() {
                             return Err(e);
                         }
                         meta["stopped_reason"] = json!("rate_limited");
                         if detail["retry_after_sec"].is_number() {
-                            meta["retry_after_sec"] = detail["retry_after_sec"].clone()
+                            meta["retry_after_sec"] = detail["retry_after_sec"].clone();
+                            err["retry_after_sec"] = detail["retry_after_sec"].clone();
                         }
+                        errors.push(err);
                         break;
                     }
                     if !step.continue_on_error.unwrap_or(each)
@@ -300,13 +438,15 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
                     {
                         return Err(e);
                     }
-                    let mut err = json!({"step_id":step.id,"code":code,"message":message.trim()});
-                    if each {
-                        err["index"] = json!(i)
-                    }
                     errors.push(err)
                 }
-                Ok(out) => {
+                Ok(mut out) => {
+                    pages.extend(progress(&out, step, i));
+                    if hidden {
+                        out.images.clear();
+                    } else if !out.images.is_empty() && images.len() < MAX_IMAGES {
+                        image_steps.push(step.id.as_str());
+                    }
                     results.push(collect(out, &mut meta, &mut images));
                     if !meta["stopped_reason"].is_null() {
                         break;
@@ -325,12 +465,25 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
                 results.pop().unwrap_or_default()
             };
             order.push(step.id.as_str());
+            if !hits.is_empty() {
+                windows.push((&step.id, hits));
+            }
         }
         if stop {
             break;
         }
     }
     meta["steps_completed"] = json!(order.len());
+    for step in &args.steps {
+        if step.emit == Some(false) {
+            env.as_object_mut().unwrap().remove(&step.id);
+        }
+    }
+    order.retain(|id| env.get(*id).is_some());
+    for (id, hits) in windows {
+        windows::merge(&mut env[id], hits)?;
+    }
+    attach_pages(&mut env, &mut pages);
     meta["returned"] = json!(order.len());
     if !images.is_empty() {
         meta["images_returned"] = json!(images.len())
@@ -338,6 +491,21 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
     let mut data = json!({});
     data["results"] = env;
     data["errors"] = Value::Array(errors);
+    if !pages.is_empty() {
+        data["progress"] = Value::Array(pages);
+    }
+    crate::presentation::batch(&mut data, args, &app.config);
     trim(&mut data, &order, &mut meta, max)?;
+    if image_steps.iter().any(|id| {
+        meta["trimmed_steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().any(|step| step == *id))
+    }) {
+        // Never attach a contact sheet with a partial or missing manifest.
+        images.clear();
+        meta["images_returned"] = json!(0);
+        meta["images_truncated"] = json!(true);
+    }
+    meta["returned"] = json!(data["results"].as_object().unwrap().len());
     Ok(Output { data, meta, images })
 }

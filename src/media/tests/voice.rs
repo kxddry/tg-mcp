@@ -111,6 +111,32 @@ fn transcribe() -> Media {
 }
 
 #[tokio::test]
+async fn document_controls_reject_audio_and_video_before_any_transfer() -> Result<()> {
+    let (_dir, app, cloud) = fixture().await?;
+    let account = Account::offline("default", 77);
+    for controls in [
+        json!({"query":"ok"}),
+        json!({"pages":[1]}),
+        json!({"excerpt_chars":120}),
+    ] {
+        let mut args: Media = serde_json::from_value(controls)?;
+        args.action = Some(MediaAction::Inspect);
+        args.msg_id = Some(42);
+        let err = cloud.media(&app, 42, 105, &args).await.err().unwrap();
+        assert_eq!(crate::failure(&err)["error"]["code"], "INVALID_ARGUMENT");
+        let source = recording(None, json!({"msg_id":42}), true)?;
+        let err = process(&app, &account, source, &args, validate(&args)?)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(crate::failure(&err)["error"]["code"], "INVALID_ARGUMENT");
+    }
+    assert!(cloud.loads.lock().unwrap().is_empty());
+    assert!(cloud.posts.lock().unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn partial_batch_keeps_audio_and_indices_across_reopen() -> Result<()> {
     let (_dir, app, cloud) = fixture().await?;
     let account = Account::offline("default", 77);
@@ -184,7 +210,9 @@ async fn partial_batch_keeps_audio_and_indices_across_reopen() -> Result<()> {
         speech::enrich(&app, &account, &mut row, &Messages::default()).await;
         if doc == EMPTY {
             assert!(row.get("transcript").is_none());
-            assert_eq!(row["transcribe"]["args"]["msg_id"], 43);
+            assert!(row.get("transcribe").is_none());
+            assert_eq!(row["transcript_skipped"], "retry_later");
+            assert!((1..=120).contains(&row["retry_in_sec"].as_u64().unwrap()));
         } else {
             assert_eq!(row["transcript"], format!("voice {doc}"));
             let hit = cloud
@@ -197,10 +225,7 @@ async fn partial_batch_keeps_audio_and_indices_across_reopen() -> Result<()> {
     }
     let mut history = json!({"messages":refreshed});
     speech::suggest_batches(&mut history);
-    assert_eq!(
-        history["batch_transcribe"][0]["args"]["msg_ids"],
-        json!([43])
-    );
+    assert!(history.get("batch_transcribe").is_none());
     assert_eq!(*cloud.posts.lock().unwrap(), [SLOW, 103, EMPTY]);
     assert_eq!(*cloud.loads.lock().unwrap(), [SLOW, 103, EMPTY]);
     Ok(())
@@ -277,6 +302,45 @@ async fn old_story_response_cannot_evict_new_audio() -> Result<()> {
 }
 
 #[tokio::test]
+async fn timeout_preserves_success_and_excludes_the_inflight_item_from_the_tail() -> Result<()> {
+    let (_dir, app, cloud) = fixture().await?;
+    let args = transcribe();
+    let mut batch = Batch::default();
+    let first = cloud.media(&app, 41, 103, &args).await;
+    assert!(batch.push("default", first, || json!({"msg_id":41})));
+    let mut pending = Box::pin(cloud.media(&app, 42, SLOW, &args));
+    cloud.accepted(pending.as_mut()).await?;
+    let result = attempt(Some(Instant::now()), pending).await;
+    assert!(!batch.push("default", result, || json!({"msg_id":42})));
+    let out = batch
+        .finish(&app, "default", MediaAction::Transcribe, 3, None)
+        .await?;
+    assert_eq!(out.data["items"][0]["transcript"], "voice 103");
+    assert_eq!(out.data["errors"][0]["index"], 1);
+    assert_eq!(
+        out.data["errors"][0]["error"]["code"],
+        "TRANSCRIBE_UNCONFIRMED"
+    );
+    assert_eq!(out.data["rate_limited_remaining"], 0);
+    assert_eq!(out.meta["stopped_reason"], "timeout_budget");
+    assert_eq!(out.meta["next_index"], 2);
+    assert_eq!(
+        out.meta["summary"],
+        json!({
+            "status":"partial","requested":3,"succeeded":1,"failed":1,"skipped":1
+        })
+    );
+    let err = cloud.media(&app, 42, SLOW, &args).await.err().unwrap();
+    assert_eq!(
+        crate::failure(&err)["error"]["code"],
+        "TRANSCRIBE_RETRY_LATER"
+    );
+    assert_eq!(*cloud.posts.lock().unwrap(), [103, SLOW]);
+    cloud.release.notify_one();
+    Ok(())
+}
+
+#[tokio::test]
 async fn deadline_guards_the_same_recording_across_restart() -> Result<()> {
     let (_dir, app, cloud) = fixture().await?;
     let args = transcribe();
@@ -340,6 +404,16 @@ async fn http_error_expires_once_and_success_clears_the_guard() -> Result<()> {
         Ok(())
     };
     stamp(110)?;
+    let account = Account::offline("default", 77);
+    let note = json!({"chat_id":10,"id":42,"media":{"type":"voice","source_id":UNAVAILABLE}});
+    let args_read = Messages {
+        sync_to_db: Some(false),
+        ..Default::default()
+    };
+    let mut before = note.clone();
+    speech::enrich(&app, &account, &mut before, &args_read).await;
+    assert!((1..=10).contains(&before["retry_in_sec"].as_u64().unwrap()));
+    assert!(before.get("transcribe").is_none());
     let err = cloud
         .media(&app, 42, UNAVAILABLE, &args)
         .await
@@ -351,6 +425,10 @@ async fn http_error_expires_once_and_success_clears_the_guard() -> Result<()> {
     );
     assert_eq!(*cloud.loads.lock().unwrap(), [UNAVAILABLE]);
     stamp(121)?;
+    let mut after = note;
+    speech::enrich(&app, &account, &mut after, &args_read).await;
+    assert_eq!(after["transcribe"]["args"]["msg_id"], 42);
+    assert!(after.get("retry_in_sec").is_none());
     let ok = cloud.media(&app, 42, UNAVAILABLE, &args).await?;
     assert_eq!(ok.data["cached"], false);
     assert!(ok.data.get("upload_attempt").is_none());

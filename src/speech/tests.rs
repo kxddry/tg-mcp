@@ -161,6 +161,37 @@ async fn cached_media_respects_priority_timing_and_force() -> Result<()> {
 }
 
 #[tokio::test]
+async fn segments_only_checks_coverage_without_changing_cached_text() -> Result<()> {
+    let (_dir, app, account) = offline(&[]).await?;
+    let r = Recording::document(37, 4, 6);
+    let args = Media {
+        action: Some(MediaAction::Transcribe),
+        segments_only: Some(true),
+        ..Default::default()
+    };
+    let segments = json!([{"start":0,"end":1,"text":"Есть"},{"start":1,"end":2,"text":"ответ"}]);
+    for (text, complete) in [("Есть\nответ", true), ("Есть ответ и пояснение", false)]
+    {
+        app.mirror.save_transcript(
+            &account.label,
+            37,
+            4,
+            6,
+            &json!({"origin":"external", "model":"fixture","text":text,"segments":segments}),
+        )?;
+        let out = r.cached_media(&app, &account, &args)?.unwrap();
+        assert!(out.get("transcript").is_none());
+        assert_eq!(out["segments_complete"], complete);
+        assert_eq!(out["segments"], segments);
+        assert_eq!(
+            r.cached_media(&app, &account, &Media::default())?.unwrap()["transcript"],
+            text
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn focused_inspection_only_supplies_cached_segments() -> Result<()> {
     let (_dir, app, account) = offline(&[]).await?;
     let recording = Recording::document(37, -4, 6);
@@ -536,7 +567,13 @@ async fn voice_hint_and_explicit_cloud_request_share_the_cache() -> Result<()> {
     let health = app.call("health", json!({})).await?.data;
     assert_eq!(health["speech"]["provider"], "external");
     assert!(!health.to_string().contains("fixture-only"));
-    assert!(app.instructions().contains("test_media(action=transcribe"));
+    let tools = app.tools();
+    let description = tools
+        .iter()
+        .find(|t| t.name == "test_media")
+        .and_then(|t| t.description.as_deref())
+        .unwrap();
+    assert!(description.contains("action=transcribe") && description.contains("may upload audio"));
     assert_eq!(count.load(Ordering::SeqCst), 0);
 
     let args: Media = serde_json::from_value(before["transcribe"]["args"].clone())?;

@@ -221,6 +221,11 @@ mod tests {
             (json!({"start_sec":1.5}), json!([segments[1], segments[2]])),
             (json!({"end_sec":1}), json!([segments[0]])),
             (json!({"frames":2}), segments.clone()),
+            (json!({"frames":2,"include_segments":false}), Value::Null),
+            (
+                json!({"frames":2,"include_segments":true}),
+                segments.clone(),
+            ),
             (json!({"at_sec":3}), Value::Null),
         ] {
             let mut args: Media = serde_json::from_value(controls)?;

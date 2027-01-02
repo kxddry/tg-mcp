@@ -77,6 +77,7 @@ These are the parameters for `tools/call` on the default account. The first step
       {
         "id": "hits",
         "tool": "search",
+        "emit": false,
         "args": {"query": "folder", "limit": 2},
         "select": ["chat_id", "id"]
       },
@@ -84,6 +85,7 @@ These are the parameters for `tools/call` on the default account. The first step
         "id": "context",
         "tool": "messages",
         "for_each": "$hits.results",
+        "dedup": true,
         "args": {"chat": "$item.chat_id", "around_id": "$item.id", "context_size": 2},
         "select": ["chat_id", "id", "reply_to", "date_utc", "text"]
       }
@@ -92,18 +94,19 @@ These are the parameters for `tools/call` on the default account. The first step
 }
 ```
 
-Check `data.results.context`, `data.errors` and `meta.truncated`. One MCP call can make several Telegram requests. For replies farther down the thread, use the [tested local query](docs/agents.md#find-a-question-and-its-direct-replies).
+Read `data.results.context` by chat. Each group's `hits` lists the IDs in each window. Check `data.errors`, `data.progress` and `meta.truncated`. One MCP call can make several Telegram requests. For replies farther down the thread, use the [tested local query](docs/agents.md#find-a-question-and-its-direct-replies).
 
 </details>
 
 ## Keep the context small
 
-- **Control context size.** Use `select`, `where` and a byte budget to keep results small. In the [local search benchmark](benchmarks/README.md), returning only IDs for the same 20 matches cut response text from 3,487 to 577 bytes.
-- **Limit tool discovery.** The full 15-tool catalog fits in 17 KiB of compact JSON without a prefix. Set `TELEGRAM_EXPOSED_TOOLS=search,messages,batch` to advertise just those tools and `health`.
+- **Read a conversation.** Responses are compact by default. On the [same 30 synthetic messages](benchmarks/README.md), request and response together cost 3,519 tokens in 0.4.0, 1,789 with the new default and 870 with `format="rows"`. For fewer fields try `messages(chat=101, select=["id","text"])`.
+- **Find the relevant passages.** Try `search(query="folder", view="brief")`. Retrieve the full message by ID before quoting it. To see the latest unread conversations, use `chats(unread_only=true, view="brief")`.
+- **Limit tool discovery.** Set `TELEGRAM_EXPOSED_TOOLS=search,messages,batch` to advertise just those tools and `health`.
 - **Choose live or local data.** Use `search` for live Telegram results. Use `sql` for joins, counts and full-text search across cached messages and voice transcripts. Check coverage before counting. The mirror retains 90 days by default and can be incomplete.
-- **Read only what changed.** Resume `wait` with a cursor or fetch new messages from up to 20 chats using per-chat offsets. Track each message by account, chat and message ID.
+- **Read only what changed.** Resume `wait` with a cursor or use `messages(checkpoint=true)` with up to 20 chat targets to obtain new positions. Track each message by account, chat and message ID.
 - **Transcribe voice notes.** Use `media` with `action="transcribe"` and your OpenAI-compatible provider without Premium or file export. [Local models](docs/voice.md) require a separate opt-in build.
-- **Inspect attachments selectively.** Read metadata, preview documents, view a contact sheet or request one frame from a video. Video decoding and audio extraction use optional FFmpeg tools.
+- **Inspect attachments selectively.** Search documents with `query`, select PDF pages, view a contact sheet or request one frame from a video. Video decoding and audio extraction use optional FFmpeg tools.
 
 ## Choose the tools your agent gets
 

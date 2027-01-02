@@ -16,6 +16,7 @@ mod media;
 pub mod mirror;
 #[cfg(feature = "local-asr")]
 pub mod models;
+mod presentation;
 mod preview;
 mod rate;
 mod record;
@@ -173,18 +174,23 @@ impl App {
             "telegram://health" => self.health(false).await.data,
             "telegram://changelog" => return Ok(updates::CHANGELOG.to_owned()),
             "telegram://schema" if self.enabled("sql") => self.mirror.schema()?,
+            "telegram://schema/brief" if self.enabled("sql") => self.mirror.brief_schema()?,
             "telegram://inbox" if self.enabled("sql") => self.mirror.inbox()?,
             _ => bail!("RESOURCE_NOT_FOUND: unavailable resource"),
         };
         Ok(value.to_string())
     }
 
-    pub async fn call(&self, tool: &str, args: Value) -> Result<Output> {
+    pub async fn call(&self, tool: &str, mut args: Value) -> Result<Output> {
         ensure!(self.enabled(tool), "TOOL_DISABLED: tool is not exposed");
-        let mut out = self.execute(Request::parse(tool, args)?).await?;
+        let options = presentation::Options::take(tool, &mut args)?;
+        let mut request = Request::parse(tool, args)?;
+        let plan = options.prepare(&mut request)?;
+        let mut out = self.execute(request).await?;
         if tool == "messages" {
             speech::suggest_batches(&mut out.data);
         }
+        plan.apply(tool, &mut out)?;
         Ok(out)
     }
 

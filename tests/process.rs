@@ -481,8 +481,8 @@ async fn batch_checks_resolved_arguments_even_with_write_grants() -> Result<()> 
 
 async fn check_resources(client: &Client, health: &Value, sql: bool) -> Result<()> {
     let resources = client.list_all_resources().await?;
-    assert_eq!(resources.len(), if sql { 4 } else { 2 });
-    for key in ["health", "changelog", "inbox", "schema"] {
+    assert_eq!(resources.len(), if sql { 5 } else { 2 });
+    for key in ["health", "changelog", "inbox", "schema", "schema/brief"] {
         let uri = format!("telegram://{key}");
         let exposed = sql || matches!(key, "health" | "changelog");
         assert_eq!(resources.iter().any(|r| r.uri == uri), exposed, "{uri}");
@@ -506,6 +506,20 @@ async fn check_resources(client: &Client, health: &Value, sql: bool) -> Result<(
         let resource: Value = serde_json::from_str(text)?;
         match key {
             "health" => assert_eq!(resource["tools"], health["tools"]),
+            "schema/brief" => {
+                assert!(
+                    resource["tables"]["messages"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("reply_to_id"))
+                );
+                assert!(
+                    resource["fts_join"]
+                        .as_str()
+                        .unwrap()
+                        .contains("is_deleted")
+                );
+            }
             "schema" => assert_eq!(
                 resource["identity"]["messages"],
                 json!(["account", "chat_id", "msg_id"])

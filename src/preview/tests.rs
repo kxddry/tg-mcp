@@ -18,7 +18,87 @@ fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
 }
 
 fn inspect(bytes: &[u8], name: &str) -> Result<Value> {
-    document(bytes, name, "application/octet-stream")
+    document(
+        bytes,
+        name,
+        "application/octet-stream",
+        &Selection::default(),
+    )
+}
+
+fn selected(bytes: &[u8], name: &str, args: Value) -> Result<Value> {
+    let args: Media = serde_json::from_value(args)?;
+    validate_document(&args)?;
+    document(
+        bytes,
+        name,
+        "application/octet-stream",
+        &Selection::new(&args)?,
+    )
+}
+
+#[test]
+fn literal_search_uses_sanitized_text_beyond_the_normal_preview() -> Result<()> {
+    let input = format!("{}ок 🚀 ВЕРСИЯ[1] да", "э".repeat(TEXT_LIMIT * 2));
+    let result = selected(
+        input.as_bytes(),
+        "a.md",
+        json!({"query":"версия[1]","excerpt_chars":13}),
+    )?;
+    assert_eq!(result["matches"], json!([{"text":"🚀 ВЕРСИЯ[1] д"}]));
+    assert_eq!(result["truncated"], false);
+    assert!(result.get("text").is_none());
+    let text = selected("🚀 ответ".as_bytes(), "a.txt", json!({"excerpt_chars":3}))?;
+    assert_eq!(text["text"], "🚀 о");
+    assert_eq!(text["truncated"], true);
+    let html = br#"<div hidden>needle</div><script>needle</script><div>text</div>"#;
+    let hidden = selected(html, "a.html", json!({"query":"needle"}))?;
+    assert_eq!(hidden["matches"], json!([]));
+    assert_eq!(hidden["truncated"], false);
+    let docx = zip(&[(
+        "word/document.xml",
+        "<p><r><t>before</t></r><r><t>after</t></r></p>",
+    )]);
+    let result = selected(&docx, "a.docx", json!({"query":"REAF","excerpt_chars":4}))?;
+    assert_eq!(result["matches"], json!([{"text":"reaf"}]));
+    assert!(selected(b"test", "a.txt", json!({"pages":[1]})).is_err());
+    assert!(selected(b"test", "a.zip", json!({"query":"foo"})).is_err());
+    assert!(selected(b"test", "a.bin", json!({"excerpt_chars":3})).is_err());
+    Ok(())
+}
+
+#[test]
+fn search_budgets_are_visible_even_when_nothing_matches() -> Result<()> {
+    let input = format!("{}needle", "x".repeat(SEARCH_LIMIT));
+    let result = selected(input.as_bytes(), "a.txt", json!({"query":"needle"}))?;
+    assert_eq!(result["matches"], json!([]));
+    assert_eq!(result["truncated"], true);
+    let result = selected(
+        "🐧".repeat(11).as_bytes(),
+        "a.txt",
+        json!({"query":"🐧","excerpt_chars":1}),
+    )?;
+    assert_eq!(result["matches"].as_array().unwrap().len(), 10);
+    assert_eq!(result["truncated"], true);
+    let large = format!("{}🐧{}", "好".repeat(TEXT_LIMIT), "好".repeat(TEXT_LIMIT));
+    let result = selected(
+        large.as_bytes(),
+        "a.txt",
+        json!({"query":"🐧","excerpt_chars":TEXT_LIMIT}),
+    )?;
+    let rows = result["matches"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r["text"].as_str().unwrap().contains('🐧'))
+    );
+    assert!(
+        rows.iter()
+            .map(|r| r["text"].as_str().unwrap().len())
+            .sum::<usize>()
+            <= TEXT_LIMIT
+    );
+    assert_eq!(result["truncated"], true);
+    Ok(())
 }
 
 #[test]
@@ -52,7 +132,12 @@ ZGVmZA==
 Conclusion</p></body>"#,
         "A".repeat(120_000)
     );
-    let out = document(body.as_bytes(), "web", "Text/HTML; charset=utf-8")?;
+    let out = document(
+        body.as_bytes(),
+        "web",
+        "Text/HTML; charset=utf-8",
+        &Selection::default(),
+    )?;
     assert_eq!(out["text"], "A & B\nLogo\nEnd\nConclusion");
     assert_eq!(out["truncated"], false);
     Ok(())
@@ -188,12 +273,35 @@ fn extracts_pdf_pages() -> Result<()> {
     assert_eq!(preview["pages"], 1);
     assert_eq!(preview["text"], "--- Page 1 ---\nPreview");
     assert!(inspect(b"broken", "a.pdf").is_err());
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 14 Tf 50 450 Td (Second page) Tj ET".to_vec(),
+    ));
+    let second = doc.add_object(dictionary! {"Type"=>"Page","Parent"=>branch,"Contents"=>content});
+    doc.get_dictionary_mut(branch)?
+        .set("Kids", vec![page.into(), second.into()]);
+    doc.get_dictionary_mut(branch)?.set("Count", 2);
+    doc.get_dictionary_mut(pages)?.set("Count", 2);
+    bytes.clear();
+    doc.save_to(&mut bytes)?;
+    let selected_page = selected(&bytes, "a.pdf", json!({"pages":[2,2]}))?;
+    assert_eq!(selected_page["text"], "--- Page 2 ---\nSecond page");
+    assert_eq!(selected_page["pages"], 2);
+    assert_eq!(selected_page["truncated"], false);
+    let result = selected(&bytes, "a.pdf", json!({"query":"second","pages":[2]}))?;
+    assert_eq!(result["matches"], json!([{"page":2,"text":"Second page"}]));
+    assert_eq!(result["truncated"], false);
+    let miss = selected(&bytes, "a.pdf", json!({"query":"second","pages":[1]}))?;
+    assert_eq!(miss["matches"], json!([]));
+    assert!(selected(&bytes, "a.pdf", json!({"pages":[1,3]})).is_err());
     Ok(())
 }
 
 #[test]
 fn pdf_budget_includes_repeated_contents_pages_and_font_maps() -> Result<()> {
     use lopdf::{Document, Stream, dictionary};
+    let pdf_with_limit =
+        |data: &[u8], limit| super::pdf_with_limit(data, limit, &Selection::default());
     let mut doc = Document::with_version("1.5");
     let pages = doc.new_object_id();
     let font =

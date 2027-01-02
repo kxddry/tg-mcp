@@ -26,6 +26,21 @@ macro_rules! options {
 }
 
 options! {
+    BatchFormat {
+        Compact => "compact",
+        Full => "full",
+    }
+    Format {
+        Compact => "compact",
+        Rows => "rows",
+        Full => "full",
+    }
+    View {
+        Ids => "ids",
+        Brief => "brief",
+        Conversation => "conversation",
+        Files => "files",
+    }
     ChatType {
         User => "user",
         Bot => "bot",

@@ -79,6 +79,9 @@ impl Server {
         ];
         if app.enabled("sql") && !app.config.restricted() {
             resources.extend([
+                Resource::new("telegram://schema/brief", "telegram_columns")
+                    .with_description("Mirror columns, coverage and FTS joins.")
+                    .with_mime_type("application/json"),
                 Resource::new("telegram://schema", "telegram_schema")
                     .with_description("SQLite schema, mirror coverage and FTS joins.")
                     .with_mime_type("application/json"),

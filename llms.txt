@@ -6,6 +6,8 @@ Start with health and tools/list. A fresh profile enables nine read tools plus d
 
 Use account, chat_id and id together to identify a live message. In SQL the message ID column is msg_id. Check mirror coverage and filter is_deleted=0. Batch up to eight reads and return only relevant fields. Inspect errors and truncation before drawing conclusions. Verify uncertain writes before retrying.
 
+Read compact messages by default. For long lists use format=rows and match each row to columns, day_utc and senders on its group. Select fields on direct reads. Use view=brief for previews, then read the exact IDs for quotes. In batch use emit=false for intermediate steps and dedup=true for overlapping around_id windows. Check data.progress. Use telegram://schema/brief for mirror columns.
+
 For a normal chat scan with account=all, repeat the direct messages call with the original arguments and cursor=meta.next_cursor even after an empty page. Check meta.account_errors on each page. Keep labels separate when IDs match.
 
 Reuse transcript for voice and video notes. For missing text check uploads_audio and use authorized calls from messages data.batch_transcribe. Call media with action=transcribe and up to 10 msg_ids per account, chat and topic. Read items[].transcript and errors. Skip download and force.

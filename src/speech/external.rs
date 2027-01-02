@@ -33,21 +33,28 @@ pub(super) async fn reserve(events: &Events, label: &str, r: Recording) -> Owned
     lock.lock_owned().await
 }
 
-pub(super) fn check_retry(app: &App, label: &str, r: Recording) -> Result<()> {
+pub(super) fn retry_remaining(app: &App, label: &str, r: Recording) -> Result<u64> {
     let key = crate::mirror::speech_key(label, r.chat, r.id, r.source);
-    check_window(&*app.mirror.lock()?, &key)
+    remaining(&*app.mirror.lock()?, &key)
 }
 
-fn check_window(db: &rusqlite::Connection, key: &str) -> Result<()> {
-    let pending: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_state WHERE key=? AND
-         unixepoch(updated_at,'subsec') > unixepoch('now','subsec') - ?)",
-        params![key, RETRY_SECONDS],
+pub(super) fn check_retry(app: &App, label: &str, r: Recording) -> Result<()> {
+    check_window(retry_remaining(app, label, r)?)
+}
+
+fn remaining(db: &rusqlite::Connection, key: &str) -> Result<u64> {
+    let seconds: Option<f64> = db.query_row(
+        "SELECT unixepoch(updated_at,'subsec') - unixepoch('now','subsec') + ? FROM sync_state WHERE key=?",
+        params![RETRY_SECONDS, key],
         |row| row.get(0),
-    )?;
+    ).optional()?;
+    Ok(seconds.unwrap_or_default().max(0.0).ceil() as u64)
+}
+
+fn check_window(seconds: u64) -> Result<()> {
     ensure!(
-        !pending,
-        "TRANSCRIBE_RETRY_LATER: previous upload may have been billed, retry after two minutes"
+        seconds == 0,
+        "TRANSCRIBE_RETRY_LATER: previous upload may have been billed, retry in {seconds} seconds"
     );
     Ok(())
 }
@@ -263,7 +270,7 @@ fn begin_upload(app: &App, label: &str, r: Recording, mode: Mode) -> Result<Opti
             {
                 return Ok(None);
             }
-            check_window(db, &key)?;
+            check_window(remaining(db, &key)?)?;
         }
         db.execute(
             "DELETE FROM sync_state WHERE key GLOB 'speech:v1:*' AND

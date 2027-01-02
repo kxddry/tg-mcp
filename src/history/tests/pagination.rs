@@ -5,6 +5,7 @@ use std::{
 };
 
 mod merged;
+mod token_bench;
 
 const CHANNEL: i64 = 81;
 const CHAT: i64 = -1_000_000_000_000 - CHANNEL;
@@ -410,7 +411,7 @@ async fn scheduled_queue_check_distinguishes_eight_skips_from_eight_empty_chats(
 async fn partial_history_resumes_only_skipped_targets_with_original_bounds() -> Result<()> {
     let (_dir, mut app) = forum().await?;
     let args = json!({
-        "topic_id":7,"after_id":5,"before_id":45,"reverse":true,"limit":2,
+        "topic_id":7,"after_id":5,"before_id":45,"reverse":true,"limit":2,"view":"ids",
         "sync_to_db":false,"from_date":"2026-12-30","after_map":{(format!("work:{CHAT}")):40},
         "chats":[
             {"account":"default","chat":CHAT},
@@ -440,6 +441,7 @@ async fn partial_history_resumes_only_skipped_targets_with_original_bounds() -> 
     assert_eq!(out.meta["resume"]["from_index"], 2);
     let next = &out.meta["resume"]["args"];
     assert_eq!(next["account"], "default");
+    assert_eq!(next["view"], "ids");
     assert_eq!(next["chats"], json!([args["chats"][2], args["chats"][3]]));
     assert_eq!(next["after_map"], args["after_map"]);
     let last = history(
@@ -620,5 +622,64 @@ async fn same_second_notes_resume_before_the_lookahead_and_preserve_scope() -> R
         last.data["batch_transcribe"][0]["args"]["msg_ids"],
         json!([41])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_read_projects_after_snapshot_and_checkpoints_each_topic() -> Result<()> {
+    let (_dir, app) = forum().await?;
+    let out = history(
+        &app,
+        json!({"account":"work","chats":[{"chat":CHAT,"topic_id":7},{"chat":CHAT,"topic_id":8}],
+        "checkpoint":true,"select":["id","text"],"format":"rows"}),
+        [
+            (0, page(vec![note(90, 7, 0, false)], 1, false)),
+            (0, page(vec![message(91, 8)], 1, false)),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        out.data["chats"][0]["columns"],
+        json!(["id", "text", "topic_id"])
+    );
+    assert_eq!(out.data["chats"][0]["rows"], json!([[90, "", 7]]));
+    assert!(out.data.get("batch_transcribe").is_none());
+    let mut next = out.meta["checkpoint"].clone();
+    assert_eq!(
+        next,
+        json!({"chats":[{"account":"work","chat":CHAT,"topic_id":7,"after_id":90},
+        {"account":"work","chat":CHAT,"topic_id":8,"after_id":91}]})
+    );
+    next["checkpoint"] = json!(true);
+    let page2 = history(
+        &app,
+        next,
+        [
+            (90, page(vec![message(92, 7)], 1, false)),
+            (91, page(vec![], 0, false)),
+        ],
+    )
+    .await?;
+    assert_eq!(page2.data["chats"][0]["messages"][0]["id"], 92);
+    assert_eq!(page2.meta["checkpoint"]["chats"][0]["after_id"], 92);
+    assert_eq!(page2.meta["checkpoint"]["chats"][1]["after_id"], 91);
+    let db = app
+        .call(
+            "sql",
+            json!({"sql":"SELECT media_type FROM messages WHERE msg_id=90"}),
+        )
+        .await?;
+    assert_eq!(db.data["rows"], json!([["voice"]]));
+    let single = history(
+        &app,
+        json!({"account":"work","chat":CHAT,"topic_id":7,"checkpoint":true,"view":"ids"}),
+        [(0, page(vec![message(93, 7)], 1, false))],
+    )
+    .await?;
+    assert_eq!(
+        single.meta["checkpoint"],
+        json!({"chat":CHAT,"account":"work","topic_id":7,"after_id":93})
+    );
+    assert_eq!(single.data["messages"], json!([{"id":93,"topic_id":7}]));
     Ok(())
 }

@@ -61,6 +61,7 @@ object_entries!(ChatTarget, MediaTarget, Step);
 #[serde(deny_unknown_fields)]
 pub(crate) struct Health {
     pub(crate) check_updates: Option<bool>,
+    pub(crate) format: Option<BatchFormat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -111,6 +112,11 @@ impl Default for Chats {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Messages {
+    // Computed at the direct read boundary, never accepted from MCP.
+    #[serde(skip)]
+    pub(crate) skip_transcripts: bool,
+    #[serde(skip)]
+    pub(crate) save_position: bool,
     pub(crate) chat: Option<Peer>,
     pub(crate) chats: Option<Vec<Either<Peer, ChatTarget>>>,
     pub(crate) after_map: Option<BTreeMap<String, i32>>,
@@ -217,6 +223,11 @@ pub(crate) struct People {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Media {
+    pub(crate) query: Option<String>,
+    pub(crate) pages: Option<Vec<u32>>,
+    pub(crate) excerpt_chars: Option<u32>,
+    pub(crate) segments_only: Option<bool>,
+    pub(crate) include_segments: Option<bool>,
     pub(crate) chat: Option<Peer>,
     pub(crate) msg_id: Option<i32>,
     pub(crate) action: Option<MediaAction>,
@@ -270,6 +281,7 @@ pub(crate) struct Wait {
 pub(crate) struct Batch {
     pub(crate) steps: Vec<Step>,
     pub(crate) max_bytes: Option<u32>,
+    pub(crate) format: Option<BatchFormat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -286,6 +298,8 @@ pub(crate) struct Step {
     pub(crate) filter: Value,
     pub(crate) select: Option<Vec<String>>,
     pub(crate) continue_on_error: Option<bool>,
+    pub(crate) emit: Option<bool>,
+    pub(crate) dedup: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]

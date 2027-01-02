@@ -126,7 +126,11 @@ async fn restricted_discovery_and_dispatch_agree() -> Result<()> {
     let names: Vec<_> = app.tools().into_iter().map(|t| t.name).collect();
     assert!(names.iter().all(|n| n.starts_with("tg_")));
     assert!(!names.iter().any(|n| n == "tg_sql" || n == "tg_send"));
-    for uri in ["telegram://inbox", "telegram://schema"] {
+    for uri in [
+        "telegram://inbox",
+        "telegram://schema",
+        "telegram://schema/brief",
+    ] {
         assert!(app.resource(uri).await.is_err());
     }
     for (tool, args) in [

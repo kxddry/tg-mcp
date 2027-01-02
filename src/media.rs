@@ -8,10 +8,13 @@ use grammers_client::{
     tl,
 };
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
+use tokio::time::{Instant, timeout_at};
 
 mod cache;
 pub(crate) use cache::VideoCache;
+mod compact;
+pub(crate) use compact::compact;
 mod images;
 mod sources;
 const MIB: usize = 1024 * 1024;
@@ -22,8 +25,17 @@ const TEMPORARY: &str = "TEMPORARY_MEDIA: disappearing media only supports local
 
 const SHEET_LIMIT: usize = 16;
 pub(crate) const TRANSCRIBE_LIMIT: usize = 10;
+const RETURN_MARGIN: Duration = Duration::from_millis(500);
 
 impl Media {
+    pub(crate) fn timed(&self) -> bool {
+        self.timestamps == Some(true) || self.segments_only == Some(true)
+    }
+
+    fn document_controls(&self) -> bool {
+        self.query.is_some() || self.pages.is_some() || self.excerpt_chars.is_some()
+    }
+
     pub(crate) fn focused(&self) -> bool {
         self.at_sec.is_some()
             || self.start_sec.is_some()
@@ -53,9 +65,29 @@ fn validate(a: &Media) -> Result<MediaAction> {
         ensure!(act == MediaAction::Inspect && single, INVALID);
         crate::preview::validate_video(a)?;
     }
-    if a.timestamps.unwrap_or(false) {
+    if a.document_controls() {
         ensure!(
-            single && !a.focused() && matches!(act, MediaAction::Inspect | MediaAction::Transcribe),
+            act == MediaAction::Inspect
+                && single
+                && !a.focused()
+                && !a.timed()
+                && a.force != Some(true),
+            "INVALID_ARGUMENT: query, pages and excerpt_chars require a single document inspection"
+        );
+        crate::preview::validate_document(a)?;
+    }
+    if a.include_segments.is_some() {
+        ensure!(
+            a.focused(),
+            "INVALID_ARGUMENT: include_segments requires visual inspection controls"
+        );
+    }
+    if a.timed() {
+        ensure!(
+            single
+                && !a.focused()
+                && a.timestamps != Some(false)
+                && matches!(act, MediaAction::Inspect | MediaAction::Transcribe),
             INVALID
         )
     }
@@ -331,7 +363,12 @@ async fn process_with(
         || mime == "image/gif"
         || matches!(kind, "video" | "video_note" | "animation");
     let speech = video || matches!(kind, "audio" | "voice");
-    let timestamps = a.timestamps.unwrap_or(false);
+    let timestamps = a.timed();
+    // A request to search a document must never start recognition on a video.
+    ensure!(
+        !a.document_controls() || (!speech && !mime.starts_with("image/")),
+        "INVALID_ARGUMENT: document controls require a text document"
+    );
     ensure!(!a.focused() || video, INVALID);
     ensure!(
         speech || !(act == MediaAction::Transcribe || timestamps),
@@ -412,9 +449,10 @@ async fn process_with(
         let buf = load(&s.media, INPUT_LIMIT).await?;
         let name = s.info["filename"].as_str().unwrap_or("").to_owned();
         let permit = app.decoder.clone().acquire_owned().await?;
+        let selection = crate::preview::Selection::new(a)?;
         let mut doc = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            crate::preview::document(&buf, &name, &mime)
+            crate::preview::document(&buf, &name, &mime, &selection)
         })
         .await??;
         if let Some(truncated) = doc.as_object_mut().and_then(|o| o.remove("truncated")) {
@@ -534,6 +572,21 @@ struct Batch {
     errors: Vec<Value>,
     tiles: Vec<image::RgbImage>,
     limited: bool,
+    timed_out: bool,
+}
+
+// Leave time to return successful items before the outer tool timeout. The
+// provider may have accepted the interrupted upload. Its retry hold remains.
+async fn attempt(
+    deadline: Option<Instant>,
+    request: impl Future<Output = Result<Output>>,
+) -> Result<Output> {
+    let Some(end) = deadline else {
+        return request.await;
+    };
+    timeout_at(end, request).await.context(
+        "TRANSCRIBE_UNCONFIRMED: speech request timed out. Check cached text before retrying. The provider may have billed the upload."
+    )?
 }
 
 impl Batch {
@@ -574,8 +627,9 @@ impl Batch {
                 detail["index"] = json!(index);
                 detail["error"] = crate::failure(&err)["error"].take();
                 self.limited = crate::rate::is_flood_wait(&err) || err.is::<crate::rate::Limited>();
+                self.timed_out = detail["error"]["code"] == "TRANSCRIBE_UNCONFIRMED";
                 self.errors.push(detail);
-                !self.limited
+                !self.limited && !self.timed_out
             }
         }
     }
@@ -599,17 +653,22 @@ impl Batch {
                     .map(|next| app.save_media_position(next.scope, next.offset))
             }
         });
-        let truncated = cursor.is_some() || scanned < total || retry_page;
+        let truncated = cursor.is_some() || scanned < total || retry_page || self.timed_out;
         let summary = crate::batch::summary(total, self.items.len(), self.errors.len(), truncated);
         let mut out = Output::new(json!({
             "action":act, "source":source, "count":self.items.len(), "items":self.items,
-            "errors":self.errors, "rate_limited_remaining":total-scanned,
+            "errors":self.errors, "rate_limited_remaining":if self.limited {total-scanned} else {0},
         }))
         .with_meta(json!({
             "account":label, "returned":self.items.len(), "scanned":scanned,
             "truncated":truncated, "summary":summary,
         }));
-        if self.limited {
+        if self.timed_out {
+            out.meta["stopped_reason"] = json!("timeout_budget");
+            if scanned < total {
+                out.meta["next_index"] = json!(scanned);
+            }
+        } else if self.limited {
             out.meta["stopped_reason"] = json!("rate_limited");
             if let Some(last) = self.errors.last()
                 && last["error"]["retry_after_sec"].is_number()
@@ -659,6 +718,14 @@ pub(crate) async fn run(app: &App, default: &str, a: &Media) -> Result<Output> {
 
     ensure!(a.cursor.is_none() && a.limit.is_none(), INVALID);
     let (items, multiple) = targets(a, act)?;
+    let deadline = (multiple
+        && act == MediaAction::Transcribe
+        && app.config.speech_provider() == "external")
+        .then(|| {
+            let budget =
+                Duration::from_secs(app.config.number("TELEGRAM_TOOL_TIMEOUT_SECONDS", 55) as u64);
+            Instant::now() + budget.saturating_sub(RETURN_MARGIN)
+        });
     let total = items.len();
     let mut labels = items
         .iter()
@@ -678,8 +745,12 @@ pub(crate) async fn run(app: &App, default: &str, a: &Media) -> Result<Output> {
         })
         .collect::<VecDeque<_>>();
     while let Some(Job { target, ready }) = pending.pop_front() {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            batch.timed_out = true;
+            break;
+        }
         let label = target.account.as_deref().unwrap_or(default);
-        let result = async {
+        let result = attempt(deadline, async {
             let (account, source) = match ready {
                 Some(loaded) => loaded,
                 None => {
@@ -693,7 +764,7 @@ pub(crate) async fn run(app: &App, default: &str, a: &Media) -> Result<Output> {
                 Err(error) => Err(error),
             }
             .inspect_err(|error| app.rpc_error(&account, error))
-        }
+        })
         .await;
         if !multiple && act != MediaAction::Sheet {
             let mut out = result?;

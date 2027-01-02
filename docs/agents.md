@@ -74,6 +74,12 @@ Read `data.results.hits.rows` and `data.results.replies`. Check `data.errors` be
 
 ## Spend the context budget deliberately
 
+- For a short poll use `messages(chat=101, after_id=42, checkpoint=true)`. Merge the new bounds from `meta.checkpoint` into the next poll. When only `checkpoint_updates` is available, retain the previous positions of all other targets.
+- Use `format="rows"` to read a long thread. Pair `columns` with each row, resolve authors in `senders` and combine `time` with `day_utc` when present. For one or two messages, the default is usually smaller. Choose `view="conversation"` when replies and cached transcripts matter.
+- Find candidate chats with `chats(unread_only=true, view="brief")`. To gather evidence, request `search(query="folder", view="brief")` followed by `messages` for just the relevant IDs. With `around_id`, use `context_size` to set the number of neighbours on each side.
+- In `batch`, use `emit=false` if only a later step needs a result. For overlapping `around_id` windows, set `dedup=true` on the `for_each` step. Each hit lists its own message IDs. Check `data.progress` for hidden and partial results.
+- Use `telegram://schema/brief` for column names and coverage rules. Count and group in SQLite after checking coverage. For example, bind account and chat to `SELECT sender_id, count(*) FROM messages WHERE account=? AND chat_id=? AND is_deleted=0 GROUP BY sender_id`.
+
 - For object results, use `select` to keep IDs, dates and the few fields that support the answer. For SQL, choose columns in the query. A later batch step can only reference fields still present in an earlier result.
 - Set a small tool `limit` first. The batch `max_bytes` budget caps the JSON response, while Telegram request limits apply independently. Inspect `meta.truncated`, `meta.stopped_reason` and any `retry_after_sec`.
 - Across accounts, check `meta.account_errors` and preserve account labels in every reference. An offline account can be missing from an otherwise successful answer.

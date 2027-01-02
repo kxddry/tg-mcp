@@ -232,8 +232,8 @@ impl Office<'_> {
         bail!(LIMIT)
     }
 
-    fn word(&mut self) -> Result<Value> {
-        let mut out = Excerpt::default();
+    fn word(&mut self, max_bytes: usize) -> Result<Value> {
+        let mut out = Excerpt::new(max_bytes);
         let mut hidden_run = false;
         let mut removed = 0;
         self.part("word/document.xml", |tag, event| {
@@ -277,7 +277,7 @@ impl Office<'_> {
         Ok(strings)
     }
 
-    fn spreadsheet(&mut self) -> Result<Value> {
+    fn spreadsheet(&mut self, max_bytes: usize) -> Result<Value> {
         let mut targets = HashMap::new();
         self.part("xl/_rels/workbook.xml.rels", |tag, event| {
             if let (b"Relationship", Xml::Start(el)) = (tag, event)
@@ -319,7 +319,7 @@ impl Office<'_> {
             Ok(())
         })?;
         let strings = self.shared_strings()?;
-        let mut out = Excerpt::default();
+        let mut out = Excerpt::new(max_bytes);
         let mut shown = vec![];
         for (title, path) in sheets {
             out.push(&format!("\n[{title}]\n"));
@@ -404,7 +404,7 @@ impl Office<'_> {
     }
 }
 
-pub(super) fn inspect(bytes: &[u8], kind: &str) -> Result<Value> {
+pub(super) fn inspect(bytes: &[u8], kind: &str, max_bytes: usize) -> Result<Value> {
     let archive = open(bytes)?;
     if kind == "zip" {
         return listing(archive);
@@ -414,8 +414,8 @@ pub(super) fn inspect(bytes: &[u8], kind: &str) -> Result<Value> {
         remaining: TOTAL_XML,
     };
     if kind == "docx" {
-        office.word()
+        office.word(max_bytes)
     } else {
-        office.spreadsheet()
+        office.spreadsheet(max_bytes)
     }
 }

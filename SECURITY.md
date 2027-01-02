@@ -29,7 +29,7 @@ Use `TELEGRAM_EXPECTED_USERNAME` or an account-specific setting such as `TELEGRA
 | `-1001234567890:42` | Forum topic 42. The parent chat's name and metadata may still appear. |
 | `@example` | A username resolved through Telegram. Prefer IDs because usernames can change owners. |
 
-A whole-chat rule covers any narrower topic rule for that chat. A nonempty allowlist removes `sql`, `telegram://schema` and `telegram://inbox`, including when the tool preset is `all`. Changing the list leaves stored rows intact. Use a separate directory for each trust boundary.
+A whole-chat rule covers any narrower topic rule for that chat. A nonempty allowlist removes `sql`, `telegram://schema`, `telegram://schema/brief` and `telegram://inbox`, including when the tool preset is `all`. Changing the list leaves stored rows intact. Use a separate directory for each trust boundary.
 
 ## Tool grants
 
@@ -50,7 +50,7 @@ An agent can pass message text, contact details, filenames, transcripts and inli
 - `chats` with `include=["drafts"]` can expose draft text without the `draft` grant. Live reads and background updates can populate the local mirror.
 - `sql` can read **every retained account** in the mirror, including offline or previously configured accounts. Queries run on a separate read-only SQLite connection with query-only mode, a statement authorizer and limits on execution and result size.
 - `media` can fetch and decode files for previews. With external speech active, even the default preset can upload audio and incur fees.
-- `batch` checks the enabled tools and permitted actions for each step. An eligible `media` step can transcribe. Projection reduces the response after execution, so it cannot prevent an upload.
+- `batch` checks the enabled tools and permitted actions for each step. An eligible `media` step can transcribe. Output controls such as `select`, `emit=false` and `segments_only` do not prevent an explicit media request from uploading audio. A hidden step still runs. Its results can feed later steps and its errors remain visible. A compact response leaves mirror permissions and stored snapshots unchanged.
 
 ### Additional capabilities
 

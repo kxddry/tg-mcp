@@ -15,11 +15,25 @@ The examples below are MCP `tools/call` parameters with no prefix. Send `argumen
 | Resource | What it returns | Requires |
 | --- | --- | --- |
 | `telegram://health` | Account status, tools, permissions, event position, sync and rate state | Always available |
+| `telegram://schema/brief` | Column names by table, identity, coverage and FTS joins | `sql` |
 | `telegram://changelog` | Markdown release notes bundled with the binary | Always available |
 | `telegram://schema` | SQLite tables, keys, coverage fields and FTS joins | `sql` |
 | `telegram://inbox` | Up to 100 unread or manually marked, non-archived dialogs from the mirror | `sql` |
 
 JSON resources return their content directly. Clients using the discovery lifecycle can subscribe to health and inbox updates when available. Read the resource again on notification.
+
+### Output controls
+
+Direct calls to `messages`, `search`, `chats`, `people`, `media` and `wait` support `select` and `format`. SQL already returns positional rows. Writes keep their receipts. Output options do not change permissions or the records saved to the mirror.
+
+- **compact** is the default. Read `account` and `chat_id` from the row, its enclosing group or `meta.account`. A single-chat history carries its common `chat_id` once. The date is `date_utc`. Missing optional message fields mean no supplied value. Empty links, reactions, buttons and custom emoji lists are omitted, as are false pin flags. For attachments use `type`, `mime_type` and `file_size`. A code block may point into the returned `text` with zero-based `offset` and `length` in Unicode scalar values. Ambiguous blocks keep their own text.
+- **rows** replaces a primary list with `columns` and positional `rows`. A multi-chat history packs each chat separately under `chats`. Missing cells are JSON null. When present, combine `day_utc` with the `time` column as UTC and look up `sender_id` in `senders`. Event fields shared across all rows may appear once in `common`. Single objects stay objects. With `select` the requested columns come first, without date or sender factoring.
+- **full** keeps expanded records, including legacy names and per-message transcription hints. Use `health(format="full")` or `telegram://health` for cache and worker diagnostics. `health(check_updates=true)` also returns diagnostics and can contact GitHub.
+- **select** takes 1 to 128 field paths of up to 256 bytes each. For example, `messages(chat=101, select=["id","sender","text","media.type"])`. Dotted paths become literal output keys. Selection reads the expanded record, preserves source and diagnostic fields when applicable, and leaves errors and continuation metadata on the envelope. Select identifiers needed for citations. Persistent downloads return a receipt and do not accept `select`.
+- **view** is a shortcut in place of `select`. Use `ids` for message or chat coordinates and `brief` for 180-character previews. On `chats` this requests the last message unless explicitly disabled. For `messages` and `search` use `conversation` for text, authors and replies or `files` for file metadata and captions. Views change the displayed fields. Use `kind="files"` to filter history. A direct `messages` read skips transcript enrichment for `ids`, `files` and selections that do not request speech fields.
+- **preview_chars** sets a 1 to 4,096 character limit on each message text and transcript in history, search and chat previews. Excerpts center on a literal case-insensitive query hit where possible. Check `text_truncated` and `transcript_truncated` before quoting. Retrieve the original by ID for exact context.
+
+A compact chat uses `type` and `is_bot`. Omitted booleans such as `is_forum` and `is_pinned` default to false. Empty mention and reaction counts default to zero only on verified reads. Preserve `unread_unverified` and `coverage:null` as unknown.
 
 ### Results and partial success
 
@@ -50,7 +64,7 @@ The default call deadline is 55 seconds (`TELEGRAM_TOOL_TIMEOUT_SECONDS`), inclu
 
 ## Account and message identity
 
-Read `data.accounts` and `data.default_account` from the `health` tool. Each account reports `label`, `ready` and `error`. Use the label as `account`. For example, `TELEGRAM_SESSION_NAME_WORK=office` defines the label `work` and the session file `office.session`. Set `TG_DEFAULT_ACCOUNT` to pin the default. Otherwise the server prefers `personal`, then `default`, then the first label in sorted order.
+Read `data.accounts` and `data.default_account` from the `health` tool. Each account reports `label`, `ready` and an optional `error`. Use the label as `account`. For example, `TELEGRAM_SESSION_NAME_WORK=office` defines the label `work` and the session file `office.session`. Set `TG_DEFAULT_ACCOUNT` to pin the default. Otherwise the server prefers `personal`, then `default`, then the first label in sorted order.
 
 | Entity | Stable key within a mirror |
 | --- | --- |
@@ -86,6 +100,10 @@ For `messages`, `kind` also supports `pinned`, `scheduled`, `photos`, `files`, `
 By default, `messages` saves returned history to the mirror except for scheduled messages. Set `sync_to_db=false` to skip that snapshot. The setting affects this request only. Live updates and periodic refresh run independently.
 
 ### Incremental history
+
+Set `checkpoint=true` on a normal direct history scan for one account or a set of chat targets. The first newest-first read establishes the high-water mark. For later polls, merge `meta.checkpoint` into the next call, retaining the same options and any date floor. With multiple targets replace `chats`, remove the old `after_map` and inherited bounds, and keep the resolved account and topic on each entry. An empty poll retains the lower bound. If a target was missed, apply only `meta.checkpoint_updates` by account, chat and topic and retain all other saved positions. Handle `meta.resume` separately. A checkpoint tracks new arrivals. Continue older history with the ordinary page bounds.
+
+Checkpoints exclude merged accounts, upper bounds, newest-first overrides, ID lookups, unread, sender and text filters, and special histories. The caller saves positions. The server does not mark the conversation read.
 
 - `after_id` and `before_id` are exclusive. A lower bound alone defaults to ascending order. Set `reverse=true` for oldest first or `false` for newest first.
 - `from_date` and `to_date` are inclusive. Supply `YYYY-MM-DD` or ISO 8601 timestamps. A date covers the whole day and a missing time zone means UTC. Telegram timestamps have whole-second precision. A valid interval containing no whole second returns an empty page. Reversed dates fail with `INVALID_DATE`.
@@ -130,7 +148,7 @@ New messages and edits in `wait` and `watch` include a `service` boolean for Tel
 
 Request `chats(include=["coverage"])` for a single chat or a dialog list. Each card's `coverage` reports `history_complete`, `oldest_synced_date_utc`, `synced_messages_count` and `last_backfill_at` for its account. A newer live top invalidates a prior completion flag. Null coverage means unknown, including list entries restricted to individual topics. Inspecting whole-chat coverage directly needs whole-chat access. These fields describe the retained mirror. Verify recent activity and gaps with live reads before claiming that a time interval contains no matches.
 
-Use `sql` to query the local SQLite mirror, including when Telegram is offline. Inspect `telegram://schema` first. SQL spans every retained account. Bind an account filter when you need one identity. A nonempty chat allowlist disables SQL and its resources.
+Use `sql` to query the local SQLite mirror, including when Telegram is offline. Start with `telegram://schema/brief` and read `telegram://schema` for full SQL definitions. SQL spans every retained account. Bind an account filter when you need one identity. A nonempty chat allowlist disables SQL and its resources.
 
 | Before reporting a total | Check |
 | --- | --- |
@@ -177,6 +195,8 @@ A recorded deletion marks the message deleted and removes the corresponding tran
 
 `batch` runs one to eight steps in order under one deadline. Give each step a unique `id` of 1 to 64 ASCII letters, digits or underscores. `item` and `index` are reserved. Supply a literal `tool` and an `args` object. Each tool must be enabled.
 
+Set `format` on the batch. The default `compact` removes redundant fields from steps without an explicit `select`. Use `full` to skip compaction. Put `select`, `where`, `emit` and `dedup` on the step. Direct-call presentation options such as `view` and `format="rows"` are unavailable inside `args`.
+
 | Eligible tool | Batch arguments |
 | --- | --- |
 | `chats`, `messages`, `people`, `search`, `sql` | Usual arguments |
@@ -215,7 +235,7 @@ This example reads the latest mirrored messages for up to five local aliases, ev
 
 ### References and iteration
 
-Only values inside `args` expand as templates. References read a prior step's projected `data` directly. The server validates each resolved request before dispatch.
+Only values inside `args` expand as templates. References read a prior step's filtered, projected data before compaction, deduplication and byte limits. Set `emit=false` to hide a step's result and images while keeping its data available to later steps. The server still executes the step and validates each resolved request before dispatch.
 
 | Form | Meaning |
 | --- | --- |
@@ -240,16 +260,27 @@ All conditions must match. For example, adding `"where":{"account":"work"}` to t
 | `{"reply_to_id":{"exists":true}}` | A non-null value |
 | `{"text":{"contains":"folder"}}` | Case-insensitive substring for strings, exact element for arrays |
 
-If every `select` field exists on the result object, the selection applies there. Otherwise it applies to each object in the primary list, such as `messages` or `aliases`. Selecting `sender.id` produces the literal key `"sender.id"`, still addressable as `$item.sender.id`. Nonempty `errors` survive projection.
+If every `select` field exists on the result object, the selection applies there. Otherwise it applies to each object in the primary list, such as `messages` or `aliases`. Selecting `sender.id` produces the literal key `"sender.id"`, still addressable as `$item.sender.id`. Selecting `reply_to` keeps `reply_to_peer_id` when present. Nonempty `errors` survive projection.
+
+For multi-chat history, output `where` filters chats. A step with `"select":["id","text"]` projects each nested message and keeps chat identity, count and page boundaries. Use `"select":["chat_id"]` to omit the message lists.
 
 Filter and project positional SQL rows in SQL. A step can select the result's `columns` or `rows`. Filtering out tiles from an image sheet fails because the image would still contain those tiles. Bind untrusted values with SQL `params`. Interpolation into the SQL string changes the statement itself.
 
+### Overlapping history windows
+
+Use `dedup=true` on a `for_each` step calling `messages` with `chat`, `around_id` and one account per iteration. Keep the message list in the projection. This reduces repeated output. Each iteration still reads its window.
+
+The step returns groups by account, chat and topic. Scheduled messages stay separate. Each group has unique `messages` in ascending ID order and `hits` with the original iteration `index`, `around_id` and ordered `ids` of matching rows. The output restores message IDs even if `select` omitted them. Conflicting versions of a projected message form separate groups.
+
 ### Reading batch results
 
-- `data.results` maps step IDs to data. A loop returns an array of successful results. Inspect each result's own `errors` and `account_errors` as well as the batch's `data.errors`. Most per-call metadata, including cursors, is omitted.
+- `data.results` maps visible step IDs to data. A regular loop returns an array of successful results. `meta.steps_completed` includes hidden steps. `meta.returned` counts step IDs left in the response. Check `data.errors`, each result's `errors` and `account_errors`, and any source `summary` even after filtering.
+- Visible single calls carry `next_cursor`, `next_before_id` or `next_after_id` on the step result when available. Multi-chat history keeps ID bounds on each chat. For loops and hidden steps, look in `data.progress[]` by `step_id` and zero-based loop `index`. Hidden summaries, target errors and incomplete chat bounds also appear there.
+- Optional `progress` entries can also carry `stopped_reason`, `retry_after_sec`, `retry_page` or `truncated` without a cursor. For skipped chat targets, apply `resume.from_index` to the original input. After a transcription timeout, `next_index` identifies the first unattempted target. A loop limit can set `meta.truncated` without a progress entry.
 - `continue_on_error` defaults to `true` for loops and `false` otherwise. A continued failure records `step_id`, `code`, `message` and, in loops, `index`. Failed iterations leave no placeholder. A failed ordinary step that continues yields `null`. Invalid references and forbidden actions can still fail the batch.
 - Check `meta.stopped_reason` for `timeout_budget` or `rate_limited` and respect `meta.retry_after_sec`. An early failure can return a tool error instead of partial data.
-- `max_bytes` defaults to 96,000 and clamps to 4,096 through 200,000 for JSON. If `meta.trimmed_for_max_bytes` is true, the server may have removed rows, shortened strings or dropped entire results or errors. At most two JPEGs follow the JSON. Check `meta.images_truncated` and `meta.truncated` before using the output.
+- `max_bytes` defaults to 96,000 and clamps to 4,096 through 200,000 for JSON. The server trims earlier steps first. Check `meta.trimmed_for_max_bytes` and `meta.trimmed_steps` for shortened text, missing rows or dropped results. Re-read a `trimmed` page from its original bounds. A truncated hit lists only surviving IDs.
+- If diagnostics alone exceed the budget, check `meta.omitted_progress`, `meta.omitted_errors` and `meta.omitted_diagnostics`. At most two JPEGs follow the JSON. Trimming a step that supplied an image suppresses all JPEGs and sets `meta.images_truncated`.
 
 ## Media
 
@@ -264,31 +295,47 @@ For one target, pass `chat` and exactly one of `msg_id`, `story_id` or a zero-ba
 | `transcribe` | Speech from audio or video | 10 |
 | `download` | Persistent transfer to an approved directory | 1 |
 
-A sheet can also start at a profile photo index or scan chat photos with `from_date` or `to_date`. Use `chat="feed"` without a selector for story feed metadata or a sheet. For lists, match `data.items` and `data.errors` by `index` and `account`. Check `data.rate_limited_remaining`. If `meta.retry_page` is true, retry the same page after the delay and deduplicate earlier successes.
+The default compact reply omits duplicate image metadata, sheet labels and redundant target fields. Transcriptions keep IDs, speech, model and cache status. Use `format="full"` for original attachment details, `source_id` and the video `frame_manifest`. For lists, match `data.items` and `data.errors` by zero-based `index` and `account`. Check `meta.summary`. Compact replies omit `data.rate_limited_remaining` when zero.
+
+A sheet maps each successful item to a one-based `tile`. Start at a profile photo index or scan chat photos with `from_date` or `to_date`. Use `chat="feed"` without a selector for story feed metadata or a sheet. If `meta.retry_page` is true, retry the same page after the delay and deduplicate earlier successes.
+
+### Document excerpts
+
+Use `action="inspect"` with one message or story. Text, Markdown, HTML, PDF, DOCX and XLSX support these controls. ZIP inspection lists entries only.
+
+- `pages` selects up to 512 one-based PDF page numbers. Results follow document order and skip duplicates. Without a selection, inspection covers at most the first 512 pages.
+- `query` searches extracted text for a case-insensitive literal of 1 to 256 characters. `data.matches` returns up to 10 excerpts with `text` and, for PDFs, `page`. Nearby hits can share an excerpt. Search scans up to 2 MiB of text.
+- `excerpt_chars` limits each match to 1 through 24,576 characters (default 320) and must fit the query. Without `query`, it limits the entire `data.text` preview. The combined text budget is 24 KiB. Check `meta.truncated` before treating an empty search as conclusive.
 
 ### Inspection and speech
 
-Document inspection supports text, Markdown, HTML, PDF, ZIP, DOCX and XLSX. Preview input limits include 20 MiB for a single image and 25 MiB for documents and video. Check `meta.truncated`. Media marked as temporary cannot be downloaded persistently or sent for transcription through `media`.
+Preview input limits include 20 MiB for a single image and 25 MiB for documents and video. Media marked as temporary cannot be downloaded persistently or sent for transcription through `media`.
 
-Video inspection uses `ffmpeg` and `ffprobe`. Check the frame manifest and any fallback thumbnail. For a single frame, use `at_sec` alone. For a window, use `start_sec` and `end_sec`. Set `frames` to 2 through 16 for uniform samples. **Any of these visual controls skips audio uploads.** Cached segments can still appear. Full inspection can return a preview alongside `data.transcribe_error` or `data.transcribe_skipped`.
+Video inspection uses `ffmpeg` and `ffprobe`. Use `at_sec` alone for one frame or `start_sec` and `end_sec` for a window. Set `frames` to 2 through 16 for uniform samples. Compact replies give actual sample times in `time_sec` or `frame_times_sec` in grid order. Check for a fallback thumbnail, `transcribe_error` or `transcribe_skipped`.
+
+**Any visual control skips audio uploads.** Use `include_segments=true` with visual controls for cached segments overlapping the window. With only `frames`, the window spans the recording. Compact replies omit these segments by default. Full replies include them when available.
+
+For one message or story without visual controls, `transcribe` and `inspect` accept `timestamps=true` for both text and timed segments. Use `segments_only=true` to request timings and omit the transcript. `segments_complete` indicates whether segment text reproduces the transcript after whitespace normalization. If false, read the cached text without timing options. Missing timings can require another paid upload.
 
 | Trigger | Provider and conditions |
 | --- | --- |
 | History read | `TELEGRAM_INCLUDE_TRANSCRIPTS` defaults to true. With `messages` and `media` enabled, `TELEGRAM_TRANSCRIBE_ON_READ=true` can request Telegram Premium recognition for eligible voice notes. |
-| Explicit transcription or full inspection | `TELEGRAM_TRANSCRIBE_PROVIDER` selects `local`, `external` or `off`. If omitted, a nonempty `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY` selects external, otherwise off. `timestamps=true` requires a single message or story without visual controls. Local recognition requires the `local-asr` build and an explicitly selected model. Engines with timings retain segments. Qwen3-ASR returns `TIMESTAMPS_UNAVAILABLE` for uncached timed requests. External timing uses `TELEGRAM_TRANSCRIBE_TIMED_MODEL` or a compatible ordinary model. |
+| Explicit transcription or full inspection | `TELEGRAM_TRANSCRIBE_PROVIDER` selects `local`, `external` or `off`. If omitted, a nonempty `TELEGRAM_TRANSCRIBE_OPENAI_API_KEY` selects external, otherwise off. Local recognition requires the `local-asr` build and an explicitly selected model. Engines with timings retain segments. Qwen3-ASR returns `TIMESTAMPS_UNAVAILABLE` for uncached timed requests. External timing uses `TELEGRAM_TRANSCRIBE_TIMED_MODEL` or a compatible ordinary model. |
 | New incoming voice or round video note | `TG_MIRROR_AUTO_STT` requires sync and `media`. Use selectors such as `work:123` or `work:-1001234567890:42`. `TG_MIRROR_AUTO_STT_PROVIDER` defaults to `external`. Local and external rules must match the selected media provider. Only `telegram` accepts `work:*`. |
 
-Read `health.data.speech` for the effective media provider, local model, history, Telegram on-read and background settings. `local_asr` indicates whether this binary includes local inference. Choosing a model is separate from build support. `syncer.auto_stt` counts background outcomes. No key, endpoint or selectors are exposed.
+Read `health.data.speech` for the effective media provider, local model, history, Telegram on-read and background settings. `local_asr` indicates whether this binary includes local inference. Choosing a model is separate from build support. Use `health(format="full")` for `data.syncer.auto_stt` background counts. No key, endpoint or selectors are exposed.
 
-On a cache hit, history includes `transcript`. Add `include:["transcript_source"]` to label it `local`, `external` or `telegram`. This field never requests a new recognition. Setting `TELEGRAM_INCLUDE_TRANSCRIPTS=false` skips this enrichment.
+On a cache hit, history includes `transcript`. Add `include:["transcript_source"]` to label it `local`, `external` or `telegram`. This field never requests a new recognition. Setting `TELEGRAM_INCLUDE_TRANSCRIPTS=false`, using `view="ids"` or `view="files"`, or selecting only fields unrelated to speech skips this enrichment.
 
 Direct `messages` calls group eligible uncached voice and video notes in `data.batch_transcribe`. This optional array contains suggested calls with the prefixed `tool`, `args` (action, account, chat, up to 10 distinct `msg_ids` and optional `topic_id`), `provider` and `uploads_audio`. Each group preserves message order within its account, chat and topic. Use the calls for the notes you need, subject to the client's upload policy. Read `data.items[].transcript` and `data.errors` by `msg_id`. History itself never triggers an external upload.
 
-Each eligible row also keeps its individual `transcribe` hint with `msg_id`, which returns `data.transcript`. Nested `batch` steps only include the row hints because projection can discard messages. Transcription requires `media` and ordinary chat access. It works without transfer roots or persistent download permission.
+Direct compact history omits individual `transcribe` hints. Use `format="full"` to keep them. Nested `batch` steps only include row hints because projection can discard messages. Transcription requires `media` and ordinary chat access. It works without transfer roots or persistent download permission.
 
-The transcript cache checks account, chat, message or story and document identity. `TELEGRAM_TRANSCRIBE_PRIORITY=telegram` prefers cached Telegram text. The default `external` prefers the primary local or external result. Concurrent ordinary voice requests wait for the first download and reuse its saved text. If the mirror detects a deletion or a superseded recording, refresh the target after `STALE_RECORDING`. Timed reads need segments. A request for missing timestamps may cost another upload.
+The transcript cache checks account, chat, message or story and document identity. `TELEGRAM_TRANSCRIBE_PRIORITY=telegram` prefers cached Telegram text. The default `external` prefers the primary local or external result. Concurrent ordinary voice requests wait for the first download and reuse its saved text. If the mirror detects a deletion or a superseded recording, refresh the target after `STALE_RECORDING`.
 
-Immediately before a cloud upload, the server records a two-minute retry guard in the mirror. Pending and failed attempts block ordinary duplicate submissions for the same recording (`TRANSCRIBE_RETRY_LATER`). A successful cache write clears its guard. Restarting with the same mirror preserves saved text and the remaining interval. A crash just before sending can leave a guard even if the provider received no bytes. `force=true` bypasses the cache and guard. Forced retries, retries after expiry and retries with another mirror can incur another fee. See [voice setup](docs/voice.md) and [network access](SECURITY.md#network-access).
+On a direct group transcription with an external provider, `meta.stopped_reason="timeout_budget"` signals a partial result. Keep completed items. If present, `meta.next_index` starts the unprocessed tail. Check the cache separately for any `TRANSCRIBE_UNCONFIRMED` item. Its upload may already have incurred a charge.
+
+Immediately before a cloud upload, the server records a two-minute retry guard in the mirror. Pending and failed attempts block ordinary repeats for that recording (`TRANSCRIBE_RETRY_LATER`). History shows `transcript_skipped="retry_later"` and the remaining `retry_in_sec` in place of a new hint. A successful cache write clears the guard. Restarting with the same mirror preserves it. A crash before dispatch can leave a guard even if the provider received no bytes. `force=true` bypasses the cache and guard. Forced retries, retries after expiry and retries with another mirror can incur another fee. See [voice setup](docs/voice.md) and [network access](SECURITY.md#network-access).
 
 ## Authorized changes
 

@@ -3,6 +3,7 @@
 mod archive;
 mod grid;
 mod motion;
+mod selection;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -10,6 +11,8 @@ use anyhow::{Context, Result, ensure};
 pub(crate) use motion::{validate_video, video};
 use regex::Regex;
 use scraper::{ElementRef, Html};
+use selection::{Matches, SEARCH_LIMIT};
+pub(crate) use selection::{Selection, validate_document};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -29,10 +32,10 @@ fn check_size(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
 struct Excerpt {
     text: String,
     truncated: bool,
+    max_bytes: usize,
 }
 
 fn visible(c: char) -> bool {
@@ -42,12 +45,20 @@ fn visible(c: char) -> bool {
 }
 
 impl Excerpt {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            text: String::new(),
+            truncated: false,
+            max_bytes,
+        }
+    }
+
     fn push(&mut self, s: &str) {
         if self.truncated {
             return;
         }
         for ch in s.chars().filter(|&c| visible(c)) {
-            if self.text.len() + ch.len_utf8() > TEXT_LIMIT {
+            if self.text.len() + ch.len_utf8() > self.max_bytes {
                 self.truncated = true;
                 break;
             }
@@ -111,7 +122,12 @@ fn is_text(ext: &str, mime: &str) -> bool {
 }
 
 /// Returns preview fields, including `truncated` for the caller's response metadata.
-pub fn document(bytes: &[u8], name: &str, mime: &str) -> Result<Value> {
+pub(crate) fn document(
+    bytes: &[u8],
+    name: &str,
+    mime: &str,
+    selection: &Selection,
+) -> Result<Value> {
     check_size(bytes)?;
     let ext = name
         .rsplit_once('.')
@@ -123,11 +139,15 @@ pub fn document(bytes: &[u8], name: &str, mime: &str) -> Result<Value> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    if ext == "pdf" || mime == "application/pdf" {
+        return std::panic::catch_unwind(|| pdf_with_limit(bytes, INPUT_LIMIT, selection))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!(INVALID)));
+    }
+    ensure!(
+        selection.pages.is_empty(),
+        "INVALID_ARGUMENT: pages requires a PDF"
+    );
     let kind = match (ext.as_str(), mime.as_str()) {
-        ("pdf", _) | (_, "application/pdf") => {
-            return std::panic::catch_unwind(|| pdf_with_limit(bytes, INPUT_LIMIT))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!(INVALID)));
-        }
         ("docx", _)
         | (_, "application/vnd.openxmlformats-officedocument.wordprocessingml.document") => "docx",
         ("xlsx", _) | (_, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") => {
@@ -136,13 +156,23 @@ pub fn document(bytes: &[u8], name: &str, mime: &str) -> Result<Value> {
         ("zip", _) | (_, "application/zip" | "application/x-zip-compressed") => "zip",
         ("html" | "htm" | "xhtml", _) | (_, "text/html" | "application/xhtml+xml") => "html",
         (ext, mime) if is_text(ext, mime) => "text",
-        _ => return Ok(json!({"kind": "binary"})),
+        _ => "binary",
     };
-    if matches!(kind, "docx" | "xlsx" | "zip") {
-        return archive::inspect(bytes, kind);
+    if matches!(kind, "binary" | "zip") {
+        ensure!(
+            selection.query.is_none() && selection.chars.is_none(),
+            "INVALID_ARGUMENT: no searchable text preview for this file type"
+        );
+        if kind == "binary" {
+            return Ok(json!({"kind": "binary"}));
+        }
     }
-    let limit = if kind == "html" {
-        2 * 1024 * 1024
+    if matches!(kind, "docx" | "xlsx" | "zip") {
+        let result = archive::inspect(bytes, kind, selection.scan_limit())?;
+        return Ok(selection.finish(result));
+    }
+    let limit = if kind == "html" || selection.query.is_some() {
+        SEARCH_LIMIT
     } else {
         64 * 1024
     };
@@ -168,7 +198,7 @@ pub fn document(bytes: &[u8], name: &str, mime: &str) -> Result<Value> {
         !text.contains('\0') && invalid <= 2.max(text.chars().count() / 100),
         "NOT_TEXT: Binary content or unsupported text encoding."
     );
-    let mut out = Excerpt::default();
+    let mut out = Excerpt::new(selection.scan_limit());
     if kind == "html" {
         // Bound tree construction as well as the size of the source string.
         let cut = text.match_indices('<').nth(MAX_HTML_TAGS).map(|(i, _)| i);
@@ -186,7 +216,7 @@ pub fn document(bytes: &[u8], name: &str, mime: &str) -> Result<Value> {
         out.push(&text);
     }
     out.truncated |= raw.len() < bytes.len();
-    Ok(out.result(kind))
+    Ok(selection.finish(out.result(kind)))
 }
 
 static DATA_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
@@ -264,7 +294,7 @@ fn html(element: ElementRef<'_>, depth: usize, out: &mut Excerpt) -> Result<()> 
     Ok(())
 }
 
-fn pdf_with_limit(bytes: &[u8], mut remaining: usize) -> Result<Value> {
+fn pdf_with_limit(bytes: &[u8], mut remaining: usize, selection: &Selection) -> Result<Value> {
     // Object and cross-reference streams are inflated during loading.
     let options = lopdf::LoadOptions::with_max_decompressed_size(remaining);
     let mut doc = lopdf::Document::load_mem_with_options(bytes, options).context(INVALID)?;
@@ -273,13 +303,19 @@ fn pdf_with_limit(bytes: &[u8], mut remaining: usize) -> Result<Value> {
     // lopdf rebuilds its page index on each extraction. Keep that index
     // bounded while retaining the original Parent links for inherited fonts.
     let mut pages = Vec::new();
-    let mut total = 0;
+    let mut total = 0u32;
     for page in doc.page_iter() {
         total += 1;
-        if pages.len() < MAX_PDF_PAGES {
-            pages.push(page);
+        if pages.len() < MAX_PDF_PAGES
+            && (selection.pages.is_empty() || selection.pages.contains(&total))
+        {
+            pages.push((total, page));
         }
     }
+    ensure!(
+        selection.pages.last().is_none_or(|&n| n <= total),
+        "INVALID_ARGUMENT: PDF contains {total} pages"
+    );
     ensure!(!pages.is_empty(), INVALID);
     let tree = doc
         .catalog()
@@ -291,14 +327,15 @@ fn pdf_with_limit(bytes: &[u8], mut remaining: usize) -> Result<Value> {
         "Kids",
         pages
             .iter()
-            .copied()
-            .map(lopdf::Object::Reference)
+            .map(|&(_, id)| lopdf::Object::Reference(id))
             .collect::<Vec<_>>(),
     );
     page_tree.set("Count", pages.len() as i64);
-    let mut out = Excerpt::default();
-    for (number, id) in (1u32..).zip(pages) {
-        if out.truncated {
+    let mut out = Excerpt::new(TEXT_LIMIT);
+    let mut found = Matches::default();
+    let mut scanned = 0;
+    for (position, (number, id)) in (1u32..).zip(pages) {
+        if out.truncated || found.truncated {
             break;
         }
         let page_limit = remaining;
@@ -329,16 +366,28 @@ fn pdf_with_limit(bytes: &[u8], mut remaining: usize) -> Result<Value> {
                 .context(INVALID)?;
         }
         let text = doc
-            .extract_text_with_limit(&[number], page_limit)
+            .extract_text_with_limit(&[position], page_limit)
             .context(INVALID)?;
         let text = text.trim();
-        if !text.is_empty() {
+        if let Some(query) = &selection.query {
+            let mut page = Excerpt::new(SEARCH_LIMIT - scanned);
+            page.push(text);
+            scanned += page.text.len();
+            found.push(&page.text, Some(number), query, selection.chars);
+            found.truncated |= page.truncated;
+        } else if !text.is_empty() {
             out.push(&format!("--- Page {number} ---\n"));
             out.push(text);
             out.push("\n");
         }
     }
-    Ok(
-        json!({"kind":"pdf", "pages":total, "text":out.text.trim(), "truncated":out.truncated || total > MAX_PDF_PAGES}),
-    )
+    let truncated = out.truncated || (selection.pages.is_empty() && total as usize > MAX_PDF_PAGES);
+    let mut result = json!({"kind":"pdf", "pages":total, "truncated":truncated});
+    if selection.query.is_some() {
+        found.apply(&mut result);
+        Ok(result)
+    } else {
+        result["text"] = json!(out.text.trim());
+        Ok(selection.finish(result))
+    }
 }

@@ -957,6 +957,22 @@ impl Mirror {
         params![label,chat_id,msg_id,source,v["model"].as_str(),origin,text,segments,chrono::Utc::now().to_rfc3339(),v["telegram_text"].as_str().map(clean)])?;
         Ok(())
     }
+    pub(crate) fn brief_schema(&self) -> Result<Value> {
+        let mut info = self.schema()?;
+        let db = self.lock()?;
+        let mut stmt = db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY cid")?;
+        let mut columns = json!({});
+        for table in info["tables"].as_array().unwrap() {
+            let name = table["name"].as_str().context("missing table name")?;
+            let names = stmt
+                .query_map([name], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            columns[name] = json!(names);
+        }
+        info["tables"] = columns;
+        Ok(info)
+    }
+
     pub fn schema(&self) -> Result<Value> {
         let db = self.lock()?;
         let mut stmt=db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT GLOB '*_fts_*' AND name NOT GLOB 'sqlite_*' ORDER BY name")?;

@@ -183,6 +183,7 @@ pub(super) async fn run(app: &App, default: &str, args: &Messages) -> Result<Out
         meta["capped_from"] = json!(size);
     }
     let mut chats = Vec::new();
+    let mut checkpoints = Vec::new();
     let mut errors = Vec::new();
     let mut scanned = 0;
     let mut total = 0;
@@ -211,6 +212,9 @@ pub(super) async fn run(app: &App, default: &str, args: &Messages) -> Result<Out
         .await;
         match result {
             Ok((mut out, title)) => {
+                if let Some(mark) = out.meta.get_mut("checkpoint") {
+                    checkpoints.push(mark.take());
+                }
                 let count = out.meta["returned"].as_u64().unwrap_or_default();
                 let mut c = json!({"index":index,"account":label,"chat_id":out.data["chat_id"],"chat_title":title,"count":count});
                 c["messages"] = out.data["messages"].take();
@@ -259,6 +263,13 @@ pub(super) async fn run(app: &App, default: &str, args: &Messages) -> Result<Out
         }
     }
     meta["chats_returned"] = json!(chats.len());
+    if args.save_position && !checkpoints.is_empty() {
+        if checkpoints.len() == size {
+            meta["checkpoint"] = json!({"chats":checkpoints});
+        } else {
+            meta["checkpoint_updates"] = Value::Array(checkpoints);
+        }
+    }
     meta["scanned"] = json!(scanned);
     meta["returned"] = json!(total);
     meta["truncated"] = json!(truncated);

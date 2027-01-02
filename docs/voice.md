@@ -66,6 +66,20 @@ Setup shows download sizes, asks for confirmation interactively, and verifies th
 - **Background.** Opt in separately for incoming voice and round video notes. Set `TG_MIRROR_AUTO_STT=default:123` and `TG_MIRROR_AUTO_STT_PROVIDER=local` for one chat, or use `default:123:7` for a topic. For cloud processing, use `external` for both media and background. Background jobs require sync, `media` and chat access. Only the Telegram provider supports account-wide selectors in a hand-written profile.
 - **Cache.** Reuse the text across calls. A timed request may need another cloud call if the cache lacks segments. After an uncertain upload, wait for the retry guard and check the cache. Use `force` only for an intentional replacement. See the [tool contract](../SPEC.md#inspection-and-speech) and [network policy](../SECURITY.md#telegram-and-speech-providers).
 
+### Read only the speech you need
+
+Direct `messages` and `media` calls use compact replies by default. History groups missing notes in `data.batch_transcribe` once per account, chat and topic, in chunks of up to ten. Transcription results keep the text, source coordinates, model and cache status. Use `format="full"` for individual history hints or the original attachment metadata.
+
+For a single message or story, `segments_only=true` on `transcribe` or full `inspect` requests timings and omits the duplicate transcript. Check `segments_complete`. It is true when the segment text reproduces the stored transcript after whitespace normalization. If false, read the cached transcript without timing options for the full wording. A request for missing timings can upload audio again. Use `timestamps=true` alone to receive both forms.
+
+Video inspection with `at_sec`, `start_sec`, `end_sec` or `frames` skips audio uploads. Compact replies omit speech by default. Add `include_segments=true` to return available cached segments overlapping the selected time range. With only `frames`, this can include the whole recording. Full replies include cached segments by default.
+
+### Recover a partial transcription
+
+On a direct group call to an external provider, `meta.stopped_reason="timeout_budget"` means the server stopped early to return completed items. Match `data.items` and `data.errors` to the original inputs by zero-based `index`. If present, `meta.next_index` starts the unprocessed tail. Submit only that tail. An item marked `TRANSCRIBE_UNCONFIRMED` may already have incurred a charge. Check its cache separately.
+
+The server guards each external upload for two minutes. While a recording is on hold, history shows `transcript_skipped="retry_later"` and the remaining `retry_in_sec` in place of a new transcription hint. Other recordings remain eligible. Wait for the hold to expire and check for cached text before considering a retry. The hold survives a restart with the same mirror.
+
 ## Test a build
 
 The normal test suite requires no weights. For an optional integration test, use a disposable profile with the default tools and a synthetic Ogg/Opus clip. The test supplies bytes at the Telegram transport boundary and exercises transcription and cached reads with a disconnected account.
