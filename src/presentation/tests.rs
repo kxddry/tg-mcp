@@ -233,6 +233,9 @@ async fn discovery_matches_selection_rules() -> Result<()> {
             assert_eq!(fields["view"]["enum"], json!(["ids", "brief"]));
             assert_eq!(fields["archived"]["type"], json!(["boolean", "null"]));
         }
+        if name == "media" {
+            assert_eq!(fields["pages"]["items"]["minimum"], 1);
+        }
         if name == "messages" {
             assert_eq!(fields["preview_chars"]["minimum"], 1);
             assert_eq!(fields["preview_chars"]["maximum"], MAX_PREVIEW);

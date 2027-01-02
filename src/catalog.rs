@@ -144,11 +144,11 @@ catalog! {
         "sql" Sql "Read-only mirror. telegram://schema/brief lists columns and coverage. Join FTS by rowid, filter is_deleted=0.",
         "chats" Chats "Dialogs or one chat. archived=null includes both folders. view=brief previews last messages. Null coverage means unknown. account=all lists dialogs.",
         "messages" Messages "History, ids, around_id, query or scheduled queue. Use format=rows for long reads, checkpoint=true for next after_id. Reuse transcript or follow batch_transcribe with msg_ids per topic. Continue even empty pages via next_before_id/next_after_id or next_cursor for account=all. Check summary, resume and errors.",
-        "search" Search "Live search. account=all for my_chats. view=brief shows excerpts. Continue with meta.next_cursor.",
+        "search" Search "Live hits in results[]. Default my_chats returns chat_id and id. Use view=brief for excerpts, account=all across accounts. Continue via meta.next_cursor.",
         "people" People "Resolve people, profiles, contacts and aliases. Use action=stories with query=me or a user. For your own viewers use action=story_viewers, account and story_id. Follow meta.next_cursor and check meta.partial.",
         "media" Media "Reuse transcript. For voice and video notes use action=transcribe with account, chat, topic_id if set and up to 10 msg_ids. Check items and errors. Download only for file export. Inspect documents by query/pages, video by at_sec or start_sec/end_sec.",
         "wait" Wait "New events or resume with boot_id and after_seq. Check gap and reset.",
-        "batch" Batch "Chain up to 8 reads via $step.field or $item.id. emit=false hides intermediate data. dedup joins overlapping for_each history windows. Check progress and errors.",
+        "batch" Batch "Chain up to 8 reads. Hide a search step id=hits with emit=false. For messages use for_each=$hits.results, args={chat:$item.chat_id,around_id:$item.id}, dedup=true. Put select on the step. Omit direct-only view/format from args. Check progress and errors.",
     }
     WRITE {
         "draft" Draft "List, save or clear Telegram drafts. Saving does not send. Check verification after saving. If it differs from matched, inspect the target before another write.",

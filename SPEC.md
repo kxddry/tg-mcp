@@ -237,6 +237,8 @@ This example reads the latest mirrored messages for up to five local aliases, ev
 
 Only values inside `args` expand as templates. References read a prior step's filtered, projected data before compaction, deduplication and byte limits. Set `emit=false` to hide a step's result and images while keeping its data available to later steps. The server still executes the step and validates each resolved request before dispatch.
 
+For a search step named `hits`, use `for_each="$hits.results"` to read each `$item.chat_id` and `$item.id`. Put `select` on the step. Direct-only output options such as `view` and `format` inside its `args` fail preflight before any step runs.
+
 | Form | Meaning |
 | --- | --- |
 | `$peers.aliases[0].user_id` | An exact reference preserves the JSON type. Indexes start at zero. `[-1]` selects the last item. |

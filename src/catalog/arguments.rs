@@ -224,6 +224,7 @@ pub(crate) struct People {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Media {
     pub(crate) query: Option<String>,
+    #[schemars(inner(range(min = 1)))]
     pub(crate) pages: Option<Vec<u32>>,
     pub(crate) excerpt_chars: Option<u32>,
     pub(crate) segments_only: Option<bool>,

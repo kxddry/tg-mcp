@@ -77,6 +77,14 @@ fn guard(tool: &str, args: &Value) -> Result<()> {
     let fields = args
         .as_object()
         .context("INVALID_ARGUMENT: expected args object")?;
+    if crate::presentation::supports(tool) {
+        ensure!(
+            !fields
+                .keys()
+                .any(|key| crate::presentation::supported_field(tool, key)),
+            "INVALID_ARGUMENT: put select on the batch step and omit direct-only output options from args"
+        );
+    }
     match tool {
         "sql" | "chats" | "messages" | "search" | "people" => (),
         "health" => ensure!(
@@ -348,7 +356,7 @@ pub(crate) async fn run(app: &App, args: &Batch) -> Result<Output> {
         if let Some(source) = &step.for_each {
             let src = base
                 .lookup(&source[1..])?
-                .context("BATCH_REF_ERROR: missing source")?;
+                    .context("BATCH_REF_ERROR: missing list. Reference search via $step.results, history via $step.messages or SQL via $step.rows")?;
             let rows = if src.is_null() {
                 &[][..]
             } else {

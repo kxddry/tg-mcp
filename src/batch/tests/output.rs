@@ -1,6 +1,43 @@
 use super::*;
 
 #[tokio::test]
+async fn invalid_nested_output_options_fail_before_any_step_runs() -> Result<()> {
+    let (_dir, app) = offline(&[]).await?;
+    for opts in [
+        json!({"view":"ids"}),
+        json!({"format":"rows"}),
+        json!({"select":["id"]}),
+    ] {
+        let err = app
+            .call(
+                "batch",
+                json!({"steps":[
+                    {"id":"hits","tool":"search","args":{"query":"query"},"emit":false},
+                    {"id":"window","tool":"messages","args":opts,"for_each":"$hits.results"}
+                ]}),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("select on the batch step"));
+        assert_eq!(crate::failure(&err)["error"]["code"], "INVALID_ARGUMENT");
+    }
+    let err = app
+        .call(
+            "batch",
+            json!({"steps":[
+                {"id":"src","tool":"sql","args":{"sql":"SELECT 1"}},
+                {"id":"dst","tool":"sql","for_each":"$src.items","args":{"sql":"SELECT 1"}}
+            ]}),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("$step.rows"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn hiding_a_step_preserves_references_and_saves_the_response_budget() -> Result<()> {
     let (_dir, app) = offline(&[]).await?;
     for emit in [false, true] {
