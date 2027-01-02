@@ -1,6 +1,6 @@
 [package]
 name = "tdotme"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 license = "MIT"
 description = "Fast, lightweight Telegram MCP server for AI agents. Local search and batched reads in one Rust binary."

@@ -1,3 +1,11 @@
+# tdotme 0.5.1
+
+## Search and read context in one call
+
+Reconnect your MCP client to pick up the revised tool definitions. `batch` now shows how to follow a search with `for_each="$hits.results"`. Step-level `select` controls the fields. Placing direct-only output options inside step arguments stops the batch before any step runs. The PDF page schema now starts at 1.
+
+This patch includes the [compact reads in 0.5.0](https://github.com/kxddry/tdotme/releases/tag/tdotme-v0.5.0). Try `messages(chat=101, format="rows")` for long conversations and `checkpoint=true` for repeated reads. The [token benchmark](https://github.com/kxddry/tdotme/blob/tdotme-v0.5.1/benchmarks/README.md) checks the returned data alongside token counts.
+
 # tdotme 0.5.0
 
 ## Smaller Telegram reads

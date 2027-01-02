@@ -3,7 +3,7 @@
   "name": "io.github.kxddry/tdotme",
   "title": "tdotme · Telegram for AI agents",
   "description": "Fast Telegram MCP server for AI agents. One Rust binary with local search and batched reads.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "websiteUrl": "https://ivakudry.me/tdotme",
   "repository": {
     "url": "https://github.com/kxddry/tdotme",

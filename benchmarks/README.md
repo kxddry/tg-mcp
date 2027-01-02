@@ -19,7 +19,7 @@ Two tasks can return less data when the caller knows which fields it needs.
 - **Collect the 80 message IDs and texts.** An eight-step `batch` with `select` used 1,596 tokens in 0.4.0 and 1,645 in 0.5.0. The latter also returns eight continuation IDs alongside the step results. Direct `messages` with `select=["id","text"]` used 1,637 tokens, or 1,377 with `format="rows"`, including per-chat continuations.
 - **Get a count after reading history.** Returning the source and the count used 3,594 tokens in 0.4.0. Hiding the source with `emit=false` used 127 tokens in 0.5.0. The same two steps ran in both cases.
 
-In the three-account profile with all 15 tools and external speech configured, the tool array went from 4,097 to 3,939 tokens and the server instructions from 137 to 31. A default `health` call went from 278 to 193 tokens. The `telegram://schema/brief` resource used 926 tokens for column names and query guidance, compared with 1,740 for `telegram://schema` including SQL definitions.
+In the three-account profile with all 15 tools and external speech configured, the tool array went from 4,097 tokens in 0.4.0 to 3,939 in 0.5.0 and 3,981 in 0.5.1. The patch adds a search-to-history example and a minimum PDF page number. It produces the same read totals as 0.5.0. Server instructions went from 137 to 31 tokens. A default `health` call went from 278 to 193 tokens. The `telegram://schema/brief` resource used 926 tokens for column names and query guidance, compared with 1,740 for `telegram://schema` including SQL definitions.
 
 ### Reproduce the token comparison
 
