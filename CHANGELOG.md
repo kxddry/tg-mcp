@@ -1,3 +1,17 @@
+# tdotme 0.5.0
+
+## Smaller Telegram reads
+
+Reconnect MCP clients to refresh the 15 tool definitions. **Read responses are compact by default.** Look for `chat_id` on the enclosing conversation and `date_utc` on the message. Use `format="full"` for expanded records. Read `health(format="full")` for worker and video cache diagnostics.
+
+- Use `messages(chat=101, format="rows")` for long conversations. The same 30 synthetic messages took 3,519 tokens in 0.4.0, 1,789 with the new default and 870 in rows, including the request. [Reproduce the measurements](https://github.com/kxddry/tdotme/blob/tdotme-v0.5.0/benchmarks/README.md).
+- Select fields on direct reads. Preview recent activity with `chats(unread_only=true, view="brief")`, search around literal matches and use `checkpoint=true` to track new history by account, chat and topic.
+- In `batch`, hide intermediate data with `emit=false` or join overlapping `around_id` windows using `dedup=true`. Hidden steps still execute. Check `data.progress`, errors and continuations. Budget trimming prioritizes the last step.
+- Search attachments with `media(action="inspect", query=...)` or select PDF pages. Focused video inspection skips cached speech unless requested. Timed transcription supports `segments_only=true` and reports whether the segments cover the full text.
+- Reuse `data.batch_transcribe` for missing voice and video note text. A timed-out group can return completed transcripts. Check `TRANSCRIBE_UNCONFIRMED` separately from the unstarted tail. Recheck the cache before retrying a potentially billed upload.
+
+[Output formats and migration](https://github.com/kxddry/tdotme/blob/tdotme-v0.5.0/SPEC.md#output-controls) · [Agent examples](https://github.com/kxddry/tdotme/blob/tdotme-v0.5.0/docs/agents.md)
+
 # tdotme 0.4.0
 
 ## Telegram stories
